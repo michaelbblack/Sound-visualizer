@@ -1,71 +1,126 @@
-/** Beat fireworks: particles erupt from the center on every detected beat. */
+/**
+ * Beat Fireworks — real shells, not a centre fountain.
+ *
+ * Every beat bursts a shell somewhere in the upper sky; the downbeat of
+ * each bar fires a large one near the centre. A shell is a SPHERE of stars
+ * thrown at one speed and projected flat, which is what gives a firework
+ * its round, even bloom (a random speed per particle gives a blob). Stars
+ * carry drag and gravity, so the sphere opens fast, hangs, then droops into
+ * willow trails; they flicker as they die. Shell types rotate: peony,
+ * two-colour ring, willow, crackle.
+ *
+ * Trails come from the frame's own persistence. Everything is sized in `u`
+ * (1 at 1080p) and the Finisher's bloom supplies the glow, so a star is a
+ * single cheap rect or arc even at 4K.
+ */
+const MAX_STARS = 5200;
+
 export class BeatParticles {
   constructor() {
     this.name = 'Beat Fireworks';
-    this.particles = [];
+    this.stars = [];
+    this.beatCount = 0;
+    this.fx = { bloom: 0.9, threshold: 0.2, knee: 0.2, vignette: 0.18 };
   }
 
-  _spawnBurst(w, h, intensity, hueBase) {
-    const count = Math.floor(60 + intensity * 140);
-    for (let i = 0; i < count; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const speed = (0.15 + Math.random() * 0.5) * Math.min(w, h) * (0.6 + intensity);
-      this.particles.push({
-        x: w / 2,
-        y: h / 2,
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed,
+  _shell(x, y, power, hue, type, u, m) {
+    const n = Math.floor((type === 'ring' ? 150 : 260) * (0.6 + power * 0.7));
+    const speed = m * (0.42 + power * 0.42);
+    const hue2 = (hue + 150 + Math.random() * 60) % 360;
+    for (let i = 0; i < n && this.stars.length < MAX_STARS; i++) {
+      // uniform direction on a sphere, projected to the screen plane
+      const z = Math.random() * 2 - 1;
+      const phi = Math.random() * Math.PI * 2;
+      let r = Math.sqrt(1 - z * z);
+      let sp = speed * (0.94 + Math.random() * 0.12);
+      if (type === 'ring') {
+        r = 1;                                   // a flat ring, tilted
+        sp *= 0.85;
+      }
+      let vx = Math.cos(phi) * r * sp;
+      let vy = Math.sin(phi) * r * sp;
+      if (type === 'ring') vy *= 0.42;
+      const inner = type === 'peony' && Math.random() < 0.3;
+      if (inner) {
+        vx *= 0.5;
+        vy *= 0.5;
+      }
+      this.stars.push({
+        x, y, vx, vy,
         life: 1,
-        decay: 0.4 + Math.random() * 0.6,
-        size: 1.5 + Math.random() * 3.5,
-        hue: hueBase + Math.random() * 60,
+        decay: type === 'willow' ? 0.3 + Math.random() * 0.12 : 0.5 + Math.random() * 0.3,
+        drag: type === 'willow' ? 1.5 : 2.3,
+        grav: type === 'willow' ? 0.34 : 0.2,
+        size: (type === 'crackle' ? 2.0 : 3.0) * (0.75 + Math.random() * 0.6),
+        hue: inner || (type === 'ring' && i % 2) ? hue2 : hue + (Math.random() - 0.5) * 16,
+        sat: type === 'willow' ? 70 : 100,
+        flick: type === 'crackle' ? 1 : 0,
+        seed: Math.random() * 100,
       });
     }
   }
 
-  draw({ ctx, audio, w, h, dt, t }) {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+  draw({ ctx, audio, w, h, u, dt, t }) {
+    // persistence: this is where the trails come from
+    ctx.fillStyle = `rgba(0, 0, 0, ${1 - Math.pow(0.86, dt * 60)})`;
     ctx.fillRect(0, 0, w, h);
+    const m = Math.min(w, h);
 
-    if (audio.beat) this._spawnBurst(w, h, audio.beatPulse * audio.level * 2, (t * 50) % 360);
-
-    // Constant gentle sparkle stream so quiet passages aren't empty
-    if (audio.level > 0.03 && this.particles.length < 2000 && Math.random() < audio.level * 2) {
-      this._spawnBurst(w, h, audio.level * 0.15, (t * 50 + 180) % 360);
+    if (audio.beat && audio.musicActive) {
+      this.beatCount++;
+      const downbeat = this.beatCount % 4 === 1;
+      const power = Math.min(1, 0.35 + audio.level * 1.6 + (downbeat ? 0.35 : 0));
+      const types = ['peony', 'ring', 'willow', 'crackle'];
+      const type = downbeat ? (this.beatCount % 8 === 1 ? 'peony' : 'willow') : types[(Math.random() * types.length) | 0];
+      const x = downbeat ? w * (0.42 + Math.random() * 0.16) : w * (0.12 + Math.random() * 0.76);
+      const y = downbeat ? h * (0.3 + Math.random() * 0.1) : h * (0.16 + Math.random() * 0.36);
+      this._shell(x, y, power, (t * 47 + this.beatCount * 67) % 360, type, u, m);
+      // the flash of the break itself
+      this.flash = { x, y, a: 0.3 + power * 0.25, r: m * (0.03 + power * 0.035), hue: (t * 47 + this.beatCount * 67) % 360 };
     }
 
     ctx.globalCompositeOperation = 'lighter';
-    const swirl = audio.mid * 3;
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+
+    if (this.flash && this.flash.a > 0.02) {
+      const f = this.flash;
+      const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+      g.addColorStop(0, `hsla(${f.hue}, 60%, 90%, ${f.a})`);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+      f.a = f.a * Math.pow(0.001, dt) - dt * 2;
+    }
+
+    const gravity = m * 0.5;
+    const stars = this.stars;
+    let keep = 0;
+    for (let i = 0; i < stars.length; i++) {
+      const p = stars[i];
       p.life -= p.decay * dt;
-      if (p.life <= 0) {
-        this.particles.splice(i, 1);
-        continue;
-      }
-      // Slight swirl force driven by mids
-      const dx = p.x - w / 2;
-      const dy = p.y - h / 2;
-      p.vx += -dy * swirl * dt * 0.3;
-      p.vy += dx * swirl * dt * 0.3;
-      p.vx *= 1 - 0.6 * dt;
-      p.vy *= 1 - 0.6 * dt;
+      if (p.life <= 0) continue;
+      const k = Math.exp(-p.drag * dt);
+      p.vx *= k;
+      p.vy = p.vy * k + gravity * p.grav * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      stars[keep++] = p;
 
-      ctx.fillStyle = `hsla(${p.hue}, 100%, ${50 + p.life * 30}%, ${p.life * 0.9})`;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size * (0.5 + p.life * 0.8), 0, Math.PI * 2);
-      ctx.fill();
+      // fade out through the tail of its life; crackle stars strobe
+      let a = Math.min(1, p.life * 2.2);
+      if (p.flick) a *= Math.sin(t * 60 + p.seed) > 0.1 ? 1 : 0.15;
+      else if (p.life < 0.35) a *= 0.55 + 0.45 * Math.sin(t * 45 + p.seed);
+      const light = 52 + Math.min(1, p.life * 1.4) * 34;
+      ctx.fillStyle = `hsla(${p.hue}, ${p.sat}%, ${light}%, ${a})`;
+      const s = p.size * u * (0.6 + p.life * 0.6);
+      if (s < 2.2) ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+      else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, s / 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
-    ctx.globalCompositeOperation = 'source-over';
+    stars.length = keep;
 
-    // Central glow that breathes with overall level
-    const r = Math.min(w, h) * (0.04 + audio.level * 0.12 + audio.beatPulse * 0.05);
-    const grad = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, r * 3);
-    grad.addColorStop(0, `hsla(${(t * 50) % 360}, 100%, 70%, ${0.25 + audio.beatPulse * 0.4})`);
-    grad.addColorStop(1, 'transparent');
-    ctx.fillStyle = grad;
-    ctx.fillRect(w / 2 - r * 3, h / 2 - r * 3, r * 6, r * 6);
+    ctx.globalCompositeOperation = 'source-over';
   }
 }

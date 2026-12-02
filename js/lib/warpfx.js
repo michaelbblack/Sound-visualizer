@@ -7,7 +7,14 @@
  * draws into) is added on top. Everything ever drawn becomes fluid, smearing
  * trails that keep evolving — the thing uniform canvas zoom-feedback can't do.
  *
- * A final display pass adds gamma/saturation and a soft vignette.
+ * A final display pass adds gamma/saturation and a soft vignette, and can
+ * fold the picture into an N-fold kaleidoscope.
+ *
+ * Built for large displays: the loop runs at 3/4 of the output resolution
+ * (up to 2400 px wide — it used to stop at 960, which a TV shows as blur),
+ * in half-float buffers where the GPU allows, so long trails fade smoothly
+ * instead of stalling on 8-bit steps. Warp amounts are normalised to 60 Hz,
+ * so the motion is the same on a 60 Hz TV and a 120 Hz laptop panel.
  */
 
 const VERT = `
@@ -19,13 +26,14 @@ void main() {
 }`;
 
 const WARP_FRAG = `
-precision mediump float;
+precision highp float;
 varying vec2 vUv;
 uniform sampler2D uPrev;
 uniform sampler2D uInk;
 uniform vec2 uCenter;
 uniform vec2 uAspect;
 uniform float uZoom;
+uniform float uPush;
 uniform float uRot;
 uniform float uSwirl;
 uniform float uSwirlFreq;
@@ -43,7 +51,9 @@ void main() {
   float a = atan(p.y, p.x);
 
   a += uRot + uSwirl * sin(r * uSwirlFreq - uTime * 0.9);
-  float rr = r * uZoom + uRipple * sin(r * uRippleFreq - uTime * 1.3) * 0.013;
+  // uPush is a constant radial drift: unlike zoom it does not vanish at the
+  // centre, so ink drawn there is carried away instead of piling up
+  float rr = max(r * uZoom - uPush, 0.0) + uRipple * sin(r * uRippleFreq - uTime * 1.3) * 0.013;
 
   vec2 q = vec2(cos(a), sin(a)) * rr / uAspect + uCenter;
   q.x += uShear * sin(q.y * 11.0 + uTime * 0.8) * 0.004;
@@ -58,20 +68,31 @@ void main() {
 
   vec3 ink = texture2D(uInk, vUv).rgb;
   vec3 c = prev * uDecay - 0.0015 + ink;
-  gl_FragColor = vec4(max(c, 0.0), 1.0);
+  gl_FragColor = vec4(clamp(c, 0.0, 1.3), 1.0);
 }`;
 
 const DISPLAY_FRAG = `
-precision mediump float;
+precision highp float;
 varying vec2 vUv;
 uniform sampler2D uTex;
+uniform vec2 uAspect;
+uniform float uKaleido;   // mirror segments around the centre; 0 = off
+uniform float uKRot;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec2 uv = vUv;
+  if (uKaleido > 0.5) {
+    vec2 p = (uv - 0.5) * uAspect;
+    float seg = 6.2831853 / uKaleido;
+    float a = mod(atan(p.y, p.x) + uKRot, seg);
+    a = abs(a - seg * 0.5);
+    uv = vec2(cos(a), sin(a)) * length(p) / uAspect + 0.5;
+  }
+  vec3 c = texture2D(uTex, uv).rgb;
   // soft-knee highlights, slight saturation lift, gentle gamma
   c = c / (1.0 + c * 0.25);
   float l = dot(c, vec3(0.299, 0.587, 0.114));
   c = mix(vec3(l), c, 1.22);
-  c = pow(c, vec3(0.9));
+  c = pow(max(c, 0.0), vec3(0.9));
   vec2 d = vUv - 0.5;
   c *= mix(0.72, 1.0, smoothstep(0.85, 0.3, length(d) * 1.3));
   gl_FragColor = vec4(c, 1.0);
@@ -81,7 +102,14 @@ export class WarpEngine {
   constructor() {
     this.ok = false;
     this.canvas = document.createElement('canvas');
-    const gl = this.canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false });
+    const attrs = { alpha: false, antialias: false, depth: false, stencil: false };
+    let gl = this.canvas.getContext('webgl2', attrs);
+    this.float = false;
+    if (gl) {
+      this.float = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+    } else {
+      gl = this.canvas.getContext('webgl', attrs);
+    }
     if (!gl) return;
     this.gl = gl;
 
@@ -121,11 +149,14 @@ export class WarpEngine {
     }
 
     this.u = {};
-    for (const name of ['uPrev', 'uInk', 'uCenter', 'uAspect', 'uZoom', 'uRot', 'uSwirl', 'uSwirlFreq',
+    for (const name of ['uPrev', 'uInk', 'uCenter', 'uAspect', 'uZoom', 'uPush', 'uRot', 'uSwirl', 'uSwirlFreq',
       'uRipple', 'uRippleFreq', 'uShear', 'uDecay', 'uTime', 'uAdvect', 'uHue']) {
       this.u[name] = gl.getUniformLocation(this.warpProg, name);
     }
     this.uDispTex = gl.getUniformLocation(this.dispProg, 'uTex');
+    this.uDispAspect = gl.getUniformLocation(this.dispProg, 'uAspect');
+    this.uKaleido = gl.getUniformLocation(this.dispProg, 'uKaleido');
+    this.uKRot = gl.getUniformLocation(this.dispProg, 'uKRot');
 
     this.inkTex = this._makeTex();
     this.fbos = null;
@@ -145,9 +176,9 @@ export class WarpEngine {
 
   _resize(w, h) {
     const gl = this.gl;
-    // internal resolution ~0.5x: cheaper, and the linear resampling adds the
-    // classic soft diffusion every generation of the feedback
-    const W = Math.max(320, Math.min(960, Math.round(w * 0.5)));
+    // 3/4 of the output: the linear resampling of each generation still
+    // gives the soft diffusion, without the picture reading as low-res
+    const W = Math.max(320, Math.min(2400, Math.round(w * 0.75)));
     const H = Math.max(180, Math.round((W * h) / w));
     if (this.canvas.width === W && this.canvas.height === H && this.fbos) return;
     this.canvas.width = W;
@@ -155,14 +186,25 @@ export class WarpEngine {
     this.fbos = [0, 1].map(() => {
       const tex = this._makeTex();
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      if (this.float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, W, H, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       const fbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       return { tex, fbo };
     });
+    for (const f of this.fbos) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.cur = 0;
+  }
+
+  /** Pixel scale of the internal buffers relative to the old 960-wide loop. */
+  get k() {
+    return this.canvas.width / 960;
   }
 
   /**
@@ -182,6 +224,8 @@ export class WarpEngine {
 
     const src = this.fbos[this.cur];
     const dst = this.fbos[1 - this.cur];
+    // per-frame amounts were tuned at 60 Hz; r rescales them to this frame
+    const r = Math.max(0.25, Math.min(3, (p.dt || 1 / 60) * 60));
 
     gl.useProgram(this.warpProg);
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
@@ -192,16 +236,17 @@ export class WarpEngine {
     gl.uniform1i(this.u.uInk, 1);
     gl.uniform2f(this.u.uCenter, p.centerX, p.centerY);
     gl.uniform2f(this.u.uAspect, W / H, 1);
-    gl.uniform1f(this.u.uZoom, p.zoom);
-    gl.uniform1f(this.u.uRot, p.rot);
-    gl.uniform1f(this.u.uSwirl, p.swirl);
+    gl.uniform1f(this.u.uZoom, 1 + (p.zoom - 1) * r);
+    gl.uniform1f(this.u.uPush, (p.push || 0) * r);
+    gl.uniform1f(this.u.uRot, p.rot * r);
+    gl.uniform1f(this.u.uSwirl, p.swirl * r);
     gl.uniform1f(this.u.uSwirlFreq, p.swirlFreq);
-    gl.uniform1f(this.u.uRipple, p.ripple);
+    gl.uniform1f(this.u.uRipple, p.ripple * r);
     gl.uniform1f(this.u.uRippleFreq, p.rippleFreq);
-    gl.uniform1f(this.u.uShear, p.shear);
-    gl.uniform1f(this.u.uDecay, p.decay);
+    gl.uniform1f(this.u.uShear, p.shear * r);
+    gl.uniform1f(this.u.uDecay, Math.pow(p.decay, r));
     gl.uniform1f(this.u.uTime, p.time);
-    gl.uniform2f(this.u.uAdvect, p.advectX || 0, p.advectY || 0);
+    gl.uniform2f(this.u.uAdvect, (p.advectX || 0) * r, (p.advectY || 0) * r);
     gl.uniformMatrix3fv(this.u.uHue, false, p.hueMat);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -210,6 +255,9 @@ export class WarpEngine {
     gl.viewport(0, 0, W, H);
     gl.bindTexture(gl.TEXTURE_2D, dst.tex);
     gl.uniform1i(this.uDispTex, 0);
+    gl.uniform2f(this.uDispAspect, W / H, 1);
+    gl.uniform1f(this.uKaleido, p.kaleido || 0);
+    gl.uniform1f(this.uKRot, p.kaleidoRot || 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     this.cur = 1 - this.cur;

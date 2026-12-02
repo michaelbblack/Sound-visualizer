@@ -1,4 +1,4 @@
-import { buildSpectrePatch } from '../lib/spectre-tiling.js';
+import { buildSpectrePatch } from '../lib/spectre-tiling.js?v=3';
 
 /**
  * Spectre Diffraction Bloom
@@ -50,6 +50,44 @@ export class SpectreBloom {
       t.r2 = t.parents[0] * 8 + t.parents[1];  // finer region (64)
     }
 
+    // Camera home: the point with the largest fully-tiled circle around it.
+    // The patch outline is ragged and lopsided, so the middle of its
+    // bounding box sits close to an edge; flying from there showed bare
+    // background at the side of a wide screen. A coarse grid search finds
+    // the deepest interior point, and the camera stays inside that circle.
+    const SECT = 72;
+    const reach = new Float32Array(SECT);
+    const tiledRadius = (px, py) => {
+      reach.fill(0);
+      for (const t of tiles) {
+        const dx = t.cx - px;
+        const dy = t.cy - py;
+        const k = Math.floor(((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI)) * SECT) % SECT;
+        const d = dx * dx + dy * dy;
+        if (d > reach[k]) reach[k] = d;
+      }
+      let min = Infinity;
+      for (let k = 0; k < SECT; k++) if (reach[k] < min) min = reach[k];
+      return Math.sqrt(min);
+    };
+    this.homeX = this.cx0;
+    this.homeY = this.cy0;
+    this.inR = 0;
+    const G = 16;
+    for (let gy = 1; gy < G; gy++) {
+      for (let gx = 1; gx < G; gx++) {
+        const px = bounds.minX + ((bounds.maxX - bounds.minX) * gx) / G;
+        const py = bounds.minY + ((bounds.maxY - bounds.minY) * gy) / G;
+        const r = tiledRadius(px, py);
+        if (r > this.inR) {
+          this.inR = r;
+          this.homeX = px;
+          this.homeY = py;
+        }
+      }
+    }
+    this.inR -= 4; // a tile's own radius of margin
+
     this.waves = []; // beat inflation waves
     this.morph = 0;
     this.centroidS = 0;
@@ -58,6 +96,8 @@ export class SpectreBloom {
     this.trebS = 0;
     this.travel = 0;
     this.diffReady = false;
+    this.u = 1;
+    this.fx = { bloom: 0.75, threshold: 0.26, knee: 0.25, vignette: 0.2 };
     this.peaks = [];
     setTimeout(() => this._computeDiffraction(), 400);
   }
@@ -179,7 +219,8 @@ export class SpectreBloom {
 
   // ================= per-frame =================
 
-  draw({ ctx, audio, w, h, dt, t }) {
+  draw({ ctx, audio, w, h, u, dt, t }) {
+    this.u = u || 1;
     // audio features
     const active = audio.musicActive ? 1 : 0;
     this.bassS += (audio.bass * active - this.bassS) * Math.min(1, 3 * dt);
@@ -221,10 +262,14 @@ export class SpectreBloom {
   _drawDirect(ctx, audio, w, h, dt, t, alpha, m) {
     // camera: drift across the patch, breathe through the hierarchy on bass
     const drift = 1 - m * 0.7;
-    const camX = this.cx0 + Math.sin(t * 0.023) * this.span * 0.16 * drift;
-    const camY = this.cy0 + Math.sin(t * 0.017 + 2.1) * this.span * 0.16 * drift;
+    const amp = Math.min(this.span * 0.16, this.inR * 0.28) * drift;
+    const camX = this.homeX + Math.sin(t * 0.023) * amp;
+    const camY = this.homeY + Math.sin(t * 0.017 + 2.1) * amp;
     const zoomBreath = 1 + Math.sin(t * 0.05) * 0.28;
-    const scale = (Math.min(w, h) / 34) * zoomBreath * (1 + this.bassS * 0.45);
+    // never zoom out so far that the patch's ragged edge enters the frame
+    // (a 16:9 screen sees much further sideways than the old square-ish view)
+    const minScale = Math.hypot(w, h) / 2 / Math.max(6, this.inR - amp * 1.42);
+    const scale = Math.max(minScale, (Math.min(w, h) / 34) * zoomBreath * (1 + this.bassS * 0.45));
     const rot = t * 0.012;
 
     ctx.save();
@@ -236,9 +281,9 @@ export class SpectreBloom {
 
     const viewR = Math.hypot(w, h) / 2 / scale + 3;
     const viewR2 = viewR * viewR;
-    const sat = 20 + 45 * Math.min(1, audio.level * 3);
-    const extrude = this.bassS > 0.12 ? (this.bassS * 5) / scale : 0;
-    const lineW = 1.6 / scale;
+    const sat = 38 + 42 * Math.min(1, audio.level * 3);
+    const extrude = this.bassS > 0.12 ? (this.bassS * 5 * this.u) / scale : 0;
+    const lineW = (1.7 * this.u) / scale;
     const waveSpeed = 55;
 
     ctx.lineWidth = lineW;
@@ -261,7 +306,7 @@ export class SpectreBloom {
 
       // mids pulse coherent substitution regions without touching geometry
       const pulse = this.midS * (0.5 + 0.5 * Math.sin(t * 2.2 + tile.r2 * 1.71));
-      const light = 16 + pulse * 20 + waveGlow * 34 + this.trebS * 4;
+      const light = 17 + pulse * 22 + waveGlow * 34 + this.trebS * 4;
       const hue = (tile.hue + tile.r1 * 9 + t * 3) % 360;
 
       if (extrude > 0.01) {
@@ -275,7 +320,7 @@ export class SpectreBloom {
       ctx.fill(tile.path);
       ctx.strokeStyle = waveGlow > 0.04
         ? `hsla(${(hue + 40) % 360}, 95%, ${55 + waveGlow * 35}%, ${0.35 + waveGlow})`
-        : `hsla(${hue}, ${sat}%, ${Math.min(60, light + 14)}%, 0.55)`;
+        : `hsla(${hue}, ${Math.min(100, sat + 25)}%, ${Math.min(72, light + 30)}%, 0.8)`; // bright leading: the Finisher makes it glow
       ctx.stroke(tile.path);
     }
 
@@ -312,13 +357,15 @@ export class SpectreBloom {
     ctx.globalAlpha = m * (0.9 - this.trebS * 0.2);
     ctx.translate(cx, cy);
     ctx.rotate(t * 0.008);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.diffCanvas, -size / 2, -size / 2, size, size);
     ctx.restore();
 
     // Bragg-peak star tunnel: every diffraction peak streams past the camera
     this.travel += dt * (0.1 + audio.level * 0.55 + audio.beatPulse * 0.55);
     const reach = Math.min(w, h) * 0.62;
-    const split = this.trebS * 5;
+    const split = this.trebS * 5 * this.u;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const p of this.peaks) {
@@ -332,7 +379,7 @@ export class SpectreBloom {
       const fade = Math.min(1, (1 - z) * 1.6) * Math.min(1, z * 14);
       const a = fade * p.inten * m;
       if (a < 0.02) continue;
-      const rad = (0.8 + p.inten * 2.2) * (0.4 + persp) * (1 - this.trebS * 0.35);
+      const rad = (0.8 + p.inten * 2.2) * (0.4 + persp) * (1 - this.trebS * 0.35) * this.u;
 
       // streak toward the camera
       ctx.strokeStyle = `hsla(${205 + p.inten * 90 + this.trebS * 40}, 90%, ${60 + p.inten * 25}%, ${a * 0.8})`;
