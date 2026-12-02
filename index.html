@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sound Visualizer</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>&#127925;</text></svg>">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=3">
 </head>
 <body>
   <canvas id="viz-canvas"></canvas>
@@ -17,7 +17,7 @@
       <p>Winamp-style visualizations driven by your microphone.</p>
       <button id="start-mic" class="big-btn">&#127908; Start with Microphone</button>
       <button id="start-demo" class="big-btn secondary">&#127925; Demo Mode (synth beat, no mic)</button>
-      <p class="hint">F = fullscreen &nbsp;&bull;&nbsp; &larr;/&rarr; = switch visualization &nbsp;&bull;&nbsp; S = shuffle &nbsp;&bull;&nbsp; B = show BPM &nbsp;&bull;&nbsp; H = hide controls</p>
+      <p class="hint">F = fullscreen &nbsp;&bull;&nbsp; &larr;/&rarr; = switch visualization &nbsp;&bull;&nbsp; S = shuffle &nbsp;&bull;&nbsp; B = show BPM &nbsp;&bull;&nbsp; I = render info &nbsp;&bull;&nbsp; H = hide controls</p>
       <p id="start-error" class="error hidden"></p>
     </div>
   </div>
@@ -45,9 +45,12 @@
     <span class="bpm-unit">BPM</span>
   </div>
 
+  <!-- Render-info readout (toggle with I): output resolution, render scale, fps -->
+  <div id="info-display" class="hidden"></div>
+
   <!-- Brief title flash when switching visualizations -->
   <div id="viz-title" class="hidden"></div>
 
-  <script type="module" src="js/main.js?v=2"></script>
+  <script type="module" src="js/main.js?v=3"></script>
 </body>
 </html>

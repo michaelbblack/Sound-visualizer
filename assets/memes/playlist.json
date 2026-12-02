@@ -1,12 +1,12 @@
 [
-  { "file": "two-step.gif", "beats": 32 },
-  { "file": "rave-kid.gif", "beats": 32 },
-  { "file": "bart-groove.gif", "beats": 32 },
-  { "file": "kickboxer-dance.gif", "beats": 32 },
-  { "file": "spooky-scary.gif", "beats": 32 },
-  { "file": "approval-nod.gif", "beats": 32 },
-  { "file": "burger-family.gif", "beats": 32 },
-  { "file": "plush-rave.gif", "beats": 32 },
-  { "file": "clown-dance.gif", "beats": 32 },
-  { "file": "pants-dance.gif", "beats": 32 }
+  { "file": "two-step.gif", "hd": "hd/two-step.pack", "beats": 32 },
+  { "file": "rave-kid.gif", "hd": "hd/rave-kid.pack", "beats": 32 },
+  { "file": "bart-groove.gif", "hd": "hd/bart-groove.pack", "beats": 32 },
+  { "file": "kickboxer-dance.gif", "hd": "hd/kickboxer-dance.pack", "beats": 32 },
+  { "file": "spooky-scary.gif", "hd": "hd/spooky-scary.pack", "beats": 32 },
+  { "file": "approval-nod.gif", "hd": "hd/approval-nod.pack", "beats": 32 },
+  { "file": "burger-family.gif", "hd": "hd/burger-family.pack", "beats": 32 },
+  { "file": "plush-rave.gif", "hd": "hd/plush-rave.pack", "beats": 32 },
+  { "file": "clown-dance.gif", "hd": "hd/clown-dance.pack", "beats": 32 },
+  { "file": "pants-dance.gif", "hd": "hd/pants-dance.pack", "beats": 32 }
 ]

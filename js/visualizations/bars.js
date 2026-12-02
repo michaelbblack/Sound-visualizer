@@ -1,4 +1,4 @@
-import { WarpEngine, hueMatrix } from '../lib/warpfx.js';
+import { WarpEngine, hueMatrix } from '../lib/warpfx.js?v=3';
 
 /**
  * Spectrum Bars (Classic) — the Winamp LED analyzer, full width, over a
@@ -25,6 +25,7 @@ export class SpectrumBars {
     this.engine = null;
     this.ink = null;
     this.hue = 150;
+    this.fx = { bloom: 0.5, threshold: 0.3, knee: 0.25, vignette: 0.1 };
   }
 
   /** Log-mapped band values, bass..treble, length = half. */
@@ -47,7 +48,7 @@ export class SpectrumBars {
     return Math.min(this.half - 1, Math.floor(Math.abs(i - (total - 1) / 2)));
   }
 
-  draw({ ctx, audio, w, h, dt, t }) {
+  draw({ ctx, audio, w, h, u, dt, t }) {
     this.hue = (this.hue + dt * 12 + audio.beatPulse * dt * 60) % 360;
     const vals = this._values(audio);
 
@@ -78,6 +79,7 @@ export class SpectrumBars {
         centerY: 0.5,
         advectY: -(0.006 + audio.bass * 0.012), // negative = flow up the screen
         hueMat: hueMatrix(0.45 * dt),
+        dt,
       };
       const out = this.engine.step(this.ink, params, w, h);
       ctx.imageSmoothingEnabled = true;
@@ -87,7 +89,7 @@ export class SpectrumBars {
       ctx.fillRect(0, 0, w, h);
     }
 
-    this._drawBars(ctx, vals, w, h, dt); // crisp LED analyzer on top
+    this._drawBars(ctx, vals, w, h, u, dt); // crisp LED analyzer on top
   }
 
   /** Glowing mirrored spectrum injected into the warp loop. */
@@ -102,7 +104,7 @@ export class SpectrumBars {
     const barW = W / total;
     const baseline = H * 0.9;
     const maxH = H * 0.82;
-    g.shadowBlur = 8;
+    g.shadowBlur = 8 * this.engine.k;
     for (let i = 0; i < total; i++) {
       const v = vals[this._bandFor(i, total)];
       if (v < 0.02) continue;
@@ -116,13 +118,15 @@ export class SpectrumBars {
   }
 
   /** Crisp segmented LED bars + falling peak caps, full width, mirrored. */
-  _drawBars(ctx, vals, w, h, dt) {
+  _drawBars(ctx, vals, w, h, u, dt) {
     const total = this.half * 2;
     const gap = Math.max(0.5, w * 0.0008);
     const barW = w / total - gap;
     const baseline = h * 0.94;
     const maxBarH = h * 0.82;
     const segH = Math.max(3, h * 0.013);
+    const segGap = Math.max(1, segH * 0.16); // dark line between LED segments
+    const capH = Math.max(2, 3 * u);
 
     for (let i = 0; i < total; i++) {
       const v = vals[this._bandFor(i, total)];
@@ -134,13 +138,13 @@ export class SpectrumBars {
         const frac = (s * segH) / maxBarH;
         const hue = 120 - frac * 130; // green -> yellow -> red
         ctx.fillStyle = `hsl(${Math.max(-10, hue)}, 100%, ${48 + frac * 16}%)`;
-        ctx.fillRect(x, baseline - (s + 1) * segH + 1, barW, segH - 2);
+        ctx.fillRect(x, baseline - (s + 1) * segH + segGap / 2, barW, segH - segGap);
       }
       // faint reflection under the baseline for gloss
       if (segs > 0) {
         ctx.globalAlpha = 0.14;
         ctx.fillStyle = `hsl(110, 100%, 55%)`;
-        ctx.fillRect(x, baseline + 2, barW, Math.min(barH, h * 0.05));
+        ctx.fillRect(x, baseline + segGap, barW, Math.min(barH, h * 0.05));
         ctx.globalAlpha = 1;
       }
 
@@ -148,7 +152,7 @@ export class SpectrumBars {
       else this.peaks[i] = Math.max(0, this.peaks[i] - dt * h * 0.28);
       if (this.peaks[i] > 2) {
         ctx.fillStyle = '#fff';
-        ctx.fillRect(x, baseline - this.peaks[i] - 3, barW, 3);
+        ctx.fillRect(x, baseline - this.peaks[i] - capH, barW, capH);
       }
     }
   }

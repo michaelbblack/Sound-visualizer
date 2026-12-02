@@ -1,19 +1,22 @@
-// The ?v= query busts stale module caches (iOS Safari keeps module URLs
-// aggressively) - bump it whenever audio.js changes.
-import { AudioEngine } from './audio.js?v=2';
-import { SpectrumBars } from './visualizations/bars.js';
-import { Oscilloscope } from './visualizations/oscilloscope.js';
-import { RadialBurst } from './visualizations/radial.js';
-import { PsychedelicFeedback } from './visualizations/plasma.js';
-import { BeatParticles } from './visualizations/particles.js';
-import { StarfieldWarp } from './visualizations/tunnel.js';
-import { SilhouetteRave } from './visualizations/dancers.js';
-import { MemeCycle } from './visualizations/gifdance.js';
-import { PulseRings } from './visualizations/pulserings.js';
-import { SpectreBloom } from './visualizations/spectre.js';
+// The ?v= queries bust stale module caches (iOS Safari keeps module URLs
+// aggressively). Bump the number on every import, here and in the files
+// under js/, whenever any of them changes.
+import { AudioEngine } from './audio.js?v=3';
+import { Stage } from './lib/stage.js?v=3';
+import { SpectrumBars } from './visualizations/bars.js?v=3';
+import { Oscilloscope } from './visualizations/oscilloscope.js?v=3';
+import { RadialBurst } from './visualizations/radial.js?v=3';
+import { PsychedelicFeedback } from './visualizations/plasma.js?v=3';
+import { BeatParticles } from './visualizations/particles.js?v=3';
+import { StarfieldWarp } from './visualizations/tunnel.js?v=3';
+import { MemeCycle } from './visualizations/gifdance.js?v=3';
+import { PulseRings } from './visualizations/pulserings.js?v=3';
+import { SpectreBloom } from './visualizations/spectre.js?v=3';
 
 const canvas = document.getElementById('viz-canvas');
-const ctx = canvas.getContext('2d');
+// The Stage owns resolution: native-pixel output, a scene canvas the
+// visualizations draw into, and the bloom/dither Finisher between them.
+const stage = new Stage(canvas);
 const audio = new AudioEngine();
 
 const visualizations = [
@@ -25,18 +28,9 @@ const visualizations = [
   new StarfieldWarp(),
   new PulseRings(),
   new MemeCycle(),
-  new SilhouetteRave(),
   new SpectreBloom(),
 ];
 let current = 0;
-
-// ---------- canvas sizing ----------
-function resize() {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-}
-window.addEventListener('resize', resize);
-resize();
 
 // ---------- UI elements ----------
 const startOverlay = document.getElementById('start-overlay');
@@ -48,6 +42,14 @@ const sensitivity = document.getElementById('sensitivity');
 const levelFill = document.getElementById('level-fill');
 const bpmDisplay = document.getElementById('bpm-display');
 const bpmValue = document.getElementById('bpm-value');
+
+// Render-info readout (I): what resolution the picture is actually drawn at
+const infoDisplay = document.getElementById('info-display');
+let infoVisible = false;
+function toggleInfo() {
+  infoVisible = !infoVisible;
+  infoDisplay.classList.toggle('hidden', !infoVisible);
+}
 
 let bpmVisible = false;
 function toggleBpm() {
@@ -92,9 +94,9 @@ function setVisualization(i) {
   shuffleClock = 0;
   current = (i + visualizations.length) % visualizations.length;
   vizSelect.value = current;
-  // Clear any residual frame state when switching
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  // Clear any residual frame state when switching, and hand the quality
+  // governor this visualization's remembered render scale
+  stage.setKey(current);
   vizTitle.textContent = visualizations[current].name;
   vizTitle.classList.remove('hidden');
   vizTitle.classList.add('show');
@@ -127,13 +129,14 @@ document.addEventListener('keydown', (e) => {
     case 'f': case 'F': toggleFullscreen(); break;
     case 'b': case 'B': toggleBpm(); break;
     case 's': case 'S': toggleShuffle(); break;
+    case 'i': case 'I': toggleInfo(); break;
     case 'h': case 'H':
       controlsHidden = !controlsHidden;
       controls.classList.toggle('hidden', controlsHidden);
       break;
     default: {
-      // Number keys jump straight to a visualization (0 = tenth)
-      const n = e.key === '0' ? 10 : Number(e.key);
+      // Number keys jump straight to a visualization
+      const n = Number(e.key);
       if (n >= 1 && n <= visualizations.length) setVisualization(n - 1);
     }
   }
@@ -198,18 +201,29 @@ function frame() {
       bpmDisplay.style.transform = `scale(${1 + audio.beatPulse * 0.12})`;
       bpmDisplay.style.opacity = String(0.55 + Math.min(0.45, audio.bpmConfidence));
     }
-    visualizations[current].draw({
+    stage.tick(dt);
+    const viz = visualizations[current];
+    const ctx = stage.ctx;
+    ctx.save();
+    viz.draw({
       ctx,
       audio,
-      w: canvas.width,
-      h: canvas.height,
+      w: stage.w,
+      h: stage.h,
+      u: stage.u, // unit scale: 1 at 1080p, 2 at 4K — multiply pixel sizes by it
       dt,
       t: now,
     });
+    ctx.restore();
+    stage.present(viz.fx, now);
+    if (infoVisible) {
+      const i = stage.info();
+      infoDisplay.textContent = `${i.display} · render ${Math.round(i.scale * 100)}% · ${i.fps} fps`;
+    }
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // Debug handle (e.g. check __viz.audio.autoGain / .rms from the console)
-window.__viz = { audio, visualizations };
+window.__viz = { audio, visualizations, stage };

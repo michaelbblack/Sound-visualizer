@@ -1,4 +1,4 @@
-import { WarpEngine, hueMatrix } from '../lib/warpfx.js';
+import { WarpEngine, hueMatrix } from '../lib/warpfx.js?v=3';
 
 /**
  * Oscilloscope — MilkDrop/Geiss-style per-pixel feedback warp.
@@ -25,6 +25,7 @@ export class Oscilloscope {
     this.lastMut = -99;
     this.cur = this._randomPreset();
     this.target = this._randomPreset();
+    this.fx = { bloom: 0.55, threshold: 0.3, knee: 0.25, vignette: 0.1 };
   }
 
   _randomPreset() {
@@ -94,6 +95,7 @@ export class Oscilloscope {
       centerX: 0.5 + Math.sin(t * 0.19) * c.centerAmp,
       centerY: 0.5 + Math.cos(t * 0.23) * c.centerAmp * 0.8,
       hueMat: hueMatrix(c.hueSpeed * dt),
+      dt,
     };
 
     const out = this.engine.step(this.ink, params, w, h);
@@ -111,26 +113,35 @@ export class Oscilloscope {
     const bright = Math.min(1, 0.15 + audio.level * 2.2) * (0.15 + 0.85 * audio.presence);
     if (bright < 0.03) return;
 
-    const N = 160;
+    // enough points that the trace is a curve, not a polygon, at any size
+    const K = this.engine.k;
+    const N = Math.max(160, Math.min(512, Math.round(W / 4)));
     const wave = audio.wave;
     const step = wave.length / N;
-    const v = (i) => (wave[((i * step) | 0) % wave.length] - 128) / 128;
+    // box-filter the samples each point spans, so the line doesn't alias
+    const v = (i) => {
+      const a = ((i * step) | 0) % wave.length;
+      const n = Math.max(1, step | 0);
+      let sum = 0;
+      for (let j = 0; j < n; j++) sum += wave[(a + j) % wave.length];
+      return (sum / n - 128) / 128;
+    };
     const hue = this.hue;
     const style = this.cur.style;
     this.wavePhase += dt * (0.3 + audio.mid * 1.2);
 
     const stroke = (build) => {
       g.shadowColor = `hsla(${hue}, 100%, 60%, ${bright})`;
-      g.shadowBlur = 10;
+      g.shadowBlur = 10 * K;
       g.strokeStyle = `hsla(${hue}, 100%, 58%, ${0.85 * bright})`;
-      g.lineWidth = 3;
+      g.lineWidth = 3 * K;
       g.lineJoin = 'round';
       g.beginPath();
       build();
       g.stroke();
       g.shadowBlur = 0;
       g.strokeStyle = `hsla(${(hue + 30) % 360}, 100%, 82%, ${0.9 * bright})`;
-      g.lineWidth = 1.1;
+      g.lineWidth = 1.1 * K;
       g.stroke();
     };
 
@@ -198,7 +209,7 @@ export class Oscilloscope {
         const r = Math.min(W, H) * (0.18 + Math.random() * 0.24);
         g.fillStyle = `hsla(${(hue + 40 + Math.random() * 60) % 360}, 100%, 72%, ${audio.beatPulse * 0.9})`;
         g.beginPath();
-        g.arc(W / 2 + Math.cos(ang) * r, H / 2 + Math.sin(ang) * r, 1.5 + Math.random() * 2.5, 0, Math.PI * 2);
+        g.arc(W / 2 + Math.cos(ang) * r, H / 2 + Math.sin(ang) * r, (1.5 + Math.random() * 2.5) * K, 0, Math.PI * 2);
         g.fill();
       }
     }
@@ -209,7 +220,7 @@ export class Oscilloscope {
     ctx.fillStyle = 'rgba(2, 2, 8, 0.25)';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = `hsl(${this.hue}, 100%, 60%)`;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(2, h / 400);
     ctx.beginPath();
     const wave = audio.wave;
     for (let i = 0; i < wave.length; i += 8) {
