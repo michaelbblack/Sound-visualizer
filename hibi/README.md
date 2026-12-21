@@ -3,7 +3,7 @@
 A small habit tracker ("hibi" is Japanese for "day by day"), made to live on an iPhone Home Screen.
 It is unrelated to the sound visualizer in the rest of this repository; it just lives in this folder.
 
-- **Today**: type a ritual once, then tap it each day. The last seven days sit above the list; tap one to fill in a day you forgot.
+- **Today**: type a ritual once, then tap it each day. The last seven days sit above the list, each with a small coloured tick for every ritual done that day; tap a day to fill in one you forgot.
 - **Journal**: six months as a field of dots, plus a page per ritual with its streak, a month calendar, which weekdays it happens on and what time of day.
 - Feedback on every tick (animation, a soft note, a haptic tick on iPhone), a ceremony when the day is complete, milestones for streaks and totals, and the odd unprompted flourish.
 - `/k/<key>/notes` is a separate page for leaving short notes that appear, one a day, after a tick.

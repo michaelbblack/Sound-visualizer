@@ -52,11 +52,15 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cu
 /* ---- the last seven days ---- */
 .week{display:grid;grid-template-columns:repeat(7,1fr);margin:24px -8px 30px}
 .day{display:flex;flex-direction:column;align-items:center;gap:9px;padding:6px 0 10px;color:var(--ink3);font-size:11px;font-weight:600;letter-spacing:.1em;position:relative}
-.day svg{width:26px;height:26px;display:block;overflow:visible}
-.day .tr{fill:none;stroke:var(--line);stroke-width:1.5}
-.day .ar{fill:none;stroke:var(--ink);stroke-width:1.75;stroke-linecap:round;transform:rotate(-90deg);transform-origin:13px 13px;transition:stroke-dashoffset .7s var(--ease)}
-.day .dt{fill:var(--ink);transform:scale(0);transform-box:fill-box;transform-origin:center;transition:transform .55s var(--spring)}
-.day.full .dt{transform:scale(1)}
+.cks{display:flex;flex-wrap:wrap;justify-content:center;align-content:flex-start;gap:3px;width:calc(var(--per)*var(--sz) + (var(--per) - 1)*3px);min-height:calc(var(--rows)*var(--sz) + (var(--rows) - 1)*3px)}
+.ck{width:var(--sz);height:var(--sz);flex:none;display:block}
+.ck svg{width:100%;height:100%;display:block}
+.ck circle{fill:var(--c)}
+.ck path{fill:none;stroke:var(--paper);stroke-width:calc(var(--sz)*.115);vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
+.ck.in{animation:ckin .55s var(--spring)}
+@keyframes ckin{from{transform:scale(0)}to{transform:scale(1)}}
+.ck.blank{border:1.5px solid var(--line);border-radius:50%}
+.ck.more{width:auto;min-width:var(--sz);font-size:9px;line-height:var(--sz);letter-spacing:0;color:var(--ink2);text-align:center}
 .day.is-today{color:var(--accent)}
 .day::after{content:"";position:absolute;bottom:0;left:50%;width:14px;height:1.5px;border-radius:1px;background:var(--ink);transform:translateX(-50%) scaleX(0);transition:transform .35s var(--ease)}
 .day.sel::after{transform:translateX(-50%) scaleX(1)}
@@ -94,6 +98,9 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cu
 .add{display:flex;align-items:center;gap:17px;padding:14px 0;min-height:66px}
 .plus{width:34px;height:34px;flex:none;display:grid;place-items:center;color:var(--ink3)}
 .plus svg{width:34px;height:34px}
+.plus circle{transition:fill .25s,stroke .25s}
+.add.ready .plus{color:var(--paper)}
+.add.ready .plus circle{fill:var(--accent);stroke:var(--accent);stroke-dasharray:none;opacity:1}
 .add input{flex:1;min-width:0;border:0;background:none;outline:0;font-size:17px;padding:10px 0;border-radius:0}
 .add input::placeholder{color:var(--ink3);opacity:1}
 

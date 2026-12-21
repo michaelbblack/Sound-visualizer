@@ -220,7 +220,7 @@ const ICON = {
   up: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8l4-4 4 4"/></svg>',
   down: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>',
   share: '<svg viewBox="0 0 16 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1v11M4.6 4.2L8 1l3.4 3.2M4 8H2.5A1.5 1.5 0 0 0 1 9.5v8A1.5 1.5 0 0 0 2.5 19h11a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 13.5 8H12"/></svg>',
-  dayRing: '<svg viewBox="0 0 26 26" aria-hidden="true"><circle class="tr" cx="13" cy="13" r="10"/><circle class="ar" cx="13" cy="13" r="10" stroke-dasharray="62.84 66" stroke-dashoffset="64"/><circle class="dt" cx="13" cy="13" r="10.9"/></svg>',
+  ck: '<svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="17"/><path d="M10.4 17.7l4.6 4.6 8.6-10"/></svg>',
   envelope: '<svg viewBox="0 0 160 120" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="30" y="26" width="100" height="70" rx="7"/><path class="draw" pathLength="100" d="M32 31l48 37 48-37"/><circle class="seal" cx="80" cy="71" r="7.5" fill="var(--accent)" stroke="none"/></svg>',
   crane: '<svg viewBox="0 0 120 80" fill="currentColor" aria-hidden="true"><g transform="translate(120 0) scale(-1 1)"><polygon opacity=".38" points="58,48 96,4 84,50"/><polygon opacity=".8" points="44,50 10,22 36,58"/><polygon opacity=".95" points="10,22 1,34 15,27"/><polygon opacity=".8" points="78,50 116,24 84,58"/><polygon opacity=".58" points="36,58 60,46 84,58 60,72"/><polygon opacity=".95" points="42,51 66,0 78,52"/></g></svg>',
 };
@@ -639,16 +639,28 @@ const rowFor = (id) => $$('#rows .row').find((r) => r.dataset.id === id);
 
 function addForm(placeholder) {
   const input = h('input', { type: 'text', placeholder, maxlength: 60, autocomplete: 'off', autocapitalize: 'sentences', enterkeyhint: 'done', spellcheck: 'false', 'aria-label': 'Add a ritual' });
-  const form = h('form', { class: 'add' }, h('span', { class: 'plus' }, svg(ICON.plus)), input);
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
+  const plus = h('button', { type: 'button', class: 'plus', 'aria-label': 'Add' }, svg(ICON.plus));
+  const form = h('form', { class: 'add' }, plus, input);
+  let added = 0;
+  const commit = () => {
     const name = input.value.replace(/\s+/g, ' ').trim();
-    if (!name) return;
+    if (!name) return false;
     input.value = '';
-    input.blur();
+    form.classList.remove('ready');
+    added = Date.now();
+    if (document.activeElement === input) input.blur();
     Snd.prime();
     addHabit(name);
-  });
+    return true;
+  };
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (!commit()) input.blur(); });
+  plus.addEventListener('click', () => { if (!commit() && Date.now() - added > 800) input.focus(); });
+  input.addEventListener('input', () => form.classList.toggle('ready', !!input.value.trim()));
+  // iOS puts a grey tick of its own above the keyboard, and all it does is close the keyboard.
+  // So however the box is left, what was typed is added. Switching to another app leaves the
+  // box focused, and then it waits.
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input && !document.hidden) commit(); }, 0));
+  plus.addEventListener('mousedown', (e) => e.preventDefault());
   return form;
 }
 
@@ -678,8 +690,8 @@ function renderToday() {
   else greet.append('Looking back.', h('button', { class: 'back', text: 'Back to today', onclick: () => { selDay = today; renderToday(); } }));
   const week = h('div', { class: 'week', id: 'week' });
   for (let i = 6; i >= 0; i--) {
-    const day = addDays(today, -i), dd = toDate(day);
-    week.append(h('button', { class: 'day', 'data-day': day, 'aria-label': F.dow.format(dd) + ' ' + F.dm.format(dd) }, h('span', { text: F.dowN.format(dd) }), svg(ICON.dayRing)));
+    const day = addDays(today, -i);
+    week.append(h('button', { class: 'day', 'data-day': day }, h('span', { text: F.dowN.format(toDate(day)) }), h('span', { class: 'cks' })));
   }
   week.addEventListener('click', (e) => {
     const b = e.target.closest('.day');
@@ -718,13 +730,35 @@ function renderToday() {
   updateStrip();
   updateCount();
 }
-function updateStrip() {
+const STRIP_MAX = 9;
+// Each day gets one small coloured tick per ritual done. The room for them is kept free
+// ahead of time, so the list below does not move when one is added.
+function updateStrip(animate) {
+  const list = active(), week = $('#week');
+  if (!week) return;
+  const slots = Math.min(list.length, STRIP_MAX), per = slots <= 4 ? 2 : 3;
+  week.style.cssText = '--per:' + per + ';--sz:' + (per === 2 ? 17 : 13) + 'px;--rows:' + Math.ceil(slots / per);
   for (const b of $$('#week .day')) {
-    const day = b.dataset.day, f = dayFrac(day);
-    b.classList.toggle('full', f >= 1);
+    const day = b.dataset.day, box = b.querySelector('.cks');
     b.classList.toggle('sel', day === selDay);
     b.classList.toggle('is-today', day === today);
-    b.querySelector('.ar').style.strokeDashoffset = f > 0 && f < 1 ? 62.84 * (1 - f) : 64;
+    const done = list.filter((x) => isDone(x.id, day));
+    const sig = done.map((x) => x.id + '.' + x.color).join(' ');
+    if (box.dataset.sig === sig) continue;
+    box.dataset.sig = sig;
+    const dd = toDate(day);
+    b.setAttribute('aria-label', F.dow.format(dd) + ' ' + F.dm.format(dd) + ', ' + (done.length ? done.length + ' done' : 'nothing yet'));
+    const old = {};
+    for (const el of $$('.ck[data-id]', box)) old[el.dataset.id] = el;
+    const kids = (done.length > STRIP_MAX ? done.slice(0, STRIP_MAX - 1) : done).map((x) => {
+      const el = old[x.id] || h('span', { class: animate ? 'ck in' : 'ck', 'data-id': x.id }, svg(ICON.ck));
+      if (old[x.id]) el.classList.remove('in');
+      el.style.cssText = '--c:' + cvar(x.color);
+      return el;
+    });
+    if (done.length > STRIP_MAX) kids.push(h('span', { class: 'ck more', text: '+' + (done.length - STRIP_MAX + 1) }));
+    if (!done.length) kids.push(h('span', { class: 'ck blank' }));
+    box.replaceChildren(...kids);
   }
 }
 function updateCount() {
@@ -760,7 +794,7 @@ function toggle(id, on, row, typed) {
     meta.classList.remove('tickup');
     if (on && text) { void meta.offsetWidth; meta.classList.add('tickup'); }
   }
-  updateStrip();
+  updateStrip(true);
   updateCount();
   if (!on) { Snd.off(); return; }
 
