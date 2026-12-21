@@ -73,8 +73,31 @@ body.portrait .tally { padding-inline: calc(var(--u) * 1.6); }
 .tally-row.total { border-top: var(--line) dashed #4a2d66; padding-top: calc(var(--u) * 1); font-size: calc(var(--u) * 4.6); }
 .tally-row.total b { color: var(--gold); }
 .tally-row.best b::after { content: ' NEW BEST!'; color: var(--mint); font-size: .6em; }
-.left-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(var(--u) * .5); max-width: min(calc(var(--u) * 70), 92vw); }
-.left-cards .card { width: calc(var(--u) * 6.2); }
+/* The end screen scrolls when the leftovers are many; margin-auto centres it without clipping the top. */
+.screen.end { justify-content: flex-start; }
+.screen.end > :first-child { margin-top: auto; }
+.screen.end > :last-child { margin-bottom: auto; }
+.left-wrap { --lw: calc(var(--u) * 6.2); display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * 1); max-width: min(calc(var(--u) * 78), 96vw); }
+.left-wrap[data-n="some"] { --lw: calc(var(--u) * 5); }
+.left-wrap[data-n="many"] { --lw: calc(var(--u) * 4); }
+.left-head { font-size: calc(var(--u) * 2.2); color: var(--ash); letter-spacing: .12em; }
+.left-group { display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * .5); }
+.left-sum { font-size: calc(var(--u) * 2.4); }
+.left-group.monster .left-sum { color: var(--blood); }
+.left-group.potion .left-sum { color: var(--mint); }
+.left-group.weapon .left-sum { color: var(--gold); }
+.left-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: calc(var(--u) * .4); }
+.left-cards .card { width: var(--lw); }
+/* Landscape: potions and weapons sit side by side under the monsters, so the screen stays short. */
+body:not(.portrait) .left-wrap { max-width: min(calc(var(--u) * 120), 96vw); flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: flex-start; column-gap: calc(var(--u) * 4); }
+body:not(.portrait) .left-head, body:not(.portrait) .left-group.monster { flex: 0 0 100%; }
+/* Portrait: the buttons come before the leftovers so they are never below the fold. */
+body.portrait .end:has(.left-wrap) .menu { order: 1; }
+body.portrait .end:has(.left-wrap) .left-wrap { order: 2; }
+body.portrait .end:has(.left-wrap) .lifetime { order: 3; }
+body.portrait .left-wrap { --lw: calc(var(--u) * 5.2); }
+body.portrait .left-wrap[data-n="some"] { --lw: calc(var(--u) * 4.4); }
+body.portrait .left-wrap[data-n="many"] { --lw: calc(var(--u) * 3.6); }
 .end .menu { flex-direction: row; min-width: 0; }
 
 /* ---- modals */
@@ -109,9 +132,6 @@ body.portrait .tally { padding-inline: calc(var(--u) * 1.6); }
 .modal .body::-webkit-scrollbar { width: 10px; }
 .modal .body::-webkit-scrollbar-thumb { background: var(--plum); border-radius: 6px; border: 2px solid var(--ink); }
 
-.legend-cards { display: flex; justify-content: center; gap: calc(var(--u) * 2); margin: calc(var(--u) * .4) 0 calc(var(--u) * 1.2); }
-.legend-cards figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * .6); font-size: calc(var(--u) * 2.2); }
-.legend-cards .card { width: calc(var(--u) * 9.5); }
 
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 2); padding: calc(var(--u) * 1) 0; border-bottom: 2px dashed #43285f; font-size: calc(var(--u) * 2.8); }
 .set-row:last-child { border-bottom: none; }

@@ -1,5 +1,6 @@
 // Title screen, modals (how to play, settings, confirm) and end-of-run screens.
 import { createCard } from './cards.js';
+import { mountHowTo } from './howto.js';
 import { iconSVG } from './sprites.js';
 import { anim, wait, cfg, T, EASE, countTo } from './anim.js';
 import { burst } from './particles.js';
@@ -152,51 +153,9 @@ export function createScreens(api) {
     if (e.key === 'Escape' && modal) { e.stopPropagation(); closeModal(); }
   }, true);
 
-  function legendCard(c, label) {
-    const f = document.createElement('figure');
-    f.appendChild(createCard(c, { mini: true }));
-    const cap = document.createElement('figcaption');
-    cap.innerHTML = label;
-    f.appendChild(cap);
-    return f;
-  }
-
   function openHowTo() {
-    const body = `
-      <div class="legend-cards"></div>
-      <p>The dungeon is a deck of <b class="k-gold">44 cards</b>. You start with <b class="k-gold">20 health</b> (also the maximum).</p>
-      <ul>
-        <li><span class="k-mon">♣ ♠ MONSTERS</span> — value 2–10, J 11, Q 12, K 13, A 14.</li>
-        <li><span class="k-wpn">♦ WEAPONS</span> — value 2–10.</li>
-        <li><span class="k-pot">♥ POTIONS</span> — value 2–10.</li>
-      </ul>
-      <h3>ROOMS</h3>
-      <p>Each room deals 4 cards face up. Take them one at a time, in any order. When only <b>one</b> card is left, the room is cleared: it stays, and the rest are refilled from the deck.</p>
-      <h3>TAKING CARDS</h3>
-      <ul>
-        <li><span class="k-wpn">WEAPON</span>: equip it. Your old weapon and every monster on it are discarded.</li>
-        <li><span class="k-pot">POTION</span>: heal its value (max 20). Only the <b>first potion in a room</b> heals — any more are wasted.</li>
-        <li><span class="k-mon">MONSTER</span>, <b>bare hands</b>: take damage equal to its value.</li>
-        <li><span class="k-mon">MONSTER</span>, <b>with your weapon</b>: take monster − weapon damage (never below 0). The monster stacks on the weapon, and from then on that weapon can only hit monsters <b>strictly weaker</b> than the last one it slew.</li>
-      </ul>
-      <h3>FLEEING</h3>
-      <p>Before taking any card you may flee: all 4 cards go to the bottom of the deck and a new room is dealt. You can't flee two rooms in a row.</p>
-      <h3>THE END</h3>
-      <p>Reach 0 health and the deep keeps you. Empty the deck and the last room and you make it out.</p>
-      <h3>LOOT &amp; NERVE</h3>
-      <ul>
-        <li>Weapon kill: <b class="k-gold">value × NERVE</b> loot. Bare-hand kill: <b class="k-gold">2 × value × NERVE</b>.</li>
-        <li>NERVE starts at ×1 and rises by 1 for every room cleared. Fleeing resets it to ×1.</li>
-        <li>Escape alive for a bonus of <b class="k-gold">health × 25</b>. Score = loot + bonus.</li>
-      </ul>
-      <h3>CONTROLS</h3>
-      <p>Tap a card to see your options with their exact cost; tap it again for the safe default. Or drag it onto the <b>weapon rack</b> (equip / weapon fight) or your <b>heart</b> (drink / bare hands).</p>
-      <p>Keys: <b>1–4</b> pick a card · <b>W</b> weapon · <b>B</b> bare hands · <b>E</b>/<b>Enter</b> default · <b>F</b> flee · <b>Esc</b> cancel · <b>M</b> mute</p>`;
-    const m = openModal('HOW TO PLAY', body);
-    const lc = m.querySelector('.legend-cards');
-    lc.appendChild(legendCard({ id: 'C9', suit: 'C', rank: 9, type: 'monster' }, '<span class="k-mon">MONSTER</span>'));
-    lc.appendChild(legendCard({ id: 'D5', suit: 'D', rank: 5, type: 'weapon' }, '<span class="k-wpn">WEAPON</span>'));
-    lc.appendChild(legendCard({ id: 'H6', suit: 'H', rank: 6, type: 'potion' }, '<span class="k-pot">POTION</span>'));
+    const back = openModal('HOW TO PLAY', '', '');
+    mountHowTo(back.querySelector('.modal'), { audio, close: () => { btnSound(); closeModal(); } });
   }
 
   function openSettings() {
@@ -279,6 +238,17 @@ export function createScreens(api) {
     const rows = won
       ? [['LOOT', ev.loot], [`HEALTH BONUS (${state.hp} × 25)`, ev.bonus], ['FINAL SCORE', ev.finalScore, 'total'], ['CLASSIC TALLY', ev.classicScore]]
       : [['LOOT', ev.loot], ['FINAL SCORE', ev.finalScore, 'total'], ['CLASSIC TALLY', ev.classicScore]];
+    // What was still out there when the run ended: undealt deck + the room, minus the equipped weapon.
+    const leftPool = [...state.deck, ...state.room.filter(Boolean)];
+    const leftGroups = won ? [] : [
+      ['monster', 'MONSTERS', leftMonsters, (l) => `${l.length} MONSTER${l.length === 1 ? '' : 'S'} · ${l.reduce((a, c) => a + c.rank, 0)} STRENGTH`],
+      ['potion', 'POTIONS', leftPool.filter((c) => c.type === 'potion').sort((a, b) => b.rank - a.rank), (l) => `${l.length} POTION${l.length === 1 ? '' : 'S'} · ${l.reduce((a, c) => a + c.rank, 0)} HEALTH`],
+      ['weapon', 'WEAPONS', leftPool.filter((c) => c.type === 'weapon').sort((a, b) => b.rank - a.rank), (l) => `${l.length} WEAPON${l.length === 1 ? '' : 'S'} · BEST ${l[0].rank}`],
+    ].filter(([, , l]) => l.length);
+    const leftTotal = leftGroups.reduce((a, [, , l]) => a + l.length, 0);
+    const leftHtml = leftGroups.length
+      ? `<div class="left-wrap" data-n="${leftTotal > 30 ? 'many' : leftTotal > 14 ? 'some' : 'few'}"><div class="left-head">LEFT IN THE DEEP</div>${leftGroups.map(([k, label, l, sum]) => `<div class="left-group ${k}" aria-label="${label}"><div class="end-sub left-sum">${sum(l)}</div><div class="left-cards" data-kind="${k}"></div></div>`).join('')}</div>`
+      : '';
     const el = h(`
       <section class="screen end" aria-label="${title}" role="dialog">
         <h1 class="end-title ${won ? 'won' : 'lost'} fringe">${letters}</h1>
@@ -287,15 +257,17 @@ export function createScreens(api) {
           ${rows.map(([k, v, cls], i) => `<div class="tally-row ${cls || ''}" data-i="${i}" data-v="${v}"><span>${k}</span><b>0</b></div>`).join('')}
         </div>
         ${!won ? '<div class="end-tease">MAKE IT OUT ALIVE AND THE DEEP FORGES YOU A CREST</div>' : ''}
-        ${!won && leftMonsters.length ? `<div class="end-sub">LEFT IN THE DEEP: ${leftMonsters.length} MONSTERS · ${leftMonsters.reduce((a, c) => a + c.rank, 0)} STRENGTH</div><div class="left-cards"></div>` : ''}
+        ${leftHtml}
         <div class="menu">
           <button class="btn big ember" data-act="new">NEW RUN</button>
           <button class="btn big" data-act="retry">RETRY SEED</button>
         </div>
         <div class="lifetime">BEST <b>${stats.best}</b> · RUNS <b>${stats.runs}</b> · WINS <b>${stats.wins}</b></div>
       </section>`);
-    const lc = el.querySelector('.left-cards');
-    if (lc) for (const c of leftMonsters) lc.appendChild(createCard(c, { mini: true }));
+    for (const [k, , l] of leftGroups) {
+      const box = el.querySelector(`.left-cards[data-kind="${k}"]`);
+      for (const c of l) box.appendChild(createCard(c, { mini: true }));
+    }
     el.addEventListener('click', (e) => {
       const b = e.target.closest('[data-act]');
       if (!b) return;
