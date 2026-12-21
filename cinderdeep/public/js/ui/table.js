@@ -118,10 +118,13 @@ export function createTable({ audio, bg, onEnd, onAfterAction }) {
       const hcw = el.rackSlot.offsetWidth || 100;
       const avail = Math.max(hcw * 1.2, (el.fan.offsetWidth || hcw * 2.6) - hcw);
       const n = slain.length;
-      const step = n > 1 ? Math.min(hcw * 0.3, (avail - hcw * 0.5) / (n - 1)) : 0;
+      // Start the fan just under the weapon's right edge so every slain card's
+      // corner index stays visible instead of hiding behind the weapon.
+      const start = hcw * 0.95;
+      const step = n > 1 ? Math.max(hcw * 0.08, Math.min(hcw * 0.3, (avail - start) / (n - 1))) : 0;
       slain.forEach((c, i) => {
         const m = createCard(c, { mini: true });
-        m.style.left = `${hcw * 0.5 + i * step}px`;
+        m.style.left = `${start + i * step}px`;
         m.style.zIndex = String(i + 1);
         m.style.transform = `rotate(${((i % 3) - 1) * 2.5}deg)`;
         m.style.width = `${hcw}px`;
@@ -351,7 +354,8 @@ export function createTable({ audio, bg, onEnd, onAfterAction }) {
       let hint = '';
       if (state.status === 'playing') {
         if (card.type === 'monster') {
-          const o = optionsFor(slot).filter((x) => !x.disabled).map((x) => x.label.replace('BARE HANDS', 'BARE'));
+          // On a phone the line is too narrow for the costs; the action buttons show them anyway.
+          const o = document.body.classList.contains('portrait') ? [] : optionsFor(slot).filter((x) => !x.disabled).map((x) => x.label.replace('BARE HANDS', 'BARE'));
           hint = o.join(' / ');
         } else if (card.type === 'weapon') hint = state.weapon ? `REPLACES YOUR ${state.weapon.rank}` : 'EQUIP TO FIGHT';
         else hint = state.potionUsedThisRoom ? 'WASTED — ONE POTION PER ROOM' : `HEALS UP TO ${card.rank}`;

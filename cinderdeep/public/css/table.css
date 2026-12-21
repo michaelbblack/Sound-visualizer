@@ -80,6 +80,7 @@
   text-shadow: 0 2px 0 var(--ink);
   white-space: nowrap; overflow: hidden;
 }
+#inspect > span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 #inspect em { font-style: normal; color: var(--flame); }
 #inspect .k-mon { color: #ff7f92; } #inspect .k-wpn { color: var(--flame); } #inspect .k-pot { color: var(--mint); }
 
