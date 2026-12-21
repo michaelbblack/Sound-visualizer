@@ -3,7 +3,7 @@ import { createCard } from './cards.js';
 import { iconSVG } from './sprites.js';
 import { anim, wait, cfg, T, EASE, countTo } from './anim.js';
 import { burst } from './particles.js';
-import { runVictory } from './victory.js';
+import { runVictory, watchAgain } from './victory.js';
 import { hallEl } from './hall.js';
 import { storyBlock } from './storyview.js';
 
@@ -108,9 +108,10 @@ export function createScreens(api) {
     if (!entry) return;
     let sb;
     try { sb = storyBlock(entry); } catch (e) { console.warn('[cinderdeep] hall entry failed', e); return; }
-    const m = openModal(`ESCAPE No. ${entry.no}`, '', `<button class="btn ghost" data-close>CLOSE</button><button class="btn ember" data-replay>PLAY SEED ${String(entry.seed).replace(/[<>&"]/g, '')}</button>`, { cls: 'wide' });
+    const m = openModal(`ESCAPE No. ${entry.no}`, '', `<button class="btn ghost" data-close>CLOSE</button>${entry.story?.trail?.length ? '<button class="btn" data-watch>\u25b6 WATCH AGAIN</button>' : ''}<button class="btn ember" data-replay>PLAY SEED ${String(entry.seed).replace(/[<>&"]/g, '')}</button>`, { cls: 'wide' });
     m.querySelector('.body').appendChild(sb.el);
     requestAnimationFrame(() => sb.mount());
+    m.querySelector('[data-watch]')?.addEventListener('click', () => { btnSound(); watchAgain(entry.story, { audio, bg: api.bg }); });
     m.querySelector('[data-replay]').addEventListener('click', () => { btnSound(); closeModal(true); api.onRetry(entry.seed); });
   }
 
@@ -255,8 +256,6 @@ export function createScreens(api) {
         <section class="screen victory" aria-label="You made it out" role="dialog">
           <div class="v-stage" aria-live="polite"></div>
           <div class="v-final" hidden></div>
-          <button class="btn ghost v-skip" aria-label="Skip to the results (Esc)">SKIP ▶▶</button>
-          <div class="v-hint" aria-hidden="true"><span class="hint-l">CLICK / ENTER TO CONTINUE · ESC TO SKIP</span><span class="hint-p">TAP TO CONTINUE</span></div>
         </section>`);
       swap(el);
       try {

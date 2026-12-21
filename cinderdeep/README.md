@@ -50,8 +50,13 @@ screen), along with settings and lifetime stats.
 
 ## Escaping
 
-A win plays a short, skippable victory sequence (tap / Enter advances a beat,
-SKIP or Esc jumps to the end; reduced motion goes straight to the end): the
+A win plays a victory sequence that goes at the player's pace: it stops and
+waits, with no time limit, after the epithet, at every highlight of the descent
+and after the crest (tap / click / Enter / Space / → continues; a tap while
+something animates finishes it and runs to the next stop; SKIP or Esc jumps to
+the end; reduced motion goes straight to the end; `?fast=1` auto-continues
+after a short beat). WATCH AGAIN on the win screen and in the Hall replays the
+descent the same way. It shows the
 headline, an **epithet** for how you played ("THE BARE-KNUCKLE GIANT-SLAYER"),
 the whole descent replayed as a ribbon of cards over your health line with the
 run's highlights called out, and a pixel-art **crest** forged from the run.

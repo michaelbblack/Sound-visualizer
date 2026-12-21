@@ -1,6 +1,8 @@
 // The victory sequence: escape -> who you were -> the descent retold -> the crest is forged -> tally,
-// ending on a composed, inspectable screen. Skippable at any moment; a watchdog guarantees the
-// composed screen (with working buttons) appears even if a beat throws or stalls.
+// ending on a composed, inspectable screen. The player sets the pace: the sequence stops and waits
+// (with no time limit) after the epithet, at every highlight of the descent and after the crest.
+// A tap while something animates finishes it and goes to the next stop; SKIP jumps to the end.
+// A watchdog over the animated stretches (never the waiting) guarantees the composed screen appears.
 import { anim, cfg, T, EASE, countTo } from './anim.js';
 import { burst } from './particles.js';
 import { createCard } from './cards.js';
@@ -10,16 +12,24 @@ import * as SV from './storyview.js';
 const SKIP = Symbol('skip');
 const EMBER = ['#ff7a2f', '#ffb23f', '#ffd34a', '#e2334d', '#fff3c4'];
 
-export function runVictory(root, ctx) {
-  const { ev, state, story, escapeNo, stats, newBest, audio, bg } = ctx;
-  const stage = root.querySelector('.v-stage');
-  const finalEl = root.querySelector('.v-final');
-  const skipBtn = root.querySelector('.v-skip');
-  const hint = root.querySelector('.v-hint');
 
-  /* ------------------------------------------------------------ director */
-  const d = { skipped: false, hurry: false, waiters: new Set() };
-  let done = false, armed = false, tallyHurry = null;
+const coarse = () => { try { return matchMedia('(pointer: coarse)').matches; } catch { return false; } };
+
+// Adds the SKIP button, the "waiting for you" prompt and the "still playing" hint to a sequence root.
+function addChrome(root, { skipLabel = 'SKIP \u25b6\u25b6' } = {}) {
+  const touch = coarse();
+  root.insertAdjacentHTML('beforeend', `
+    <button class="btn ghost v-skip" aria-label="Skip to the end (Esc)">${skipLabel}</button>
+    <button class="btn ember v-next" hidden>${touch ? 'TAP TO CONTINUE' : 'CLICK OR PRESS ENTER'} <span class="v-arrow">\u25b8</span></button>
+    <div class="v-hint" aria-hidden="true">${touch ? 'PLAYING \u00b7 TAP TO SPEED UP' : 'PLAYING \u00b7 CLICK OR ENTER TO SPEED UP \u00b7 ESC TO SKIP'}</div>`);
+}
+
+// Pacing for one sequence: timed sleeps (cut short by a tap), stops that wait for the player,
+// and a watchdog that only runs while something is animating.
+export function createDirector(root, { audio, bg, onStall } = {}) {
+  const d = { skipped: false, hurry: false, waiting: false, waiters: new Set(), stopAt: 0, resolveStop: null, watchdog: 0, auto: 0, stops: 0, confirmedAt: -1e9 };
+  const prompt = () => root.querySelector('.v-next');
+  const hint = () => root.querySelector('.v-hint');
 
   function flush() { for (const w of d.waiters) { clearTimeout(w.t); w.res(); } d.waiters.clear(); }
   function sleep(ms) {
@@ -30,15 +40,59 @@ export function runVictory(root, ctx) {
       d.waiters.add(w);
     }).then(() => { if (d.skipped) throw SKIP; });
   }
+  function armWatch() {
+    clearTimeout(d.watchdog);
+    if (!onStall || d.skipped) return;
+    d.watchdog = setTimeout(() => { if (!d.waiting && !d.skipped) { console.warn('[cinderdeep] victory watchdog: moving on'); onStall(); } }, Math.max(4000, 30000 * cfg.speed));
+  }
+  // Wait for the player. No time limit (fast test mode auto-confirms after a short beat).
+  function stop(label) {
+    if (d.skipped) return Promise.reject(SKIP);
+    clearTimeout(d.watchdog);
+    d.hurry = false;
+    d.waiting = true;
+    d.stops++;
+    d.stopAt = performance.now();
+    root.dataset.waiting = '1';
+    root.dataset.stop = label;
+    root.dataset.stops = String(d.stops);
+    const p = prompt(), h = hint();
+    if (h) h.hidden = true;
+    if (p) { p.hidden = false; try { p.focus({ preventScroll: true }); } catch { /* */ } }
+    return new Promise((res) => {
+      d.resolveStop = res;
+      if (cfg.speed < 1) d.auto = setTimeout(() => confirm(true), 350);
+    }).then(() => {
+      d.waiting = false;
+      delete root.dataset.waiting;
+      const p2 = prompt(), h2 = hint();
+      if (p2) p2.hidden = true;
+      if (h2) h2.hidden = false;
+      if (d.skipped) throw SKIP;
+      armWatch();
+    });
+  }
+  function confirm(force = false) {
+    if (!d.waiting) return;
+    if (!force && performance.now() - d.stopAt < 300) return; // a double-tap or held key can't blow through two stops
+    clearTimeout(d.auto);
+    d.confirmedAt = performance.now();
+    const r = d.resolveStop; d.resolveStop = null; r?.();
+  }
+  function advance() {
+    if (d.skipped) return;
+    if (d.waiting) confirm();
+    else if (performance.now() - d.confirmedAt > 350) { d.hurry = true; flush(); } // (the 2nd half of a double-tap is not a hurry) // finish what is animating, run to the next stop
+  }
+  function kill() {
+    d.skipped = true;
+    flush();
+    clearTimeout(d.watchdog); clearTimeout(d.auto);
+    const r = d.resolveStop; d.resolveStop = null; r?.();
+  }
   const quiet = () => d.hurry || d.skipped;
-  const sfx = (name, o) => { if (!quiet()) try { audio.sfx(name, o); } catch { /* */ } };
-  const pulse = (s, c) => { try { bg?.pulse(s, c); } catch { /* */ } };
-  const fault = (beat) => {
-    const f = globalThis.__cinderFault;
-    if (f === beat) throw new Error(`forced fault in ${beat}`);
-    if (f === `stall-${beat}`) return new Promise(() => {});
-    return null;
-  };
+  const sfx = (name, o) => { if (!quiet()) try { audio?.sfx(name, o); } catch { /* */ } };
+  const pulse = (st, c) => { if (!d.skipped) try { bg?.pulse(st, c); } catch { /* */ } };
   function shakeEl(el, strength = 0.5) {
     if (!cfg.shake || cfg.reduced || quiet() || !el) return;
     const amp = 3 + strength * 14;
@@ -50,46 +104,168 @@ export function runVictory(root, ctx) {
     f[f.length - 1] = { transform: 'none' };
     anim(el, f, { duration: 240 + strength * 160, easing: 'linear' });
   }
-  const center = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, r }; };
+  return { d, sleep, stop, advance, kill, armWatch, quiet, sfx, pulse, shakeEl };
+}
 
-  function advance() {
-    if (done) { tallyHurry?.(); return; }
-    d.hurry = true;
-    flush();
+// Clicks anywhere / Enter / Space / → advance; SKIP, Esc and S skip. Returns an unbind function.
+function bindInput(root, dir, { onSkip, isActive }) {
+  const onKey = (e) => {
+    if (!isActive()) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key;
+    if (k === 'Enter' || k === ' ' || k === 'ArrowRight') {
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) dir.advance();
+    } else if (k === 'Escape' || k === 's' || k === 'S') {
+      e.preventDefault(); e.stopPropagation();
+      onSkip();
+    }
+  };
+  const onClick = (e) => {
+    if (!isActive()) return;
+    if (e.target.closest('.v-skip')) { e.stopPropagation(); onSkip(); return; }
+    dir.advance();
+  };
+  addEventListener('keydown', onKey, true);
+  root.addEventListener('click', onClick);
+  return () => { removeEventListener('keydown', onKey, true); root.removeEventListener('click', onClick); };
+}
+
+const center = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, r }; };
+
+function fault(beat) {
+  const f = globalThis.__cinderFault;
+  if (f === beat) throw new Error(`forced fault in ${beat}`);
+  if (f === `stall-${beat}`) return new Promise(() => {});
+  return null;
+}
+
+function setStage(stage, dir, html) {
+  stage.innerHTML = html;
+  if (!dir.quiet()) anim(stage, [{ opacity: 0 }, { opacity: 1 }], { duration: 260 });
+  return stage;
+}
+
+function showCaption(cap, hl, dir) {
+  cap.innerHTML = `<div class="vc"><div class="vc-cards"></div><div class="vc-text"><div class="hl-tag"><span class="hl-n">${hl.n}</span>${SV.esc(hl.tag)} <small>ROOM ${hl.room}</small></div><div class="hl-text">${SV.esc(hl.text)}</div></div></div>`;
+  const cc = cap.querySelector('.vc-cards');
+  hl.cards.slice(0, 4).forEach((id, i) => {
+    const c = cardOf(id);
+    if (!c) return;
+    const w = document.createElement('div');
+    w.className = 'vc-card';
+    w.appendChild(createCard(c, { mini: true }));
+    cc.appendChild(w);
+    if (!dir.quiet()) anim(w, [{ transform: 'translateY(40px) scale(.3) rotate(-20deg)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 360, delay: i * 90, easing: EASE.back, fill: 'backwards' });
+  });
+  if (!dir.quiet()) anim(cap.querySelector('.vc-text'), [{ transform: 'translateX(-24px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 300, easing: EASE.out });
+}
+
+// The descent, card by card, stopping at every highlight (and at the end) until the player confirms.
+const CARD_MS = 400;     // per card on the ribbon
+const ROOM_MS = 560;     // first card of a new room
+export async function playDescent(stage, dir, story, { outHp } = {}) {
+  await fault('descent');
+  if (!story?.trail?.length) return;
+  setStage(stage, dir, `
+    <div class="v-desc">
+      <div class="v-desc-head">THE DESCENT, RETOLD</div>
+      <div class="v-caption"><div class="vc-empty">${SV.esc(story.partial ? 'The record starts partway down\u2026' : 'Room 1. Twenty health. Forty-four cards.')}</div></div>
+      <div class="v-hud"><span>ROOM <b class="h-room">${story.trail[0].room}</b></span><span>HEALTH <b class="h-hp">${story.hpStart}</b></span><span>NERVE <b class="h-nerve">\u00d71</b></span></div>
+      <div class="v-trail-wrap"></div>
+      <div class="v-desc-legend"></div>
+    </div>`);
+  const t = SV.trailEl(story, { big: true });
+  stage.querySelector('.v-trail-wrap').appendChild(t.el);
+  stage.querySelector('.v-desc-legend').appendChild(SV.glyphLegendEl());
+  const track = t.el.querySelector('.trail-track');
+  const scroller = t.el.querySelector('.trail-scroll');
+  for (const s of t.steps) s.el.classList.add('pre');
+  t.el.classList.add('playing');
+  t.layoutHP();
+  t.revealTo(-1);
+  const pts = t.points();
+  const cap = stage.querySelector('.v-caption');
+  const hRoom = stage.querySelector('.h-room'), hHp = stage.querySelector('.h-hp'), hNerve = stage.querySelector('.h-nerve');
+  const follow = (k) => {
+    const vw = scroller.clientWidth;
+    const tw = track.scrollWidth;
+    const x = Math.max(0, Math.min(tw - vw, (pts[k]?.x ?? 0) - vw / 2));
+    track.style.transform = `translateX(${-x}px)`;
+  };
+  follow(0);
+  await dir.sleep(700);
+  const n = t.steps.length;
+  let lastRoom = null;
+  for (let k = 0; k < n; k++) {
+    const { el, step } = t.steps[k];
+    const newRoom = lastRoom !== null && lastRoom !== step.room;
+    lastRoom = step.room;
+    el.classList.remove('pre');
+    el.classList.add('on');
+    el.closest('.trail-room')?.classList.add('on');
+    t.revealTo(k);
+    follow(k);
+    const hpWas = hHp.textContent;
+    hRoom.textContent = step.room;
+    hHp.textContent = step.hp;
+    hNerve.textContent = `\u00d7${step.nerve}`;
+    hHp.classList.toggle('low', step.hp <= 5);
+    if (String(step.hp) !== hpWas && !dir.quiet()) {
+      hHp.classList.remove('dn', 'up'); void hHp.offsetWidth;
+      hHp.classList.add(step.hp < Number(hpWas) ? 'dn' : 'up');
+    }
+    dir.sfx('lootTick', { pitch: Math.round((k / Math.max(1, n - 1)) * 22) - 4, intensity: 0.55 });
+    if (step.dmg >= 10) { dir.sfx('hurt', { intensity: 0.35 }); dir.shakeEl(t.el, 0.25); }
+    if (story.low && step.i === story.low.i && !dir.quiet()) { dir.pulse(0.6, '#e2334d'); anim(hHp, [{ transform: 'scale(1.8)' }, { transform: 'none' }], { duration: 400, easing: EASE.back }); }
+    const hl = step.hl ? story.highlights.find((h) => h.n === step.hl) : null;
+    if (hl) {
+      dir.d.hurry = false; // the highlight itself always gets its moment
+      showCaption(cap, hl, dir);
+      el.classList.add('ping');
+      dir.sfx('nerveUp', { pitch: hl.n });
+      dir.pulse(0.55, '#ffd34a');
+      { const { x, y } = center(el); burst(x, y, { count: 22, colors: ['#ffd34a', '#ffffff', '#ffb23f'], speed: 420, gravity: 500, size: 6, life: 0.8 }); }
+      await dir.sleep(500);
+      await dir.stop(`hl${hl.n}`);
+      continue;
+    }
+    await dir.sleep(newRoom ? ROOM_MS : CARD_MS);
   }
+  t.revealTo(Infinity);
+  const last = t.steps[n - 1]?.step;
+  if (!last?.hl) {
+    const out = outHp ?? last?.hp;
+    cap.innerHTML = `<div class="vc-sum">${SV.esc(`${story.trail.length} ROOMS RETOLD \u00b7 OUT ON ${out} HEALTH`)}</div>`;
+    await dir.stop('end');
+  }
+}
+
+export function runVictory(root, ctx) {
+  const { ev, state, story, escapeNo, stats, newBest, audio, bg } = ctx;
+  const stage = root.querySelector('.v-stage');
+  const finalEl = root.querySelector('.v-final');
+  addChrome(root);
+  let done = false, armed = false, tallyHurry = null;
+  const dir = createDirector(root, { audio, bg, onStall: () => finish({ count: false }) });
+  const { d, sleep, sfx, pulse, shakeEl } = dir;
+  const quiet = dir.quiet;
+
+  const unbind = bindInput(root, dir, {
+    onSkip: () => { if (!done) { try { audio.sfx('button'); } catch { /* */ } skip(); } },
+    isActive: () => !done && ctx.isCurrent(),
+  });
+  root.addEventListener('click', (e) => {
+    if (!done) return;
+    if (!e.target.closest('button, a, .trail, .hl')) tallyHurry?.();
+  });
   function skip() {
     if (done) return;
-    d.skipped = true;
-    flush();
+    dir.kill();
     finish({ count: false });
   }
 
-  function onKey(e) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (done) {
-      if ((e.key === 'Enter' || e.key === ' ') && !armed) e.preventDefault();
-      return;
-    }
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); advance(); }
-    else if (e.key === 'Escape' || e.key.toLowerCase() === 's') { e.preventDefault(); skip(); }
-  }
-  document.addEventListener('keydown', onKey, true);
-  root.addEventListener('click', (e) => {
-    if (e.target.closest('.v-skip')) { e.stopPropagation(); audio.sfx('button'); skip(); return; }
-    if (done) {
-      if (!e.target.closest('button, a, .trail, .hl')) tallyHurry?.();
-      return;
-    }
-    advance();
-  });
-
   /* --------------------------------------------------------------- beats */
-  function setStage(html) {
-    stage.innerHTML = html;
-    if (!quiet()) anim(stage, [{ opacity: 0 }, { opacity: 1 }], { duration: 220 });
-    return stage;
-  }
-
   async function beatEscape() {
     await fault('escape');
     const tbl = document.getElementById('stage');
@@ -101,7 +277,7 @@ export function runVictory(root, ctx) {
     pulse(1, '#ffd34a');
     sfx('win');
     const word = 'YOU MADE IT OUT';
-    setStage(`
+    setStage(stage, dir, `
       <div class="v-escape">
         <h1 class="v-title fringe" aria-label="${word}">${[...word].map((ch, i) => `<span style="--i:${i}">${ch === ' ' ? '&nbsp;' : ch}</span>`).join('')}</h1>
         <div class="v-sub">ESCAPE No. <b>${SV.esc(escapeNo)}</b> · SEED <b>${SV.esc(state.seed)}</b></div>
@@ -138,7 +314,8 @@ export function runVictory(root, ctx) {
         burst(innerWidth * (0.2 + Math.random() * 0.6), -10, { count: 28, colors: ['#ff7a2f', '#ffb23f', '#ffd34a', '#e2334d', '#6ff0c8'], speed: 260, angle: Math.PI / 2, spread: 1.4, gravity: 420, drag: 0.8, size: 9, life: 2.4, shape: 'confetti' });
       }, T(300 + i * 380));
     }
-    await sleep(1200);
+    await sleep(1300);
+    if (!story?.epithet) await dir.stop('escape');
   }
 
   async function beatEpithet() {
@@ -156,17 +333,17 @@ export function runVictory(root, ctx) {
     for (let i = 1; i <= line.length; i++) {
       pre.textContent = line.slice(0, i);
       if (i % 2 === 0) sfx('lootTick', { pitch: -6 + i * 0.4, intensity: 0.4 });
-      await sleep(30);
+      await sleep(45);
     }
     pre.textContent = line;
-    await sleep(520);
+    await sleep(800);
     ep.style.opacity = '';
-    anim(ep, [
+    if (!quiet()) anim(ep, [
       { transform: 'scale(3.2) rotate(-6deg)', opacity: 0 },
       { transform: 'scale(.94) rotate(1deg)', opacity: 1, offset: 0.62 },
       { transform: 'none', opacity: 1 },
-    ], { duration: 380, easing: EASE.in });
-    await sleep(260);
+    ], { duration: 420, easing: EASE.in });
+    await sleep(280);
     sfx('slash'); sfx('punch', { intensity: 1 });
     shakeEl(stage, 1);
     pulse(0.9, '#ffd34a');
@@ -175,97 +352,21 @@ export function runVictory(root, ctx) {
       burst(r.left + r.width * 0.15, r.top + r.height / 2, { count: 26, colors: ['#ffd34a', '#ffffff', '#ffb23f'], speed: 520, gravity: 600, size: 7, life: 0.9 });
       burst(r.right - r.width * 0.15, r.top + r.height / 2, { count: 26, colors: ['#ffd34a', '#ffffff', '#ffb23f'], speed: 520, gravity: 600, size: 7, life: 0.9 });
     }
-    await sleep(380);
+    await sleep(700);
     reason.style.opacity = '';
-    anim(reason, [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }], { duration: 300 });
-    await sleep(1300);
+    if (!quiet()) anim(reason, [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }], { duration: 360 });
+    await sleep(500);
+    await dir.stop('who');
   }
 
   async function beatDescent() {
-    await fault('descent');
-    if (!story?.trail?.length) return;
-    setStage(`
-      <div class="v-desc">
-        <div class="v-desc-head">THE DESCENT, RETOLD</div>
-        <div class="v-caption"><div class="vc-empty">${SV.esc(story.partial ? 'The record starts partway down\u2026' : 'Room 1. Twenty health. Forty-four cards.')}</div></div>
-        <div class="v-hud"><span>ROOM <b class="h-room">${story.trail[0].room}</b></span><span>HEALTH <b class="h-hp">${story.hpStart}</b></span><span>NERVE <b class="h-nerve">\u00d71</b></span></div>
-        <div class="v-trail-wrap"></div>
-        <div class="v-desc-legend"></div>
-      </div>`);
-    const t = SV.trailEl(story, { big: true });
-    stage.querySelector('.v-trail-wrap').appendChild(t.el);
-    stage.querySelector('.v-desc-legend').appendChild(SV.glyphLegendEl());
-    const track = t.el.querySelector('.trail-track');
-    const scroller = t.el.querySelector('.trail-scroll');
-    for (const s of t.steps) s.el.classList.add('pre');
-    t.el.classList.add('playing');
-    t.layoutHP();
-    t.revealTo(-1);
-    const pts = t.points();
-    const cap = stage.querySelector('.v-caption');
-    const hRoom = stage.querySelector('.h-room'), hHp = stage.querySelector('.h-hp'), hNerve = stage.querySelector('.h-nerve');
-    const follow = (k) => {
-      const vw = scroller.clientWidth;
-      const tw = track.scrollWidth;
-      const x = Math.max(0, Math.min(tw - vw, (pts[k]?.x ?? 0) - vw / 2));
-      track.style.transform = `translateX(${-x}px)`;
-    };
-    follow(0);
-    const n = t.steps.length;
-    let lastRoom = null;
-    for (let k = 0; k < n; k++) {
-      const { el, step } = t.steps[k];
-      el.classList.remove('pre');
-      el.classList.add('on');
-      el.closest('.trail-room')?.classList.add('on');
-      t.revealTo(k);
-      follow(k);
-      hRoom.textContent = step.room;
-      hHp.textContent = step.hp;
-      hNerve.textContent = `\u00d7${step.nerve}`;
-      hHp.classList.toggle('low', step.hp <= 5);
-      sfx('lootTick', { pitch: Math.round((k / Math.max(1, n - 1)) * 22) - 4, intensity: 0.55 });
-      if (step.dmg >= 10) { sfx('hurt', { intensity: 0.35 }); shakeEl(t.el, 0.25); }
-      if (story.low && step.i === story.low.i && !quiet()) { pulse(0.6, '#e2334d'); anim(hHp, [{ transform: 'scale(1.8)' }, { transform: 'none' }], { duration: 400, easing: EASE.back }); }
-      if (step.hl) {
-        const hl = story.highlights.find((h) => h.n === step.hl);
-        if (hl) {
-          showCaption(cap, hl);
-          el.classList.add('ping');
-          sfx('nerveUp', { pitch: hl.n });
-          pulse(0.55, '#ffd34a');
-          if (!quiet()) { const { x, y } = center(el); burst(x, y, { count: 22, colors: ['#ffd34a', '#ffffff', '#ffb23f'], speed: 420, gravity: 500, size: 6, life: 0.8 }); }
-          await sleep(900);
-          continue;
-        }
-      }
-      await sleep(lastRoom !== null && lastRoom !== step.room ? 90 : 45);
-      lastRoom = step.room;
-    }
-    t.revealTo(Infinity);
-    cap.innerHTML = `<div class="vc-sum">${SV.esc(`${story.numbers.find((x) => x.k === 'ROOMS')?.v ?? ''} ROOMS · OUT ON ${state.hp} HEALTH`)}</div>`;
-    await sleep(900);
-  }
-
-  function showCaption(cap, hl) {
-    cap.innerHTML = `<div class="vc"><div class="vc-cards"></div><div class="vc-text"><div class="hl-tag"><span class="hl-n">${hl.n}</span>${SV.esc(hl.tag)} <small>ROOM ${hl.room}</small></div><div class="hl-text">${SV.esc(hl.text)}</div></div></div>`;
-    const cc = cap.querySelector('.vc-cards');
-    hl.cards.slice(0, 4).forEach((id, i) => {
-      const c = cardOf(id);
-      if (!c) return;
-      const w = document.createElement('div');
-      w.className = 'vc-card';
-      w.appendChild(createCard(c, { mini: true }));
-      cc.appendChild(w);
-      if (!quiet()) anim(w, [{ transform: 'translateY(40px) scale(.3) rotate(-20deg)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 340, delay: i * 70, easing: EASE.back, fill: 'backwards' });
-    });
-    if (!quiet()) anim(cap.querySelector('.vc-text'), [{ transform: 'translateX(-24px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: EASE.out });
+    await playDescent(stage, dir, story, { outHp: state.hp });
   }
 
   async function beatCrest() {
     await fault('crest');
     if (!story?.crest) return;
-    setStage(`
+    setStage(stage, dir, `
       <div class="v-forge">
         <div class="v-forge-head">YOUR CREST IS FORGED</div>
         <div class="v-forge-crest"><div class="v-flash"></div></div>
@@ -283,23 +384,24 @@ export function runVictory(root, ctx) {
     const order = ['shield', 'charge', 'pips', 'scars', 'flames', 'drips'];
     const layers = [...crest.querySelectorAll('.crest-layer')].sort((a, b) => order.indexOf(a.dataset.layer) - order.indexOf(b.dataset.layer));
     layers.forEach((l) => { l.style.opacity = '0'; });
+    await sleep(400);
     let i = 0;
     for (const l of layers) {
       const ang = (i * 2.4 + 0.7);
       const dx = Math.cos(ang) * 60, dy = Math.sin(ang) * 50;
       l.style.opacity = '';
       const first = l.dataset.layer === 'shield';
-      anim(l, first
+      if (!quiet()) anim(l, first
         ? [{ transform: 'scale(.1) rotate(-200deg)', opacity: 0 }, { transform: 'scale(1.08) rotate(6deg)', opacity: 1, offset: 0.75 }, { transform: 'none', opacity: 1 }]
         : [{ transform: `translate(${dx}vw, ${dy}vh) rotate(${(i % 2 ? 1 : -1) * 160}deg) scale(.5)`, opacity: 0 }, { transform: 'scale(1.15)', opacity: 1, offset: 0.8 }, { transform: 'none', opacity: 1 }],
-      { duration: first ? 520 : 440, easing: EASE.out, fill: 'backwards' });
-      await sleep(first ? 380 : 270);
+      { duration: first ? 600 : 520, easing: EASE.out, fill: 'backwards' });
+      await sleep(first ? 560 : 460);
       sfx('equip', { pitch: i * 2 });
       shakeEl(holder, 0.35);
       if (!quiet()) { const { x, y } = center(holder); burst(x, y, { count: 10, colors: ['#ffd34a', '#ffb23f', '#ffffff'], speed: 300, gravity: 400, size: 5, life: 0.6 }); }
       i++;
     }
-    await sleep(160);
+    await sleep(240);
     const flash = holder.querySelector('.v-flash');
     if (!quiet()) anim(flash, [{ opacity: 0.95 }, { opacity: 0 }], { duration: 420, easing: 'ease-out' });
     sfx('roomClear'); sfx('nerveUp', { pitch: 7 });
@@ -309,18 +411,19 @@ export function runVictory(root, ctx) {
       const { x, y } = center(holder);
       burst(x, y, { count: 70, colors: ['#ffd34a', '#ffb23f', '#ffffff', '#6ff0c8'], speed: 640, gravity: 420, size: 8, life: 1.2 });
     }
-    await sleep(240);
+    await sleep(320);
     capEl.style.opacity = '';
-    anim(capEl, [{ transform: 'rotate(-8deg) scale(2.6)', opacity: 0 }, { transform: 'rotate(-3deg) scale(.95)', opacity: 1, offset: 0.7 }, { transform: 'rotate(-3deg)', opacity: 1 }], { duration: 360, easing: EASE.in, fill: 'forwards' });
-    await sleep(300);
+    if (!quiet()) anim(capEl, [{ transform: 'rotate(-8deg) scale(2.6)', opacity: 0 }, { transform: 'rotate(-3deg) scale(.95)', opacity: 1, offset: 0.7 }, { transform: 'rotate(-3deg)', opacity: 1 }], { duration: 360, easing: EASE.in, fill: 'forwards' });
+    await sleep(400);
     sfx('punch', { intensity: 0.6 });
+    for (const li of leg.children) li.style.opacity = '';
     for (const li of leg.children) {
-      li.style.opacity = '';
-      if (!quiet()) anim(li, [{ opacity: 0, transform: 'translateX(-16px)' }, { opacity: 1, transform: 'none' }], { duration: 220 });
+      if (!quiet()) anim(li, [{ opacity: 0, transform: 'translateX(-16px)' }, { opacity: 1, transform: 'none' }], { duration: 260, fill: 'backwards' });
       sfx('lootTick', { pitch: 4 + [...leg.children].indexOf(li) * 2, intensity: 0.4 });
-      await sleep(110);
+      await sleep(160);
     }
-    await sleep(1250);
+    await sleep(300);
+    await dir.stop('crest');
   }
 
   /* ------------------------------------------------------------- final */
@@ -344,7 +447,7 @@ export function runVictory(root, ctx) {
           </div>
           <div class="lifetime">BEST <b>${stats.best}</b> · RUNS <b>${stats.runs}</b> · WINS <b>${stats.wins}</b></div>
         </section>
-        ${st?.trail?.length ? `<section class="vf-trail panel"><div class="vf-trail-head"><h3>THE DESCENT${st.partial ? ` <small class="dim">\u00b7 RECORD BEGINS IN ROOM ${SV.esc(st.trail[0].room)}</small>` : ''}</h3><div class="vf-gl"></div></div><div class="vf-trail-box"></div><div class="trail-info"><span class="dim">Hover or tap any card on the trail to see what happened.</span></div></section>`
+        ${st?.trail?.length ? `<section class="vf-trail panel"><div class="vf-trail-head"><button class="btn ghost vf-watch" data-act="watch">\u25b6 WATCH AGAIN</button><h3>THE DESCENT${st.partial ? ` <small class="dim">\u00b7 RECORD BEGINS IN ROOM ${SV.esc(st.trail[0].room)}</small>` : ''}</h3><div class="vf-gl"></div></div><div class="vf-trail-box"></div><div class="trail-info"><span class="dim">Hover or tap any card on the trail to see what happened.</span></div></section>`
           : st ? `<section class="vf-trail panel empty"><h3>THE DESCENT</h3><p class="dim">This run began before the deep kept records. Your next escape will be retold in full.</p></section>` : ''}
       </div>
       <div class="vf-menu">
@@ -385,6 +488,7 @@ export function runVictory(root, ctx) {
       else if (a === 'retry') ctx.onRetry(state.seed);
       else if (a === 'hall') ctx.onHall();
       else if (a === 'copy') copyStory(b);
+      else if (a === 'watch') watchAgain(st, { audio, bg }).then(() => { try { b.focus({ preventScroll: true }); } catch { /* */ } });
     });
   }
 
@@ -446,11 +550,10 @@ export function runVictory(root, ctx) {
   function finish({ count }) {
     if (done) return;
     done = true;
-    d.skipped = true;
-    flush();
-    clearTimeout(watchdog);
-    skipBtn?.remove();
-    hint?.remove();
+    dir.kill();
+    unbind();
+    for (const el of root.querySelectorAll('.v-skip, .v-next, .v-hint')) el.remove();
+    delete root.dataset.waiting;
     root.classList.add('final');
     root.dataset.beat = 'final';
     try { stage.remove(); } catch { /* */ }
@@ -461,26 +564,23 @@ export function runVictory(root, ctx) {
     setTimeout(() => {
       armed = true;
       root.classList.add('armed');
-      document.removeEventListener('keydown', onKey, true);
       if (ctx.isCurrent()) [...finalEl.querySelectorAll('[data-act="new"]')].find((b) => b.offsetParent)?.focus({ preventScroll: true });
     }, 550);
     tally(count && !cfg.reduced).catch(() => {});
   }
 
   /* ----------------------------------------------------------------- run */
-  let watchdog = 0;
   if (cfg.reduced) {
     try { bg?.setMood('win'); } catch { /* */ }
     try { audio.sfx('win'); } catch { /* */ }
     finish({ count: false });
     return;
   }
-  watchdog = setTimeout(() => { console.warn('[cinderdeep] victory watchdog: showing the composed screen'); finish({ count: false }); }, Math.max(4000, 34000 * cfg.speed));
+  dir.armWatch();
   (async () => {
     const beats = [beatEscape, beatEpithet, beatDescent, beatCrest];
     for (const b of beats) {
       if (d.skipped || !ctx.isCurrent()) return;
-      d.hurry = false;
       root.dataset.beat = b.name.replace('beat', '').toLowerCase();
       await b();
     }
@@ -488,4 +588,47 @@ export function runVictory(root, ctx) {
     if (err !== SKIP) console.warn('[cinderdeep] victory sequence recovered:', err && err.message);
     if (ctx.isCurrent()) finish({ count: false });
   });
+}
+
+// WATCH AGAIN: replays the descent in a full-screen overlay with the same stop-and-confirm pacing.
+// Touches nothing persistent (no Hall entry, no stats). Resolves when closed or finished.
+let replaying = null;
+export function watchAgain(story, { audio, bg } = {}) {
+  if (replaying) return replaying;
+  if (!story?.trail?.length) return Promise.resolve();
+  replaying = new Promise((resolve) => {
+    const root = document.createElement('section');
+    root.className = 'screen victory v-replay';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-label', 'The descent, retold');
+    root.innerHTML = '<div class="v-stage" aria-live="polite"></div>';
+    addChrome(root, { skipLabel: 'CLOSE \u2715' });
+    document.body.appendChild(root);
+    const prevFocus = document.activeElement;
+    let ended = false;
+    const dir = createDirector(root, { audio, bg, onStall: () => end() });
+    const unbind = bindInput(root, dir, { onSkip: () => end(), isActive: () => !ended });
+    function end() {
+      if (ended) return;
+      ended = true;
+      dir.kill();
+      unbind();
+      root.remove();
+      replaying = null;
+      // swallow the second half of a double-tap so it can't hit a button that was under the overlay
+      const block = (e) => { e.preventDefault(); e.stopPropagation(); };
+      for (const t of ['keydown', 'click', 'pointerdown']) addEventListener(t, block, true);
+      setTimeout(() => { for (const t of ['keydown', 'click', 'pointerdown']) removeEventListener(t, block, true); }, 450);
+      try { prevFocus?.focus?.({ preventScroll: true }); } catch { /* */ }
+      resolve();
+    }
+    root.dataset.beat = 'replay';
+    dir.armWatch();
+    const outHp = story.trail.at(-1)?.steps.at(-1)?.hp;
+    playDescent(root.querySelector('.v-stage'), dir, story, { outHp }).then(end, (err) => {
+      if (err !== SKIP) console.warn('[cinderdeep] replay recovered:', err && err.message);
+      end();
+    });
+  });
+  return replaying;
 }
