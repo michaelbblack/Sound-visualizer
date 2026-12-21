@@ -115,9 +115,14 @@ function changeSettings(patch) {
 }
 
 /* -------------------------------------------------------------------- audio */
-let audioReady = false;
+let audioReady = false; // audio.init() has been called at least once
 function unlockAudio() {
-  if (audioReady) return;
+  if (audioReady) {
+    // The browser can stop audio behind our back (iOS Safari does when the app
+    // or tab is backgrounded); any later input is a chance to bring it back.
+    if (!audio.isRunning()) audio.wake();
+    return;
+  }
   audioReady = true;
   audio.init().then(() => {
     applySettings();
@@ -125,8 +130,11 @@ function unlockAudio() {
     table?.updateMood();
   }).catch(() => {});
 }
-addEventListener('pointerdown', unlockAudio, { capture: true });
-addEventListener('keydown', unlockAudio, { capture: true });
+// pointerdown starts audio at once for a mouse; a touch only counts as user
+// activation when it ends, hence pointerup/touchend/click as well.
+for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) {
+  addEventListener(type, unlockAudio, { capture: true, passive: true });
+}
 
 function toggleMute() {
   const m = !audio.isMuted();

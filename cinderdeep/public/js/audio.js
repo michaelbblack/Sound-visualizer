@@ -1416,6 +1416,13 @@ const S = {
   ctx: null, eng: null, initP: null, timer: null, warned: new Set(),
   vol: { master: 0.8, music: 0.5, sfx: 0.9 }, muted: false, mood: { danger: 0, intensity: 0 },
   lastLevelT: 0, onVis: null,
+  parked: false,   // page is hidden: output suspended, nothing is scheduled
+  tries: 0,        // separate user inputs that asked a stopped context to resume
+  tryAt: 0,        // time of the first of those
+  lastTry: 0,      // time of the latest
+  rebuilds: 0,     // contexts replaced since the last time one was running
+  queued: 0,       // sfx scheduled while the context was not running
+  retry: null,
 };
 
 function AC() {
@@ -1423,14 +1430,118 @@ function AC() {
   return window.AudioContext || window.webkitAudioContext || null;
 }
 
-function lookahead() {
-  return typeof document !== 'undefined' && document.hidden ? 1.5 : 0.15;
+function isHidden() {
+  return typeof document !== 'undefined' && document.hidden;
+}
+function nowMs() {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+function onState() {
+  if (S.ctx && S.ctx.state === 'running') {
+    S.tries = 0;
+    S.rebuilds = 0;
+    S.queued = 0;
+  }
+  runTick();
+}
+
+// Build (or rebuild) the context and engine. Throws if WebAudio is unusable.
+function build(Ctor) {
+  const ctx = new Ctor({ latencyHint: 'interactive' });
+  const eng = createEngine(ctx, { volumes: S.vol, muted: S.muted, mood: S.mood });
+  S.ctx = ctx;
+  S.eng = eng;
+  S.vol = eng.vol;
+  S.queued = 0;
+  ctx.onstatechange = onState;
+}
+
+// Last resort, the in-page equivalent of a reload: the context would not resume
+// from inside a user gesture, so replace it. Music restarts from the top.
+function rebuild() {
+  const Ctor = AC();
+  if (!Ctor || !S.ctx) return;
+  const old = S.ctx;
+  const music = !!(S.eng && S.eng.isRunning());
+  try {
+    build(Ctor);
+  } catch (e) {
+    return; // keep the old context; a later gesture can try again
+  }
+  S.rebuilds++;
+  S.tries = 0;
+  try { old.onstatechange = null; } catch (e) { /* */ }
+  try { const c = old.close(); if (c && c.catch) c.catch(() => {}); } catch (e) { /* */ }
+  resumeCtx();
+  if (music) {
+    try { S.eng.startMusic(S.ctx.currentTime); startTimer(); } catch (e) { /* */ }
+  }
+}
+
+function resumeCtx() {
+  try {
+    const p = S.ctx.resume();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* */ }
+}
+
+// Bring a stopped context back. Browsers stop it behind our back: iOS Safari
+// leaves it 'interrupted' (a WebKit-only state) after the app or tab is
+// backgrounded, and nothing but an explicit resume() revives it. `gesture` is
+// true when called from a user-input event. If the context is still stopped on
+// the third separate input, resume() is not going to work and it is replaced.
+function wake(gesture) {
+  if (!S.ctx || isHidden()) return;
+  S.parked = false;
+  const st = S.ctx.state;
+  if (st === 'running') { runTick(); return; }
+  if (gesture) {
+    const t = nowMs();
+    if (!S.tries) S.tryAt = t;
+    // One tap fires several input events; a drag fires them far apart.
+    if (!S.tries || t - S.lastTry > 300) { S.tries++; S.lastTry = t; }
+    const stuck = st === 'closed' || (S.tries >= 3 && t - S.tryAt > 1500);
+    if (stuck && S.rebuilds < 2) { rebuild(); return; }
+  }
+  if (st !== 'closed') resumeCtx();
+}
+
+// Page hidden: park the output ourselves rather than leave it to the browser,
+// so the context comes back from a known state.
+function sleep() {
+  if (!S.ctx) return;
+  S.parked = true;
+  S.tries = 0;
+  if (S.retry) { clearTimeout(S.retry); S.retry = null; }
+  if (S.ctx.state !== 'running') return;
+  try {
+    const p = S.ctx.suspend();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* */ }
+}
+
+function onVisibility() {
+  if (isHidden()) { sleep(); return; }
+  // Still 'running' although we parked it: the suspend never landed, and a
+  // context in that state can come back silent. Cycle it.
+  const stale = S.parked && S.ctx && S.ctx.state === 'running';
+  wake(false);
+  if (stale) {
+    try {
+      const p = S.ctx.suspend();
+      if (p && p.then) p.then(() => { if (!isHidden()) resumeCtx(); }, () => {});
+    } catch (e) { /* */ }
+  }
+  // The first resume can land before the browser has given audio back.
+  if (S.retry) clearTimeout(S.retry);
+  S.retry = setTimeout(() => { S.retry = null; wake(false); }, 400);
 }
 
 function runTick() {
   if (!S.eng) return;
-  if (S.ctx.state !== 'running') return;
-  S.eng.tick(S.ctx.currentTime, lookahead());
+  if (S.parked || S.ctx.state !== 'running') return;
+  S.eng.tick(S.ctx.currentTime);
   if (!S.eng.musicActive()) stopTimer();
 }
 function startTimer() {
@@ -1445,9 +1556,7 @@ function stopTimer() {
 export const audio = {
   init() {
     if (S.initP) {
-      if (S.ctx && S.ctx.state === 'suspended') {
-        try { S.ctx.resume(); } catch (e) { /* */ }
-      }
+      wake(true);
       return S.initP;
     }
     const Ctor = AC();
@@ -1456,16 +1565,20 @@ export const audio = {
       return S.initP;
     }
     try {
-      S.ctx = new Ctor({ latencyHint: 'interactive' });
-      S.eng = createEngine(S.ctx, { volumes: S.vol, muted: S.muted, mood: S.mood });
-      S.vol = S.eng.vol;
+      build(Ctor);
       if (typeof document !== 'undefined') {
-        S.onVis = () => runTick();
+        S.onVis = onVisibility;
         document.addEventListener('visibilitychange', S.onVis);
+        S.parked = isHidden();
       }
-      S.ctx.onstatechange = () => runTick();
-      const r = S.ctx.state === 'suspended' ? S.ctx.resume() : Promise.resolve();
-      S.initP = Promise.resolve(r).then(() => true, () => true);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pageshow', () => wake(false));
+        window.addEventListener('focus', () => wake(false));
+      }
+      // Not awaited: off a user gesture Safari leaves resume() pending until the
+      // context actually starts, which may be never.
+      if (S.ctx.state !== 'running' && !S.parked) resumeCtx();
+      S.initP = Promise.resolve(true);
     } catch (e) {
       console.warn('[audio] WebAudio unavailable:', e);
       S.ctx = null;
@@ -1473,6 +1586,15 @@ export const audio = {
       S.initP = Promise.resolve(false);
     }
     return S.initP;
+  },
+
+  // Call from user-input handlers: revives a context the browser has stopped.
+  wake() {
+    wake(true);
+  },
+  // True only while sound can actually come out.
+  isRunning() {
+    return !!S.ctx && S.ctx.state === 'running' && !S.parked;
   },
 
   sfx(name, opts) {
@@ -1485,7 +1607,13 @@ export const audio = {
         return;
       }
       if (!S.eng) return;
-      if (S.ctx.state === 'suspended') { try { S.ctx.resume(); } catch (e) { /* */ } }
+      if (S.ctx.state !== 'running') {
+        // The clock is frozen, so anything scheduled now plays the moment the
+        // context comes back: allow a few (the tap that wakes it), drop the rest.
+        if (isHidden() || S.ctx.state === 'closed' || S.queued >= 3) return;
+        S.queued++;
+        wake(false);
+      }
       S.eng.sfx(name, opts, S.ctx.currentTime);
     } catch (e) {
       if (!S.warned.has('!' + name)) {
@@ -1498,6 +1626,7 @@ export const audio = {
   startMusic() {
     if (!S.eng) return;
     try {
+      wake(false);
       S.eng.startMusic(S.ctx.currentTime);
       runTick();
       startTimer();
