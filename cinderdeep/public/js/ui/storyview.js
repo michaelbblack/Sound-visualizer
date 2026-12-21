@@ -1,6 +1,7 @@
 // Shared renderers for a run's story: crest, legend, epithet, highlights, trail (+ HP line).
 // Used by the victory sequence, the composed win screen and the Hall of Escapes.
-import { svgFromRows, flavourName, rankLabel } from './sprites.js';
+import { svgFromRows, flavourName, cardArtSVG } from './sprites.js';
+import { artWidth } from './cards.js';
 import { crestLayers, crestRows, CREST_W, CREST_H } from '../crest.js';
 import { cardOf, cardLabel } from '../story.js';
 
@@ -84,11 +85,19 @@ export function highlightsEl(story, { cards = true } = {}) {
 }
 
 /* ------------------------------------------------------------------- trail */
+// A replay tile drawn the way the table draws the card: its pixel art on its in-game face
+// (type colours, elite frame for J/Q/K/A monsters) and its value badge. Not a live .card:
+// no drag/touch handling, no container queries, no idle bob, so 45+ of them stay cheap.
+const tileCache = new Map();
 function tileHTML(id, extra = '') {
   const c = cardOf(id);
   if (!c) return '';
-  const pip = { C: '♣', S: '♠', D: '♦', H: '♥' }[c.suit];
-  return `<span class="tt-card t-${c.type} s-${c.suit}${c.rank > 10 ? ' elite' : ''}${extra}"><b>${rankLabel(c.rank)}</b><i>${pip}</i></span>`;
+  const key = c.id + extra;
+  if (tileCache.has(key)) return tileCache.get(key);
+  const elite = c.type === 'monster' && c.rank > 10;
+  const html = `<span class="tt-card t-${c.type}${elite ? ' elite' : ''}${extra}"><span class="tt-art" style="--artw:${artWidth(c)}%">${cardArtSVG(c)}</span><span class="tt-v">${c.rank}</span></span>`;
+  tileCache.set(key, html);
+  return html;
 }
 
 export function stepText(step) {

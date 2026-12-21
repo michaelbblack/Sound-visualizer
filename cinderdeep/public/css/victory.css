@@ -166,21 +166,50 @@ body.portrait .trail.big { --tw: calc(var(--u) * 6.2); }
 .tstep.a-flee { width: calc(var(--tw) * 1.25); }
 .tstep.pre { opacity: 0; transform: translateY(calc(var(--tw) * .7)) scale(.4); }
 .tstep:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; border-radius: 6px; }
+/* replay tiles: the card's in-game face in miniature (art + value badge), sized off --cw */
 .tt-card {
-  position: absolute; inset: 0;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
-  background: linear-gradient(rgba(255,255,255,.5) 0 calc(var(--tw) * .05), transparent 0), var(--bone);
-  border: max(2px, calc(var(--tw) * .065)) solid var(--ink); border-radius: calc(var(--tw) * .14);
-  box-shadow: 0 calc(var(--tw) * .07) 0 var(--ink);
-  color: var(--ink); line-height: .85;
+  --cw: var(--tw);
+  --tc: var(--blood); --tbg: rgba(226, 51, 77, .16);
+  position: absolute; inset: 0; overflow: hidden;
+  background:
+    linear-gradient(rgba(255,255,255,.55) 0 calc(var(--cw) * .04), transparent 0),
+    radial-gradient(circle at 50% 38%, var(--tbg) 0 34%, transparent 35%),
+    var(--bone);
+  border: max(2px, calc(var(--cw) * .06)) solid var(--ink); border-radius: calc(var(--cw) * .13);
+  box-shadow: 0 calc(var(--cw) * .07) 0 var(--ink);
+  color: var(--ink); line-height: 1;
   transition: transform calc(120ms * var(--speed));
 }
-.tt-card b { font-size: calc(var(--tw) * .52); }
-.tt-card i { font-style: normal; font-size: calc(var(--tw) * .32); }
-.tt-card.s-S { color: #3b1658; } .tt-card.s-C { color: #0f4f45; }
-.tt-card.t-weapon { background: linear-gradient(rgba(255,255,255,.5) 0 calc(var(--tw) * .05), transparent 0), #ffd9a8; color: #b04a06; }
-.tt-card.t-potion { background: linear-gradient(rgba(255,255,255,.5) 0 calc(var(--tw) * .05), transparent 0), #c6f5e3; color: #c41f3c; }
-.tt-card.elite { background: linear-gradient(#3a1758, #22103a); color: var(--gold); box-shadow: inset 0 0 0 calc(var(--tw) * .05) var(--gold), 0 calc(var(--tw) * .07) 0 var(--ink); }
+.tt-card.t-weapon { --tc: #f08a1c; --tbg: rgba(255, 178, 63, .3); }
+.tt-card.t-potion { --tc: #22b58c; --tbg: rgba(111, 240, 200, .34); }
+.tt-card.elite {
+  background:
+    linear-gradient(rgba(255,255,255,.4) 0 calc(var(--cw) * .04), transparent 0),
+    radial-gradient(circle at 50% 38%, rgba(255, 211, 74, .55) 0 22%, rgba(74, 31, 107, 0) 50%),
+    linear-gradient(#3a1758, #22103a);
+}
+.tt-card.elite::before {
+  content: ''; position: absolute; inset: max(1px, calc(var(--cw) * .03)); border-radius: calc(var(--cw) * .09);
+  border: max(1px, calc(var(--cw) * .035)) solid var(--gold); pointer-events: none;
+}
+.tt-art {
+  position: absolute; left: 6%; right: 6%; top: 6%; height: 64%;
+  display: flex; align-items: center; justify-content: center;
+}
+.tt-art svg { width: calc(var(--artw, 80%) * .9); height: auto; max-height: 100%; image-rendering: pixelated; }
+.tt-card.elite .tt-art svg { filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .45)); }
+.tt-v {
+  position: absolute; left: 50%; bottom: 4%; transform: translateX(-50%);
+  min-width: calc(var(--cw) * .36); padding: calc(var(--cw) * .02) calc(var(--cw) * .06) calc(var(--cw) * .03);
+  background: linear-gradient(rgba(255,255,255,.3) 0 calc(var(--cw) * .04), transparent 0), var(--tc);
+  border: max(1.5px, calc(var(--cw) * .045)) solid var(--ink); border-radius: calc(var(--cw) * .1);
+  color: var(--bone); text-align: center; white-space: nowrap;
+  font-size: max(11px, calc(var(--cw) * .3)); line-height: 1;
+  text-shadow: 0 1px 0 var(--ink);
+  z-index: 1;
+}
+/* on the ribbon the action badge sits on the bottom-right corner: keep the value clear of it */
+.tstep > .tt-card .tt-v { left: 5%; transform: none; }
 .tt-glyph {
   position: absolute; right: calc(var(--tw) * -.14); bottom: calc(var(--tw) * -.12);
   width: calc(var(--tw) * .5); height: calc(var(--tw) * .5);
@@ -200,9 +229,13 @@ body.portrait .trail.big { --tw: calc(var(--u) * 6.2); }
   position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px;
   padding: 1px; border: 2px dashed #8b55c9; border-radius: calc(var(--tw) * .16); background: rgba(139, 85, 201, .12);
 }
-.tt-fan .tt-card { position: relative; inset: auto; border-width: 2px; border-radius: calc(var(--tw) * .08); box-shadow: none; filter: saturate(.35) brightness(.85); flex-direction: row; gap: 1px; }
-.tt-fan .tt-card b { font-size: calc(var(--tw) * .3); }
-.tt-fan .tt-card i { font-size: calc(var(--tw) * .2); }
+.tt-fan .tt-card { --cw: calc(var(--tw) * .56); position: relative; inset: auto; border-width: max(1.5px, calc(var(--cw) * .05)); border-radius: calc(var(--tw) * .08); box-shadow: none; filter: saturate(.6) brightness(.9); }
+/* fled cells are tiny: art on top, value under it (cell 4 flips so the value clears the flee badge) */
+.tt-fan .tt-card .tt-art { top: 3%; height: 54%; left: 3%; right: 3%; }
+.tt-fan .tt-card .tt-art svg { width: calc(var(--artw, 80%) * 1.05); }
+.tt-fan .tt-card .tt-v { bottom: 3%; padding: 1px 2px 0; min-width: 0; font-size: max(11px, calc(var(--cw) * .4)); border-width: 1.5px; border-radius: 3px; }
+.tt-fan .tt-card:nth-child(4) .tt-v { top: 3%; bottom: auto; }
+.tt-fan .tt-card:nth-child(4) .tt-art { top: 43%; }
 .tt-dmg, .tt-heal {
   position: absolute; top: calc(var(--tw) * -.42); right: calc(var(--tw) * -.1);
   font-size: max(11px, calc(var(--tw) * .34)); color: #ff6b81; text-shadow: 0 2px 0 var(--ink), 1px 0 0 var(--ink), -1px 0 0 var(--ink);
