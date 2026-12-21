@@ -116,7 +116,9 @@ function changeSettings(patch) {
 
 /* -------------------------------------------------------------------- audio */
 let audioReady = false; // audio.init() has been called at least once
-function unlockAudio() {
+let audioDebugBox = null; // ?audiodebug=1 readout: taps on it are not game input
+function unlockAudio(e) {
+  if (audioDebugBox && e && audioDebugBox.contains(e.target)) return;
   if (audioReady) {
     // The browser can stop audio behind our back (iOS Safari does when the app
     // or tab is backgrounded); any later input is a chance to bring it back.
@@ -141,9 +143,54 @@ function toggleMute() {
   audio.setMuted(m);
   if (!MUTE_PARAM) { settings.muted = m; saveSettings(settings); }
   renderMute();
-  if (!m) audio.sfx('button');
+  if (!m) {
+    // Turning sound back on is the player telling us they hear nothing, or
+    // soon will: if the phone left the audio output dead, this restarts it.
+    if (audioReady) audio.repair('sound button');
+    audio.sfx('button');
+  }
 }
 muteBtn.addEventListener('click', () => toggleMute());
+
+// ?audiodebug=1: a small live readout of the audio stack, for a screenshot.
+if (params.get('audiodebug') === '1') {
+  const box = document.createElement('div');
+  box.setAttribute('aria-hidden', 'true');
+  box.style.cssText = 'position:fixed;left:4px;bottom:calc(4px + env(safe-area-inset-bottom));z-index:99999;max-width:min(78vw,330px);' +
+    'background:rgba(0,0,0,.78);color:#cfe;font:10px/1.3 ui-monospace,Menlo,monospace;padding:4px 6px;border-radius:4px;white-space:pre-wrap;pointer-events:none';
+  const txt = document.createElement('div');
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;gap:6px;margin-top:3px;pointer-events:auto';
+  let small = true;
+  for (const [label, fn] of [['cycle', () => audio.debugAct('cycle')], ['new ctx', () => audio.debugAct('rebuild')], ['more/less', () => { small = !small; show(); }]]) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'font:inherit;padding:3px 7px;background:#234;color:#cfe;border:1px solid #567;border-radius:3px';
+    b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+    bar.append(b);
+  }
+  box.append(txt, bar);
+  document.body.append(box);
+  audioDebugBox = box;
+  const f = (v, d = 2) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
+  const ms = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v * 1000) + 'ms' : '-');
+  const show = () => {
+    if (!audioReady) { txt.textContent = 'audio: not started (tap once)'; return; }
+    const d = audio.debug(), n = d.n;
+    const lines = [
+      `ctx ${d.state}  clock ${f(d.rate)}x  out ${f(d.orate)}x  t ${f(d.ct, 1)}`,
+      `session ${d.session ? `${d.session.type}/${d.session.state}${d.sessOk ? '' : '(never active)'}` : 'n/a'}  sound ${d.muted ? 'OFF' : 'on'}  music ${d.music ? 'on' : 'off'}`,
+      `resume ${n.resume}/${n.resumeOk} cycle ${n.cycle} new ${n.rebuild} stall ${n.stall}  suspect ${d.suspect || '-'}${d.cycling ? '*' : ''}`,
+      `last ${d.last ? `${d.last.what}: ${d.last.why}, ${f(d.last.ago / 1000, 0)}s ago` : '-'}`];
+    if (!small) {
+      lines.push(`sr ${d.sr} lat ${ms(d.base)}/${ms(d.out)} outAge ${d.otAge == null ? '-' : Math.round(d.otAge) + 'ms'} signal ${f(d.raw, 3)} fails ${d.fails}${d.hidden ? ' HIDDEN' : ''}${d.parked ? ' parked' : ''}`,
+        ...d.log.slice(-6).map((e) => ` ${f(e.at / 1000, 1).padStart(6)} ${e.what}${e.why ? ' ' + e.why : ''}`));
+    }
+    txt.textContent = lines.join('\n');
+  };
+  show();
+  setInterval(show, 500);
+}
 settingsBtn.addEventListener('click', () => { audio.sfx('button'); screens.openSettings(); });
 
 /* -------------------------------------------------------------------- table */

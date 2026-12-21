@@ -19,7 +19,9 @@ npm test           # rules-engine tests (node --test)
 Then open http://localhost:3000.
 
 URL options: `?seed=ABC123` starts straight into a run with that seed,
-`?fast=1` plays animations ~10x faster, `?mute=1` starts muted.
+`?fast=1` plays animations ~10x faster, `?mute=1` starts muted,
+`?audiodebug=1` shows a small live readout of the audio state (for
+diagnosing sound problems on a device).
 
 ## How to play
 

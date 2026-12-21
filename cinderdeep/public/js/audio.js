@@ -1423,6 +1423,25 @@ const S = {
   rebuilds: 0,     // contexts replaced since the last time one was running
   queued: 0,       // sfx scheduled while the context was not running
   retry: null,
+  // Health watch. iOS can leave a context reporting 'running' while it renders
+  // nothing (its clock stops) or while the audio session under it has been
+  // interrupted; neither raises an event the page can see, so we look.
+  mon: null,       // watch interval, only while the page is visible
+  clk: null,       // clock baseline { wall, ct }
+  slow: 0,         // consecutive watch windows in which the clock barely moved
+  runSince: 0,     // when the context last became 'running'
+  suspect: '',     // why a 'running' context is believed silent: '', 'clock', 'session'
+  cycling: false,  // a suspend/resume cycle is in flight
+  cycleAt: -1e9,   // when the last cycle started
+  fails: 0,        // cycles since the context was last seen healthy
+  manualAt: -1e9,  // last repair asked for by the player (sound button)
+  manualN: 0,      // repairs asked for in a row
+  sess: null,      // navigator.audioSession, where it exists
+  sessOk: false,   // the session has been seen 'active' on this page
+  n: { resume: 0, resumeOk: 0, cycle: 0, rebuild: 0, stall: 0 },
+  last: null,      // { what, why, at } of the last recovery action
+  log: [],         // recent audio events, for the ?audiodebug=1 readout
+  t0: 0,
 };
 
 function AC() {
@@ -1437,13 +1456,124 @@ function nowMs() {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
+function note(what, why) {
+  S.log.push({ at: nowMs(), what, why: why || '' });
+  if (S.log.length > 10) S.log.shift();
+}
+function act(what, why) {
+  S.last = { what, why, at: nowMs() };
+  note(what, why);
+}
+
 function onState() {
-  if (S.ctx && S.ctx.state === 'running') {
+  if (!S.ctx) return;
+  note('ctx ' + S.ctx.state);
+  S.clk = null;
+  S.slow = 0;
+  if (S.ctx.state === 'running') {
     S.tries = 0;
     S.rebuilds = 0;
     S.queued = 0;
+    S.runSince = nowMs();
   }
   runTick();
+}
+
+function onSession() {
+  const st = S.sess && S.sess.state;
+  note('session ' + st);
+  if (st === 'active') {
+    S.sessOk = true;
+    if (S.suspect === 'session') { S.suspect = ''; S.fails = 0; }
+  } else if (st === 'interrupted' && S.ctx && S.ctx.state === 'running' && !S.parked && !isHidden()) {
+    // The context did not notice: it will sit 'running' and silent. Cycle it
+    // now, and again on the next input if the session is still interrupted.
+    S.suspect = 'session';
+    cycle('session interrupted', 250);
+  }
+}
+
+// Suspend the context and resume it: what returning from the background does,
+// and what brings back a context that is 'running' but silent. `wait` ms pass
+// between the two (0 when called inside a user input).
+function cycle(why, wait, manual) {
+  const c = S.ctx;
+  if (!c || S.cycling || S.parked || isHidden() || c.state === 'closed') return;
+  const t = nowMs();
+  if (!manual && t - S.cycleAt < 3000) return;
+  S.cycling = true;
+  S.cycleAt = t;
+  if (!manual) S.fails++;
+  S.n.cycle++;
+  act('cycle', why);
+  let done = false;
+  const back = () => {
+    if (done) return;
+    done = true;
+    S.cycling = false;
+    S.clk = null;
+    S.slow = 0;
+    if (S.ctx !== c || S.parked || isHidden()) return;
+    resumeCtx();
+  };
+  if (!wait) {
+    // Inside an input: issue both now, so resume() still counts as the
+    // player's. The context goes through 'suspended' and straight back.
+    try { const p = c.suspend(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* */ }
+    back();
+    return;
+  }
+  const later = () => setTimeout(back, wait);
+  try {
+    const p = c.suspend();
+    if (p && p.then) p.then(later, later); else later();
+  } catch (e) { later(); }
+  setTimeout(back, 1500 + wait); // a suspend() that never settles
+}
+
+// Every 500 ms while visible: is a 'running' context's clock actually moving?
+// Judged over windows of at least 0.9 s of wall time, so a throttled timer only
+// makes the windows longer; a gap over 5 s (the page was frozen) is not judged;
+// nothing is judged in the first 1.5 s after the context starts.
+function watch() {
+  const c = S.ctx;
+  if (!c || isHidden() || S.parked || S.cycling || c.state !== 'running') { S.clk = null; S.slow = 0; return; }
+  const t = nowMs();
+  const ct = c.currentTime;
+  if (!S.clk) { S.clk = { wall: t, ct }; return; }
+  const dw = t - S.clk.wall;
+  if (dw < 900) return;
+  const rate = ((ct - S.clk.ct) * 1000) / dw;
+  S.clk = { wall: t, ct };
+  if (dw > 5000) { S.slow = 0; return; }
+  // Only currentTime is acted on. getOutputTimestamp() is shown in the
+  // ?audiodebug=1 readout but not trusted here: how it behaves on iOS in normal
+  // play is unverified, and a wrong reading would cycle healthy audio.
+  const stalled = rate < 0.25;
+  if (!stalled) {
+    S.slow = 0;
+    if (S.suspect === 'clock') S.suspect = '';
+    if (!S.suspect) S.fails = 0;
+    return;
+  }
+  if (t - S.runSince < 1500) return;
+  if (++S.slow < 2) return;
+  S.slow = 0;
+  if (S.suspect !== 'clock') S.n.stall++;
+  S.suspect = 'clock';
+  note('clock stalled', rate.toFixed(2) + 'x');
+  // Two cycles that did not help: leave the next one, and a replacement, to
+  // the player's next input.
+  if (S.fails < 2) cycle('clock stalled', 250);
+}
+function startWatch() {
+  if (!S.mon && S.ctx) S.mon = setInterval(watch, 500);
+}
+function stopWatch() {
+  if (S.mon) clearInterval(S.mon);
+  S.mon = null;
+  S.clk = null;
+  S.slow = 0;
 }
 
 // Build (or rebuild) the context and engine. Throws if WebAudio is unusable.
@@ -1454,12 +1584,16 @@ function build(Ctor) {
   S.eng = eng;
   S.vol = eng.vol;
   S.queued = 0;
+  S.clk = null;
+  S.slow = 0;
+  S.cycling = false;
+  S.runSince = nowMs();
   ctx.onstatechange = onState;
 }
 
 // Last resort, the in-page equivalent of a reload: the context would not resume
 // from inside a user gesture, so replace it. Music restarts from the top.
-function rebuild() {
+function rebuild(why) {
   const Ctor = AC();
   if (!Ctor || !S.ctx) return;
   const old = S.ctx;
@@ -1470,6 +1604,8 @@ function rebuild() {
     return; // keep the old context; a later gesture can try again
   }
   S.rebuilds++;
+  S.n.rebuild++;
+  act('new context', why);
   S.tries = 0;
   try { old.onstatechange = null; } catch (e) { /* */ }
   try { const c = old.close(); if (c && c.catch) c.catch(() => {}); } catch (e) { /* */ }
@@ -1480,29 +1616,56 @@ function rebuild() {
 }
 
 function resumeCtx() {
+  S.n.resume++;
   try {
     const p = S.ctx.resume();
-    if (p && p.catch) p.catch(() => {});
+    if (p && p.then) p.then(() => { S.n.resumeOk++; }, () => {});
   } catch (e) { /* */ }
 }
 
 // Bring a stopped context back. Browsers stop it behind our back: iOS Safari
 // leaves it 'interrupted' (a WebKit-only state) after the app or tab is
 // backgrounded, and nothing but an explicit resume() revives it. `gesture` is
-// true when called from a user-input event. If the context is still stopped on
-// the third separate input, resume() is not going to work and it is replaced.
+// true when called from a user-input event. On the second separate input a
+// stopped context is suspended and resumed rather than only resumed; if it is
+// still stopped on the third, resume() is not going to work and it is replaced.
+// A context that is 'running' but believed silent (see watch, onSession) is
+// cycled on an input, at most twice, then replaced once; after that it is left
+// alone until it is seen healthy again, so a wrong guess costs at most that.
 function wake(gesture) {
   if (!S.ctx || isHidden()) return;
+  if (S.parked) startWatch();
   S.parked = false;
+  if (S.cycling) return; // a cycle resumes the context itself, after its pause
   const st = S.ctx.state;
-  if (st === 'running') { runTick(); return; }
+  if (st === 'running') {
+    if (gesture && !S.cycling) {
+      if (S.sessOk && S.sess && S.sess.state === 'interrupted') S.suspect = 'session';
+      if (S.suspect) {
+        // Budget spent (perhaps while the phone was still muted, when nothing
+        // could have helped): an input 20 s after the last attempt starts anew.
+        if (S.fails >= 2 && S.last && nowMs() - S.last.at > 20000) S.fails = 0;
+        if (S.fails < 2) cycle(S.suspect + ', on input', 0);
+        else if (S.fails === 2 && S.rebuilds < 2) { S.fails++; rebuild(S.suspect + ', cycles did not help'); }
+      }
+    }
+    runTick();
+    return;
+  }
   if (gesture) {
     const t = nowMs();
     if (!S.tries) S.tryAt = t;
     // One tap fires several input events; a drag fires them far apart.
-    if (!S.tries || t - S.lastTry > 300) { S.tries++; S.lastTry = t; }
+    let next = false;
+    if (!S.tries || t - S.lastTry > 300) { S.tries++; S.lastTry = t; next = true; }
     const stuck = st === 'closed' || (S.tries >= 3 && t - S.tryAt > 1500);
-    if (stuck && S.rebuilds < 2) { rebuild(); return; }
+    if (stuck && S.rebuilds < 2) { rebuild(st === 'closed' ? 'closed' : st + ' after 3 inputs'); return; }
+    if (next && S.tries === 2 && st !== 'closed' && !S.cycling) {
+      // resume() alone did not take: go through 'suspended' explicitly.
+      S.n.cycle++;
+      act('cycle', st + ', 2nd input');
+      try { const p = S.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* */ }
+    }
   }
   if (st !== 'closed') resumeCtx();
 }
@@ -1513,6 +1676,8 @@ function sleep() {
   if (!S.ctx) return;
   S.parked = true;
   S.tries = 0;
+  stopWatch();
+  note('hidden');
   if (S.retry) { clearTimeout(S.retry); S.retry = null; }
   if (S.ctx.state !== 'running') return;
   try {
@@ -1526,8 +1691,11 @@ function onVisibility() {
   // Still 'running' although we parked it: the suspend never landed, and a
   // context in that state can come back silent. Cycle it.
   const stale = S.parked && S.ctx && S.ctx.state === 'running';
+  note('visible');
   wake(false);
   if (stale) {
+    S.n.cycle++;
+    act('cycle', 'suspend never landed while hidden');
     try {
       const p = S.ctx.suspend();
       if (p && p.then) p.then(() => { if (!isHidden()) resumeCtx(); }, () => {});
@@ -1571,6 +1739,19 @@ export const audio = {
         document.addEventListener('visibilitychange', S.onVis);
         S.parked = isHidden();
       }
+      S.t0 = nowMs();
+      note('init', S.ctx.state);
+      if (!S.parked) startWatch();
+      // WebKit's Audio Session API: read only, its type is left as the
+      // browser chose, so the ringer/silent switch keeps silencing the game.
+      try {
+        const as = typeof navigator !== 'undefined' && navigator.audioSession;
+        if (as && typeof as.addEventListener === 'function') {
+          S.sess = as;
+          as.addEventListener('statechange', onSession);
+          if (as.state === 'active') S.sessOk = true;
+        }
+      } catch (e) { /* */ }
       if (typeof window !== 'undefined') {
         window.addEventListener('pageshow', () => wake(false));
         window.addEventListener('focus', () => wake(false));
@@ -1592,9 +1773,51 @@ export const audio = {
   wake() {
     wake(true);
   },
-  // True only while sound can actually come out.
+  // True only while sound can actually come out, as far as the page can tell.
   isRunning() {
-    return !!S.ctx && S.ctx.state === 'running' && !S.parked;
+    return !!S.ctx && S.ctx.state === 'running' && !S.parked && !S.suspect && !S.cycling &&
+      !(S.sessOk && S.sess && S.sess.state === 'interrupted');
+  },
+  // The player asked for sound (turned the game's sound back on): if the phone
+  // left the context silent, this is a cue to cycle it. Called from that input.
+  // A second request within 30 s cycles with a pause; a third replaces it.
+  repair(why = 'player') {
+    if (!S.ctx || isHidden() || S.cycling) return;
+    const t = nowMs();
+    S.manualN = t - S.manualAt < 30000 ? S.manualN + 1 : 1;
+    S.manualAt = t;
+    if (S.manualN >= 3 && S.rebuilds < 2) { S.manualN = 0; rebuild(why + ', 3rd time'); return; }
+    cycle(why, S.manualN === 1 ? 0 : 250, true);
+  },
+  // Snapshot for the ?audiodebug=1 readout. Measures the clock between calls.
+  debug() {
+    const c = S.ctx, t = nowMs();
+    const d = { at: t - S.t0, state: c ? c.state : 'none', parked: S.parked, hidden: isHidden(), suspect: S.suspect, fails: S.fails,
+      cycling: S.cycling, n: Object.assign({}, S.n), last: S.last && { what: S.last.what, why: S.last.why, ago: t - S.last.at },
+      log: S.log.map((e) => ({ at: e.at - S.t0, what: e.what, why: e.why })), muted: S.muted,
+      music: !!(S.eng && S.eng.musicActive()), raw: S.eng ? S.eng.stats().lastRaw : 0, sessOk: S.sessOk };
+    if (c) {
+      d.ct = c.currentTime;
+      d.sr = c.sampleRate;
+      d.base = c.baseLatency;
+      d.out = c.outputLatency;
+      try { if (c.getOutputTimestamp) { const o = c.getOutputTimestamp(); d.ot = o.contextTime; d.otAge = o.performanceTime ? t - o.performanceTime : null; } } catch (e) { /* */ }
+      const p = S.dbg;
+      if (p && p.c === c && t - p.t > 200) {
+        d.rate = ((d.ct - p.ct) * 1000) / (t - p.t);
+        if (d.ot != null && p.ot != null) d.orate = ((d.ot - p.ot) * 1000) / (t - p.t);
+      } else if (p && p.c === c) { d.rate = p.rate; d.orate = p.orate; }
+      if (!p || p.c !== c || t - p.t > 200) S.dbg = { c, t, ct: d.ct, ot: d.ot, rate: d.rate, orate: d.orate };
+    }
+    let as = null;
+    try { as = typeof navigator !== 'undefined' && navigator.audioSession; } catch (e) { /* */ }
+    d.session = as ? { type: as.type, state: as.state } : null;
+    return d;
+  },
+  // Debug-readout buttons only.
+  debugAct(what) {
+    if (what === 'cycle') { S.cycling = false; cycle('debug button', 250, true); }
+    else if (what === 'rebuild') rebuild('debug button');
   },
 
   sfx(name, opts) {
