@@ -508,6 +508,12 @@ export function cardArtSVG(card) {
   return svg;
 }
 
+// Outlined pixel rows of a weapon's art (used by the escape crest).
+export function weaponRows(rank) {
+  const def = WEAPON_DEF[rank];
+  return def ? norm(outline(def())) : null;
+}
+
 export function pipSVG(suit) {
   const key = 'pip' + suit;
   if (cache.has(key)) return cache.get(key);

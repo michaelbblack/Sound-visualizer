@@ -3,6 +3,9 @@ import { createCard } from './cards.js';
 import { iconSVG } from './sprites.js';
 import { anim, wait, cfg, T, EASE, countTo } from './anim.js';
 import { burst } from './particles.js';
+import { runVictory } from './victory.js';
+import { hallEl } from './hall.js';
+import { storyBlock } from './storyview.js';
 
 const host = () => document.getElementById('screens');
 const modalRoot = () => document.getElementById('modal-root');
@@ -33,7 +36,7 @@ export function createScreens(api) {
       host().appendChild(el);
     }
     document.getElementById('app').setAttribute('aria-hidden', el ? 'true' : 'false');
-    document.body.classList.toggle('on-title', !!el && el.classList.contains('title'));
+    document.body.classList.toggle('on-title', !!el && (el.classList.contains('title') || el.classList.contains('hall')));
   }
 
   /* --------------------------------------------------------------- title */
@@ -54,6 +57,7 @@ export function createScreens(api) {
             <button class="btn" data-act="howto">HOW TO PLAY</button>
             <button class="btn" data-act="settings">SETTINGS</button>
           </div>
+          <button class="btn hall-btn${api.getHall().length ? ' has' : ''}" data-act="hall">HALL OF ESCAPES${api.getHall().length ? ` <small>${api.getHall().length}</small>` : ''}</button>
         </div>
         <div class="lifetime">BEST <b>${st.best}</b> · RUNS <b>${st.runs}</b> · WINS <b>${st.wins}</b></div>
       </section>`);
@@ -79,9 +83,35 @@ export function createScreens(api) {
       } else if (a === 'continue') api.onContinue();
       else if (a === 'howto') openHowTo();
       else if (a === 'settings') openSettings();
+      else if (a === 'hall') showHall();
     });
     swap(el);
     setTimeout(() => el.querySelector('.btn')?.focus({ preventScroll: true }), 30);
+  }
+
+  /* ---------------------------------------------------------------- hall */
+  function showHall() {
+    closeModal(true);
+    const hall = api.getHall();
+    const el = hallEl(hall, api.getStats());
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act="back"]');
+      if (b) { btnSound(); showTitle(); return; }
+      const p = e.target.closest('.plinth[data-idx]');
+      if (p) { btnSound(); openHallEntry(hall[Number(p.dataset.idx)]); }
+    });
+    swap(el);
+    setTimeout(() => el.querySelector('.plinth[data-idx], .btn')?.focus({ preventScroll: true }), 30);
+  }
+
+  function openHallEntry(entry) {
+    if (!entry) return;
+    let sb;
+    try { sb = storyBlock(entry); } catch (e) { console.warn('[cinderdeep] hall entry failed', e); return; }
+    const m = openModal(`ESCAPE No. ${entry.no}`, '', `<button class="btn ghost" data-close>CLOSE</button><button class="btn ember" data-replay>PLAY SEED ${String(entry.seed).replace(/[<>&"]/g, '')}</button>`, { cls: 'wide' });
+    m.querySelector('.body').appendChild(sb.el);
+    requestAnimationFrame(() => sb.mount());
+    m.querySelector('[data-replay]').addEventListener('click', () => { btnSound(); closeModal(true); api.onRetry(entry.seed); });
   }
 
   function hide() { swap(null); }
@@ -217,9 +247,34 @@ export function createScreens(api) {
   }
 
   /* ----------------------------------------------------------------- end */
-  async function showEnd(ev, state, { newBest, stats, leftMonsters }) {
+  async function showEnd(ev, state, { newBest, stats, leftMonsters, story, escapeNo, plain = false }) {
     const token = ++endToken;
     const won = ev.result === 'won';
+    if (won && !plain) {
+      const el = h(`
+        <section class="screen victory" aria-label="You made it out" role="dialog">
+          <div class="v-stage" aria-live="polite"></div>
+          <div class="v-final" hidden></div>
+          <button class="btn ghost v-skip" aria-label="Skip to the results (Esc)">SKIP ▶▶</button>
+          <div class="v-hint" aria-hidden="true"><span class="hint-l">CLICK / ENTER TO CONTINUE · ESC TO SKIP</span><span class="hint-p">TAP TO CONTINUE</span></div>
+        </section>`);
+      swap(el);
+      try {
+        runVictory(el, {
+          ev, state, story, escapeNo, stats, newBest, audio, bg: api.bg,
+          isCurrent: () => token === endToken && current === el,
+          onNew: () => api.onNewRun(),
+          onRetry: (seed) => api.onRetry(seed),
+          onHall: () => showHall(),
+        });
+      } catch (e) {
+        console.warn('[cinderdeep] victory failed to start', e);
+        el.remove();
+        current = null;
+        return showEnd(ev, state, { newBest, stats, leftMonsters, story: null, escapeNo, plain: true });
+      }
+      return;
+    }
     const title = won ? 'YOU MADE IT OUT' : 'THE DEEP KEEPS YOU';
     const letters = [...title].map((ch, i) => `<span style="--i:${i}">${ch === ' ' ? '&nbsp;' : ch}</span>`).join('');
     const rows = won
@@ -232,6 +287,7 @@ export function createScreens(api) {
         <div class="tally panel">
           ${rows.map(([k, v, cls], i) => `<div class="tally-row ${cls || ''}" data-i="${i}" data-v="${v}"><span>${k}</span><b>0</b></div>`).join('')}
         </div>
+        ${!won ? '<div class="end-tease">MAKE IT OUT ALIVE AND THE DEEP FORGES YOU A CREST</div>' : ''}
         ${!won && leftMonsters.length ? `<div class="end-sub">LEFT IN THE DEEP: ${leftMonsters.length} MONSTERS · ${leftMonsters.reduce((a, c) => a + c.rank, 0)} STRENGTH</div><div class="left-cards"></div>` : ''}
         <div class="menu">
           <button class="btn big ember" data-act="new">NEW RUN</button>
@@ -277,5 +333,5 @@ export function createScreens(api) {
     }
   }
 
-  return { showTitle, hide, isShowing, openHowTo, openSettings, closeModal, isModalOpen, showEnd, confirm };
+  return { showTitle, showHall, hide, isShowing, openHowTo, openSettings, closeModal, isModalOpen, showEnd, confirm };
 }

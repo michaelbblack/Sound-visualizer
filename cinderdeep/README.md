@@ -48,6 +48,19 @@ URL options: `?seed=ABC123` starts straight into a run with that seed,
 Progress is saved to `localStorage` after every action (CONTINUE on the title
 screen), along with settings and lifetime stats.
 
+## Escaping
+
+A win plays a short, skippable victory sequence (tap / Enter advances a beat,
+SKIP or Esc jumps to the end; reduced motion goes straight to the end): the
+headline, an **epithet** for how you played ("THE BARE-KNUCKLE GIANT-SLAYER"),
+the whole descent replayed as a ribbon of cards over your health line with the
+run's highlights called out, and a pixel-art **crest** forged from the run.
+Every part of the crest means something (shape = playstyle, charge = the weapon
+you carried out, gold pips = elites slain bare-handed, flames = peak nerve,
+scars = how close death came, gilt border = never fled / notches = rooms fled,
+drips = wasted potions, field colours = the seed). Crests are kept in the
+**Hall of Escapes** on the title screen, each opening to that run's story.
+
 ## Layout
 
 ```
@@ -57,22 +70,30 @@ public/
   css/                 base (palette, panels, buttons, CRT), cards, table, screens, fx
   fonts/               Jersey 15 (SIL Open Font License, see Jersey15-OFL.txt)
   js/
-    engine.js          pure rules engine (state in, state + events out)
+    engine.js          pure rules engine (state in, state + events out; keeps a run log)
+    story.js           pure: run log -> epithet, highlights, trail, crest spec
+    crest.js           pure: crest spec -> pixel-art bitmap layers
     audio.js           WebAudio synth SFX + generative music
     bg.js              WebGL backdrop (CSS fallback)
     main.js            bootstrap: wiring, layout, settings, test hooks
     ui/
       table.js         DOM reconcile + event animations (watchdog-protected)
       input.js         hover tilt, tap, drag & drop, keyboard
-      screens.js       title, how-to-play, settings, end screens
+      screens.js       title, how-to-play, settings, end screens, Hall of Escapes
+      victory.js       the victory sequence + composed win screen (watchdog-protected)
+      storyview.js     crest / trail / highlights renderers (win screen + Hall)
+      hall.js          Hall of Escapes grid
       cards.js         card DOM
       sprites.js       pixel-art bitmaps -> crisp SVG, flavour names
       fx.js            flying cards, popping numbers, slashes, stamps, banners
       particles.js     canvas pixel particles
       anim.js          WAAPI helpers, speed / reduced-motion / shake
-      store.js         localStorage (settings, saved run, stats)
+      store.js         localStorage (settings, saved run, stats, Hall)
 test/engine.test.js
+test/story.test.js     run log + story/crest tests (fixtures/winning-runs.json)
 ```
 
 Test hooks for automation: `window.__cinder = { getState(), act(action),
-newGame(seed), ready }`.
+newGame(seed), ready }`. Setting `globalThis.__cinderFault` to a beat name
+(`escape`, `epithet`, `descent`, `crest`, or `stall-<beat>`) before a win forces a
+failure inside the victory sequence, to check the composed screen still appears.

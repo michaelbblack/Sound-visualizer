@@ -8,7 +8,8 @@ import { initInput } from './ui/input.js';
 import { createScreens } from './ui/screens.js';
 import { initParticles, clearParticles } from './ui/particles.js';
 import { svgFromRows } from './ui/sprites.js';
-import { loadSettings, saveSettings, loadRun, clearRun, loadStats, recordRun } from './ui/store.js';
+import { loadSettings, saveSettings, loadRun, clearRun, loadStats, recordRun, loadHall, addToHall } from './ui/store.js';
+import { buildStory } from './story.js';
 
 const params = new URLSearchParams(location.search);
 const FAST = params.get('fast') === '1';
@@ -145,17 +146,32 @@ const table = createTable({
     clearRun();
     const { stats, newBest } = recordRun(ev);
     const left = [...state.deck, ...state.room.filter(Boolean)].filter((c) => c.type === 'monster').sort((a, b) => b.rank - a.rank);
+    let story = null;
+    let escapeNo = stats.wins;
+    try { escapeNo = Math.max(stats.wins, (Number(loadHall()[0]?.no) || 0) + 1); } catch { /* */ }
+    if (ev.result === 'won') {
+      try { story = buildStory(state, { score: ev.finalScore }); } catch (e) { console.warn('[cinderdeep] story failed', e); }
+      try {
+        if (story) addToHall({ no: escapeNo, date: new Date().toISOString(), seed: state.seed, score: ev.finalScore, classic: ev.classicScore, hp: state.hp, story });
+      } catch (e) { console.warn('[cinderdeep] hall save failed', e); }
+    }
     await new Promise((r) => setTimeout(r, Math.max(30, 650 * cfg.speed)));
     if (table.state !== state) return; // a new run started meanwhile
     inRun = false;
-    screens.showEnd(ev, state, { newBest, stats, leftMonsters: left });
+    screens.showEnd(ev, state, { newBest, stats, leftMonsters: left, story, escapeNo });
   },
 });
 
 initParticles(document.getElementById('particles'));
 
+function restoreTable() { // undo the victory sequence's table drop
+  try { document.getElementById('stage')?.getAnimations().forEach((a) => a.cancel()); } catch { /* */ }
+}
+
 const screens = createScreens({
   audio,
+  bg: bgSafe,
+  getHall: loadHall,
   hasSave: () => !!loadRun(),
   getStats: loadStats,
   getSettings: () => settings,
@@ -165,7 +181,7 @@ const screens = createScreens({
   onContinue: () => continueRun(),
   onNewRun: () => startRun(),
   onRetry: (seed) => startRun(seed),
-  onAbandon: () => { clearRun(); inRun = false; table.clear(); audio.stopMusic(); bgSafe?.setMood('title'); screens.showTitle(); },
+  onAbandon: () => { restoreTable(); clearRun(); inRun = false; table.clear(); audio.stopMusic(); bgSafe?.setMood('title'); screens.showTitle(); },
 });
 
 initInput({
@@ -191,6 +207,7 @@ fleeBtn.addEventListener('click', fleeClick);
 
 /* --------------------------------------------------------------------- runs */
 function startRun(seed) {
+  restoreTable();
   screens.closeModal(true);
   screens.hide();
   clearParticles();
@@ -206,6 +223,7 @@ function startRun(seed) {
 function continueRun() {
   const s = loadRun();
   if (!s) { startRun(); return; }
+  restoreTable();
   screens.closeModal(true);
   screens.hide();
   inRun = true;

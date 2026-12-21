@@ -78,7 +78,7 @@ export function newGame(seed) {
     hp: MAX_HP, maxHp: MAX_HP,
     deck: [], room: [null, null, null, null], weapon: null, slain: [], discard: [],
     roomNumber: 1, takenThisRoom: 0, potionUsedThisRoom: false, fledLastRoom: false,
-    loot: 0, nerve: 1,
+    loot: 0, nerve: 1, log: [],
     stats: { slain: 0, barehanded: 0, damageTaken: 0, healed: 0, potionsWasted: 0,
              roomsCleared: 0, roomsFled: 0, weaponsEquipped: 0 },
   };
@@ -187,6 +187,14 @@ export function summary(state) {
   };
 }
 
+// ---------- run log ----------
+// One compact, plain-JSON entry per action, enough to retell the run afterwards.
+// Saves from before the log existed have none: logging simply starts from the next action.
+function logEntry(s, entry) {
+  if (!Array.isArray(s.log)) s.log = [];
+  s.log.push(entry);
+}
+
 // ---------- applying actions ----------
 function finish(s, events, result, potionBonus = 0) {
   s.status = result;
@@ -209,6 +217,7 @@ export function act(state, action) {
     const fled = [];
     s.room.forEach((card, slot) => fled.push({ slot, card }));
     events.push({ type: 'flee', roomNumber: s.roomNumber, cards: fled });
+    logEntry(s, { room: s.roomNumber, act: 'flee', cards: fled.map((f) => f.card.id), hp0: s.hp, hp: s.hp, nerve: s.nerve });
     s.deck.push(...shuffle(s, fled.map((f) => f.card)));
     s.room = [null, null, null, null];
     s.stats.roomsFled++;
@@ -224,6 +233,8 @@ export function act(state, action) {
 
   const { slot, card } = p;
   const hpBefore = s.hp;
+  const entry = { room: s.roomNumber, act: card.type === 'monster' ? p.mode : card.type === 'weapon' ? 'equip' : 'drink',
+    card: card.id, hp0: hpBefore, hp: hpBefore, nerve: s.nerve };
   s.room[slot] = null;
   s.takenThisRoom++;
 
@@ -231,6 +242,7 @@ export function act(state, action) {
     const dropped = { weapon: s.weapon, slain: s.slain };
     if (s.weapon) s.discard.push(s.weapon);
     s.discard.push(...s.slain);
+    if (dropped.weapon) entry.dropped = { weapon: dropped.weapon.id, slain: dropped.slain.map((c) => c.id) };
     s.weapon = card;
     s.slain = [];
     s.stats.weaponsEquipped++;
@@ -241,13 +253,24 @@ export function act(state, action) {
     s.discard.push(card);
     s.stats.healed += p.healed;
     if (p.wasted) s.stats.potionsWasted++;
+    entry.hp = s.hp;
+    entry.heal = p.healed;
+    if (p.wasted) entry.wasted = true;
     events.push({ type: 'drink', slot, card, healed: p.healed, wasted: p.wasted, hp: s.hp });
   } else {
     const withWeapon = p.mode === 'weapon';
     s.hp = Math.max(0, s.hp - p.damage);
     s.stats.damageTaken += p.damage;
     events.push({ type: 'fight', slot, card, mode: p.mode, weapon: withWeapon ? s.weapon : null, damage: p.damage, hp: s.hp });
+    entry.hp = s.hp;
+    entry.dmg = p.damage;
+    if (withWeapon) {
+      entry.weapon = s.weapon.id;
+      if (s.slain.length) entry.last = s.slain[s.slain.length - 1].id;
+    }
     if (p.lethal) {
+      entry.lethal = true;
+      logEntry(s, entry);
       s.discard.push(card);
       finish(s, events, 'lost');
       return { state: s, events };
@@ -256,9 +279,11 @@ export function act(state, action) {
     s.stats.slain++;
     const gain = p.lootBase * s.nerve;
     s.loot += gain;
+    entry.loot = gain;
     events.push({ type: 'loot', base: p.lootBase, nerve: s.nerve, gain, loot: s.loot });
   }
 
+  logEntry(s, entry);
   const remaining = cardsIn(s.room).length;
   if (remaining <= 1 && s.deck.length) {
     events.push({ type: 'roomCleared', roomNumber: s.roomNumber });

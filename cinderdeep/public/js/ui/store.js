@@ -3,6 +3,8 @@
 const K_SETTINGS = 'cinderdeep.settings.v1';
 const K_SAVE = 'cinderdeep.save.v1';
 const K_STATS = 'cinderdeep.stats.v1';
+const K_HALL = 'cinderdeep.hall.v1';
+export const HALL_MAX = 30;
 
 function read(key) {
   try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : null; } catch { return null; }
@@ -54,4 +56,18 @@ export function recordRun(endEvent) {
   if (st.bestClassic === null || endEvent.classicScore > st.bestClassic) st.bestClassic = endEvent.classicScore;
   write(K_STATS, st);
   return { stats: st, newBest };
+}
+
+// Hall of Escapes: one entry per win, newest first, capped.
+export function loadHall() {
+  const h = read(K_HALL);
+  return Array.isArray(h) ? h.filter((e) => e && typeof e === 'object' && e.story && e.story.crest) : [];
+}
+export function addToHall(entry) {
+  let h = [entry, ...loadHall()].slice(0, HALL_MAX);
+  // if storage is full, drop the oldest crests until it fits
+  while (h.length) {
+    try { localStorage.setItem(K_HALL, JSON.stringify(h)); return h; } catch { h = h.slice(0, -1); }
+  }
+  return h;
 }
