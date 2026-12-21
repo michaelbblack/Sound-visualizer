@@ -1,0 +1,14 @@
+{
+  "name": "cinderdeep",
+  "version": "1.0.0",
+  "description": "Cinderdeep - a solo dungeon-crawl card game",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

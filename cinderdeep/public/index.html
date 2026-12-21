@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#140b1f">
+  <meta name="description" content="Cinderdeep — 44 cards. 20 health. One way down. A solo dungeon-crawl card game.">
+  <title>CINDERDEEP</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='%23140b1f' d='M0 0h8v8H0z'/%3E%3Cpath fill='%23ff7a2f' d='M3 1h1v1h1v1h1v3H5v1H3V6H2V3h1z'/%3E%3Cpath fill='%23ffd34a' d='M3 4h2v2H3z'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/jersey-15-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/cards.css">
+  <link rel="stylesheet" href="css/table.css">
+  <link rel="stylesheet" href="css/screens.css">
+  <link rel="stylesheet" href="css/fx.css">
+</head>
+<body class="booting">
+  <div id="bg-wrap"><canvas id="bg"></canvas></div>
+
+  <div id="app" aria-hidden="false">
+    <div id="stage">
+      <div id="shake">
+        <header id="topbar" class="panel-strip">
+          <div class="tb-left">
+            <div class="mini-logo fringe" aria-hidden="true">CINDER<span>DEEP</span></div>
+            <div class="tb-room panel" aria-label="Room number"><small>ROOM</small><b id="room-num">1</b></div>
+          </div>
+          <div class="tb-progress" aria-label="Cards left">
+            <div class="prog-label"><span>DEPTH</span><b id="cards-left">44</b><span class="dim">/44 LEFT</span></div>
+            <div class="prog-track"><div class="prog-fill" id="prog-fill"></div><div class="prog-marker" id="prog-marker"></div></div>
+          </div>
+          <div class="tb-right">
+            <div class="loot panel" aria-label="Loot">
+              <small>LOOT</small><b id="loot-num" class="fringe">0</b>
+            </div>
+            <div class="nerve" id="nerve" aria-label="Nerve multiplier">
+              <div class="nerve-flames" aria-hidden="true"></div>
+              <small>NERVE</small><b id="nerve-num">×1</b>
+            </div>
+            <button class="btn icon-btn" id="btn-mute" aria-label="Mute (M)" title="Mute (M)"></button>
+            <button class="btn icon-btn" id="btn-settings" aria-label="Settings" title="Settings"></button>
+          </div>
+        </header>
+
+        <div id="inspect" aria-live="polite"></div>
+
+        <main id="room" aria-label="The room">
+          <div class="slot" data-slot="0"><div class="slot-outline"><span>1</span></div></div>
+          <div class="slot" data-slot="1"><div class="slot-outline"><span>2</span></div></div>
+          <div class="slot" data-slot="2"><div class="slot-outline"><span>3</span></div></div>
+          <div class="slot" data-slot="3"><div class="slot-outline"><span>4</span></div></div>
+        </main>
+
+        <footer id="hud">
+          <section id="rack" class="panel drop-target" aria-label="Weapon rack">
+            <div class="panel-title">WEAPON</div>
+            <div class="rack-body">
+              <div class="rack-slot" id="rack-slot"><div class="rack-empty">BARE<br>HANDS</div></div>
+              <div class="slain-fan" id="slain-fan"></div>
+            </div>
+            <div class="rack-tag" id="rack-tag">NO WEAPON</div>
+            <div class="drop-hint" aria-hidden="true"></div>
+          </section>
+
+          <section id="hero" class="panel drop-target" aria-label="Your health">
+            <div class="hero-heart" id="hero-heart"></div>
+            <div class="hero-stats">
+              <div class="hp-line"><b id="hp-num" class="fringe">20</b><span>/20</span></div>
+              <div class="hp-bar"><div class="hp-ghost" id="hp-ghost"></div><div class="hp-fill" id="hp-fill"></div><div class="hp-ticks"></div></div>
+            </div>
+            <div class="drop-hint" aria-hidden="true"></div>
+          </section>
+
+          <section id="piles" aria-label="Deck and discard">
+            <div class="pile-col">
+              <div class="pile" id="deck-pile" aria-label="Deck"><div class="pile-stack" id="deck-stack"></div><div class="pile-count" id="deck-count">0</div></div>
+              <div class="pile-label">DECK</div>
+            </div>
+            <div class="pile-col">
+              <div class="pile discard" id="discard-pile" aria-label="Discard pile"><div class="pile-stack" id="discard-stack"></div><div class="pile-count" id="discard-count">0</div></div>
+              <div class="pile-label">DISCARD</div>
+            </div>
+            <div class="flee-col">
+              <button class="btn btn-flee" id="btn-flee" aria-label="Flee the room (F)"><span class="flee-main">FLEE</span><span class="flee-why" id="flee-why"></span></button>
+            </div>
+          </section>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <div id="actions" role="toolbar" aria-label="Card actions"></div>
+  <div id="fx-layer" aria-hidden="true"></div>
+  <canvas id="particles" aria-hidden="true"></canvas>
+  <div id="banner" aria-live="polite"></div>
+  <div id="screens"></div>
+  <div id="modal-root"></div>
+  <div id="crt" aria-hidden="true"><div class="crt-lines"></div><div class="crt-vig"></div></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
