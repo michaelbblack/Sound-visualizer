@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hibi &middot; Little notes</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#F2EEE6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{--paper:#F2EEE6;--surface:#FAF8F3;--ink:#2B2926;--ink2:#6E6960;--ink3:#A39D92;--line:#DDD6C9;--line2:#E9E4D9;--accent:#B8674A;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--paper:#191816;--surface:#22201D;--ink:#EDE8DE;--ink2:#A7A196;--ink3:#746E65;--line:#3A3631;--line2:#2C2A26;--accent:#D08363}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top,0px) + 34px) 26px 60px}
+.label{font-size:11px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--ink3)}
+h1{font-size:36px;font-weight:300;letter-spacing:-.022em;margin:6px 0 0;line-height:1.08}
+.lead{color:var(--ink2);font-size:15px;line-height:1.55;margin:14px 0 26px}
+textarea{display:block;width:100%;min-height:118px;resize:vertical;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:inherit;font:inherit;padding:14px 16px;outline:0}
+textarea:focus{border-color:var(--ink3)}
+.btn{margin-top:12px;padding:14px 26px;border-radius:26px;font:inherit;font-size:15px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);cursor:pointer}
+.btn:disabled{opacity:.4}
+section{margin-top:38px}
+section>.label{display:block;padding-bottom:10px;border-bottom:1px solid var(--line)}
+ul{list-style:none;margin:0;padding:0}
+li{padding:14px 0;border-bottom:1px solid var(--line2);display:flex;gap:14px;align-items:flex-start;justify-content:space-between}
+li p{margin:0;white-space:pre-line;word-break:break-word}
+li small{display:block;color:var(--ink3);font-size:12px;margin-top:4px}
+li button{font:inherit;font-size:13px;color:var(--ink3);background:none;border:0;padding:4px 0 4px 8px;cursor:pointer;flex:none}
+.none{color:var(--ink3);font-size:15px;padding:16px 0}
+#msg{font-size:13px;color:var(--ink3);margin-left:12px}
+</style>
+</head>
+<body>
+<main>
+<div class="label">Hibi</div>
+<h1>Little notes</h1>
+<p class="lead">Write a few words for her. One note appears, unannounced, the next time she ticks something off: at most one a day, oldest first. This page isn&rsquo;t linked from the app, so keep its address for yourself.</p>
+<form id="f">
+<textarea id="t" maxlength="600" placeholder="Proud of you." aria-label="A note"></textarea>
+<button class="btn" id="b" disabled>Tuck it in</button><span id="msg"></span>
+</form>
+<section><span class="label">Waiting</span><ul id="wait"></ul></section>
+<section><span class="label">Delivered</span><ul id="seen"></ul></section>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const t = $('t'), b = $('b'), msg = $('msg');
+  const fmt = new Intl.DateTimeFormat(navigator.language || 'en-US', { day: 'numeric', month: 'short' });
+  const day = (s) => fmt.format(new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10), 12));
+  const post = (op) => fetch('api/ops', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [op] }) }).then((r) => { if (!r.ok) throw new Error('failed'); });
+  function item(n, waiting) {
+    const li = document.createElement('li'), box = document.createElement('div'), p = document.createElement('p'), small = document.createElement('small');
+    p.textContent = n.body;
+    small.textContent = waiting ? 'Written ' + fmt.format(new Date(n.createdAt)) : 'Read ' + day(n.seenDay);
+    box.append(p, small);
+    li.append(box);
+    if (waiting) {
+      const x = document.createElement('button');
+      x.textContent = 'Remove';
+      x.addEventListener('click', () => post({ t: 'noteDel', id: n.id }).then(refresh, () => { msg.textContent = 'Could not remove it. Try again.'; }));
+      li.append(x);
+    }
+    return li;
+  }
+  function fill(ul, list, waiting, empty) {
+    ul.textContent = '';
+    if (!list.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = empty; ul.append(li); return; }
+    for (const n of list) ul.append(item(n, waiting));
+  }
+  async function refresh() {
+    try {
+      const r = await fetch('api/notes', { cache: 'no-store' });
+      const data = await r.json();
+      const notes = data.notes || [];
+      fill($('wait'), notes.filter((n) => !n.seenDay).reverse(), true, 'Nothing waiting.');
+      fill($('seen'), notes.filter((n) => n.seenDay), false, 'None yet.');
+    } catch (e) { msg.textContent = 'Could not load the notes.'; }
+  }
+  t.addEventListener('input', () => { b.disabled = !t.value.trim(); msg.textContent = ''; });
+  $('f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = t.value.trim();
+    if (!body) return;
+    b.disabled = true;
+    try {
+      await post({ t: 'note', id: Math.random().toString(36).slice(2, 10) + Date.now().toString(36), body });
+      t.value = '';
+      msg.textContent = 'Tucked in.';
+      refresh();
+    } catch (err) {
+      b.disabled = false;
+      msg.textContent = 'That did not save. Try again.';
+    }
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>

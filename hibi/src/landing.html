@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hibi</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#F2EEE6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<style>
+:root{--paper:#F2EEE6;--ink:#2B2926;--ink2:#6E6960;--ink3:#A39D92;--line:#DDD6C9;--accent:#B8674A;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--paper:#191816;--ink:#EDE8DE;--ink2:#A7A196;--ink3:#746E65;--line:#3A3631;--accent:#D08363}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--paper);color:var(--ink);font:400 17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;display:grid;place-items:center;padding:32px;text-align:center}
+svg{width:104px;height:104px;display:block;margin:0 auto 26px}
+h1{font-size:40px;font-weight:300;letter-spacing:-.02em;margin:0}
+p{color:var(--ink2);margin:10px 0 36px}
+.btn{display:block;width:100%;min-width:230px;padding:16px 24px;border-radius:28px;font:inherit;font-size:16px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);text-decoration:none;cursor:pointer;margin-top:12px}
+.btn.quiet{background:none;color:var(--ink2);border-color:var(--line)}
+.btn:disabled{opacity:.5}
+.fine{font-size:13px;color:var(--ink3);margin:22px 0 0;min-height:18px}
+</style>
+</head>
+<body>
+<main>
+<svg viewBox="0 0 200 200" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path stroke-width="12" d="M104 22A78 78 0 1 1 60 33"/><path stroke-width="4" opacity=".45" d="M108 31A69 69 0 1 1 67 39"/><circle cx="150" cy="152" r="11" fill="var(--accent)" stroke="none"/></svg>
+<h1>Hibi</h1>
+<p>Small rituals, day by day.</p>
+<a class="btn" id="go" hidden>Continue</a>
+<button class="btn" id="begin">Begin</button>
+<p class="fine" id="msg"></p>
+</main>
+<script>
+(() => {
+  const go = document.getElementById('go'), begin = document.getElementById('begin'), msg = document.getElementById('msg');
+  let last = '';
+  try { last = localStorage.getItem('hibi:last') || ''; } catch (e) {}
+  if (/^[A-Za-z0-9]{16,40}$/.test(last)) {
+    go.hidden = false;
+    go.href = '/k/' + last + '/';
+    begin.textContent = 'Start a new one';
+    begin.className = 'btn quiet';
+  }
+  begin.addEventListener('click', async () => {
+    begin.disabled = true;
+    msg.textContent = '';
+    try {
+      const r = await fetch('/api/new', { method: 'POST' });
+      const data = await r.json();
+      if (!r.ok || !data.key) throw new Error(data.error || 'failed');
+      location.href = '/k/' + data.key + '/';
+    } catch (e) {
+      begin.disabled = false;
+      msg.textContent = String(e.message) === 'full' ? 'There is no more room here, sorry.' : 'That did not work. Please try again in a moment.';
+    }
+  });
+})();
+</script>
+</body>
+</html>
