@@ -1,0 +1,718 @@
+/**
+ * Solar Corona: a colossal living star, filmed like an extreme-UV telescope.
+ *
+ * The photosphere is a ray-traced sphere textured from a small tiling 3D noise
+ * volume (baked once on the GPU), so twice domain-warped convection, magnetic
+ * network and granulation cost a handful of fetches per pixel. Bipolar active
+ * regions carry sunspots on the surface and thousands of real 3D magnetic
+ * loops above it: each is one instanced ribbon between two footpoints, placed
+ * entirely in the vertex shader. A forest of them stands round the limb with
+ * its height following the spectrum (bass where the limb faces the middle of
+ * the frame, highs towards both ends). Beats throw a twisted flux rope off
+ * the limb and send a shock front across the surface.
+ *
+ * Everything is accumulated as HDR emission. The colour of the star is a
+ * make-believe black body of three hues, so faint plasma is deep and saturated,
+ * hot plasma pale, and the star can cool from gold to violet, blue
+ * and emerald without ever clipping to flat white.
+ */
+import { GLKit } from '../lib/glhost.js?v=5';
+
+const TAU = Math.PI * 2;
+const VOL = 96;        // noise volume edge
+const REGIONS = 9;     // bipolar active regions
+const POLES = REGIONS * 2;
+const FLARES = 5;
+const R_THREADS = 130; // loops per region
+const ARCADES = 110;   // loop groups round the limb
+const A_THREADS = 30;
+const F_THREADS = 110;
+const SEGS = 40;
+const LOOPS = REGIONS * R_THREADS + ARCADES * A_THREADS + FLARES * F_THREADS;
+const DIST = 4;        // camera distance in star radii
+const LIMB = DIST / Math.sqrt(DIST * DIST - 1); // silhouette radius at z = 0
+
+const HEAD = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler3D;
+#define DIST ${DIST.toFixed(1)}
+#define LIMB ${LIMB.toFixed(6)}
+`;
+
+const FRAG = `${HEAD}
+in vec2 vUv;
+out vec4 o;
+`;
+
+// One slice of the tiling volume. r, a: billowy fbm; g: ridged filaments;
+// b: cell interiors with dark lanes between them (granulation).
+const BAKE_FRAG = `${FRAG}
+uniform float uZ;
+uvec3 pcg(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v;
+}
+vec3 h3(ivec3 c, int per, int seed) {
+  c = ((c % per) + per) % per;
+  return vec3(pcg(uvec3(c + ivec3(seed * 37 + 11, seed * 17 + 5, seed * 71 + 3))) >> 8u) / 16777215.0;
+}
+float gr(ivec3 c, vec3 f, int per, int seed) { return dot(h3(c, per, seed) * 2.0 - 1.0, f); }
+float noise(vec3 p, int per, int seed) {
+  p *= float(per);
+  ivec3 i = ivec3(floor(p));
+  vec3 f = p - floor(p);
+  vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  #define G(x, y, z) gr(i + ivec3(x, y, z), f - vec3(x, y, z), per, seed)
+  return mix(
+    mix(mix(G(0,0,0), G(1,0,0), u.x), mix(G(0,1,0), G(1,1,0), u.x), u.y),
+    mix(mix(G(0,0,1), G(1,0,1), u.x), mix(G(0,1,1), G(1,1,1), u.x), u.y), u.z);
+}
+float cells(vec3 p, int per) {
+  p *= float(per);
+  ivec3 i = ivec3(floor(p));
+  vec3 f = p - floor(p);
+  float a = 9.0, b = 9.0;
+  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    ivec3 g = ivec3(x, y, z);
+    vec3 d = vec3(g) + h3(i + g, per, 9) - f;
+    float q = dot(d, d);
+    if (q < a) { b = a; a = q; } else if (q < b) b = q;
+  }
+  return sqrt(b) - sqrt(a);
+}
+void main() {
+  vec3 p = vec3(vUv, uZ);
+  float r = noise(p, 6, 1) + 0.5 * noise(p, 12, 2) + 0.25 * noise(p, 24, 3);
+  float a = noise(p, 6, 4) + 0.5 * noise(p, 12, 5) + 0.25 * noise(p, 24, 6);
+  float g = (1.0 - abs(noise(p, 6, 7)) * 2.6) * 0.5 + (1.0 - abs(noise(p, 12, 8)) * 2.6) * 0.32
+          + (1.0 - abs(noise(p, 24, 10)) * 2.6) * 0.18;
+  o = clamp(vec4(0.5 + r * 0.62, g, cells(p, 11), 0.5 + a * 0.62), 0.0, 1.0);
+}`;
+
+const COMMON = `
+uniform vec3 uC0, uC1, uC2; // the star's faint, middling and hottest plasma
+vec3 ramp(float i) {
+  i = max(i, 1e-4);
+  vec3 c = mix(mix(uC0, uC1, smoothstep(0.04, 0.42, i)), uC2, smoothstep(0.42, 0.98, i));
+  return c * 2.8 * pow(i, 1.35);
+}
+`;
+
+const SCENE_FRAG = `${FRAG}
+uniform vec2 uRes;
+uniform sampler2D uAudio;
+uniform sampler3D uNoise;
+uniform vec3 uFrame;            // star centre, radius (half-heights)
+uniform mat3 uRot;
+uniform vec4 uPole[${POLES}];   // camera space, strength
+uniform vec4 uShock[${FLARES}]; // origin, age
+uniform vec2 uShockS[${FLARES}];
+uniform vec4 uPh;               // wrapped 0..1 volume offsets
+uniform vec2 uSpecMap;          // limb angle facing the frame, visible half range
+uniform vec3 uPlanet;           // q position, radius
+uniform vec3 uBgA, uBgB;
+uniform float uBass, uKick, uLevel, uTwinkle;
+${COMMON}
+float gLod;
+vec4 N(vec3 p, float s) { return textureLod(uNoise, p * s, max(0.0, gLod + log2(s))); }
+
+float hash(vec2 p) {
+  uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
+  uint n = (q.x ^ q.y) * 1597334673u;
+  n ^= n >> 15u; n *= 2246822519u; n ^= n >> 13u;
+  return float(n >> 8u) / 16777215.0;
+}
+vec3 stars(vec2 p, float px) {
+  vec3 c = vec3(0.0);
+  for (int l = 0; l < 2; l++) {
+    float s = l == 0 ? 26.0 : 11.0;
+    vec2 g = p * s + float(l) * 17.3 + 200.0, id = floor(g), f = g - id;
+    float h = hash(id), h2 = hash(id + 71.0);
+    vec2 d = (f - 0.2 - 0.6 * vec2(hash(id + 13.0), hash(id + 37.0))) / (s * px);
+    float m = l == 0 ? step(0.62, h) * 0.55 : step(0.86, h) * 1.6;
+    float tw = 0.75 + 0.25 * sin(uTwinkle * (1.0 + floor(h2 * 3.0)) + h2 * 40.0);
+    float r2 = dot(d, d);
+    float glow = exp(-r2 * 0.9) + (l == 1 ? 0.05 / (1.0 + r2 * 0.25) * (1.0 - smoothstep(0.0, 400.0, r2)) : 0.0);
+    c += m * tw * glow * mix(vec3(1.0, 0.75, 0.55), vec3(0.6, 0.78, 1.0), h2) * (0.3 + h2);
+  }
+  return c;
+}
+
+void surface(vec3 hit, float mu, float px, out float heat) {
+  gLod = log2(${VOL}.0 * px / sqrt(max(mu, 0.06)));
+  // shock fronts push the plasma aside as they pass
+  float front = 0.0, wake = 0.0;
+  vec3 push = vec3(0.0);
+  for (int i = 0; i < ${FLARES}; i++) {
+    float s = uShockS[i].x;
+    if (s < 0.004) continue;
+    vec3 d = hit - uShock[i].xyz;
+    float a = length(d), r = uShock[i].w, x = (a - r) / (0.022 + 0.05 * r);
+    float e = exp(-x * x) * s;
+    float e2 = exp(-(x + 2.6) * (x + 2.6) * 0.8) * s;
+    front += e + 0.45 * e2;
+    wake += s * (1.0 - smoothstep(-5.0, 0.0, x)) * smoothstep(-14.0, -4.0, x);
+    push += d / max(a, 0.02) * (e - 0.6 * e2) * 0.035;
+  }
+  // spots: penumbral fibres are noise stretched along the radius
+  float plage = 0.0, umbra = 0.0, pen = 0.0;
+  vec3 rad = vec3(0.0);
+  for (int i = 0; i < ${POLES}; i++) {
+    vec3 d = hit - uPole[i].xyz;
+    float q = dot(d, d), s = uPole[i].w;
+    if (q > 0.35) continue;
+    plage += s * exp(-q * 30.0);
+    float e = exp(-q * q * 90000.0 / (s * s * s * s));
+    umbra += e;
+    float f = exp(-q * 190.0 / (s * s));
+    pen += f * (1.0 - e);
+    rad += d / sqrt(q + 1e-5) * f;
+  }
+  pen = min(pen, 1.0);
+  vec3 n = uRot * (hit - push);
+  vec4 w1 = N(n + vec3(uPh.x, 0.0, 0.0) * 3.0, 0.3333333);
+  vec3 p = n + (w1.rag - 0.5) * 0.62;
+  vec4 w2 = N(p + vec3(0.0, uPh.y, 0.0), 1.0);
+  p += (w2.arg - 0.5) * 0.17;
+  vec3 r = uRot * rad;
+  vec3 fp = mix(p, r * 0.55 + n * 0.10, pen * 0.85);
+  float big = N(p + vec3(uPh.z) * 2.0, 0.5).r;
+  float f1 = N(p + vec3(0.0, 0.0, uPh.w), 1.0).g;
+  vec4 f2 = N(fp + vec3(uPh.y, 0.0, 0.0) * 0.5, 2.0);
+  vec4 f3 = N(fp + vec3(0.0, uPh.x, 0.0) * 0.2, 5.0);
+  vec4 f4 = N(fp + (f3.rga - 0.5) * 0.02, 13.0);
+  float gran = N(n + (w2.rag - 0.5) * 0.06 + (f3.rga - 0.5) * 0.035 + vec3(0.0, 0.0, uPh.z) / 9.0 * 2.0, 9.0).b;
+
+  float act = smoothstep(0.40, 0.72, big) + 0.95 * plage;
+  float net = f1 * f1 * 1.15;
+  float fib = f2.g * f2.g * 1.25 + 0.95 * (f3.g * f3.g - 0.2) + 0.55 * (f4.g * f4.g - 0.2);
+  float h = 0.13 + 0.27 * net + 0.34 * fib * (0.45 + net);
+  h *= 0.35 + 1.05 * act;
+  h *= 0.84 + 0.26 * smoothstep(0.0, 0.40, gran);
+  h += 0.05 * smoothstep(0.02, 0.34, gran) * (0.35 + act);
+  h += 0.85 * plage * f2.g * f3.g;
+  h += 0.9 * pow(max(f1 * f2.g, 0.0), 4.0) * (0.3 + act); // bright knots where lanes meet
+  // dark filament channels snaking between the bright regions
+  float chan = smoothstep(0.80, 0.92, w1.g + 0.10 * (f3.r - 0.5)) * (1.0 - min(plage, 1.0));
+  h *= 1.0 - 0.72 * chan;
+  h *= mix(1.0, 0.45 + 0.9 * f2.g * f3.g, pen);
+  h *= 1.0 - 0.93 * min(umbra, 1.0);
+  h *= 1.0 + front * 2.2 - 0.28 * min(wake, 1.0);
+  h += front * 0.22 * f2.g;
+  // the corona above the edge is seen through a longer path
+  h *= 0.78 + 0.55 * pow(1.0 - mu, 2.5);
+  h += 0.30 * pow(1.0 - mu, 7.0);
+  h = max(h, 0.0) * (0.92 + 0.35 * uBass);
+  heat = h / (1.0 + 0.52 * h);            // keep the hottest plasma coloured
+}
+
+void main() {
+  float asp = uRes.x / uRes.y;
+  vec2 s = (vUv * 2.0 - 1.0) * vec2(asp, 1.0);
+  float R = uFrame.z;
+  vec2 q = (s - uFrame.xy) / R;
+  float px = 2.0 / (uRes.y * R);
+  float rr = length(q);
+  vec2 dir = q / max(rr, 1e-3);
+  float edge = LIMB - rr;
+  vec3 col = vec3(0.0);
+
+  // ---- space, corona ------------------------------------------------------
+  float cover = smoothstep(-0.8 * px, 0.8 * px, edge);
+  if (cover < 1.0) {
+    float h = max(rr / LIMB - 1.0, 0.0);
+    float hs = h * pow(R, 0.55);               // close-ups keep a wide corona
+    float ang = atan(dir.y, dir.x) - uSpecMap.x;
+    ang = abs(ang - 6.2831853 * floor(ang / 6.2831853 + 0.5));
+    float sp = textureLod(uAudio, vec2(0.02 + 0.80 * min(ang / uSpecMap.y, 1.0), 0.25), 0.0).r;
+
+    gLod = 0.0;
+    vec4 a = N(vec3(dir * 0.42, uPh.x + 0.10 * hs), 1.0);
+    vec2 bend = (a.ra - 0.5) * (0.05 + 0.20 * hs);
+    vec2 dd = dir + vec2(-dir.y, dir.x) * bend.x;
+    float str = N(vec3(dd * 0.55, uPh.y - 0.05 * hs), 1.0).r;              // helmet streamers
+    float ray = N(vec3(dd * 1.3, uPh.z + 0.03 * hs), 1.0).g;
+    float fine = N(vec3(dd * 4.0, uPh.w + 0.05 * hs), 1.0).g;
+    float wisp = N(vec3(q * 0.5 + bend, uPh.x), 1.0).g * (0.4 + 0.8 * fine);
+    float st = smoothstep(0.34, 0.72, str);
+    float rays = ray * ray * (0.45 + 0.9 * fine * fine);
+    float inner = exp(-hs * 9.0);
+    float outer = exp(-hs * 1.75) / (1.0 + 1.2 * hs);
+    float I = inner * (0.30 + 0.55 * rays + 0.35 * sp)
+            + outer * (0.05 + (0.16 + 0.85 * st) * rays * (0.75 + 0.9 * sp) + 0.10 * wisp * wisp * (0.3 + st));
+    // spicules: a burning-prairie fringe right on the limb
+    float hp = h / (0.010 + 0.026 * fine + 0.030 * sp);
+    float grass = N(vec3(dd * 9.0 + bend * h * 6.0, uPh.y * 2.0 + h * 1.5), 1.0).g;
+    I += exp(-hp * hp) * (0.16 + 0.80 * grass * grass);
+    I = I / (1.0 + 0.5 * I);
+    I *= 0.80 + 0.45 * uLevel + 0.16 * uKick;
+
+    // nebula and stars behind
+    vec2 np = s * 0.13 + uFrame.xy * 0.018;
+    vec4 n1 = N(vec3(np, 0.37 + uPh.w * 0.0), 1.0);
+    vec4 n2 = N(vec3(np * 2.3 + (n1.ra - 0.5) * 0.35, 0.71), 1.0);
+    float neb = smoothstep(0.30, 0.85, n1.r * 0.6 + n2.r * 0.5);
+    float lane = 0.6 * n2.g + 0.5 * N(vec3(np * 5.5 + (n2.ra - 0.5) * 0.4, 0.13), 1.0).g;
+    vec3 bg = mix(uBgA, uBgB, smoothstep(0.3, 0.7, n1.a)) * (0.55 + 4.6 * neb * (0.25 + lane * lane));
+    bg += stars(s * 0.5 + uFrame.xy * 0.05, 1.0 / uRes.y) * (1.0 - smoothstep(0.05, 0.5, I));
+    col = bg + ramp(I * 1.05);
+  }
+
+  // ---- photosphere --------------------------------------------------------
+  if (cover > 0.0) {
+    vec3 rd = normalize(vec3(q, -DIST));
+    float b = DIST * rd.z;                     // ro = (0, 0, DIST)
+    float disc = b * b - (DIST * DIST - 1.0);
+    float t = -b - sqrt(max(disc, 0.0));
+    vec3 hit = normalize(vec3(0.0, 0.0, DIST) + rd * t);
+    float mu = clamp(-dot(hit, rd), 0.0, 1.0);
+    float heat;
+    surface(hit, mu, px, heat);
+    col = mix(col, ramp(heat), cover);
+  }
+
+  // ---- a dark world in transit --------------------------------------------
+  vec2 pd = (q - uPlanet.xy) / uPlanet.z;
+  float pr = length(pd), pp = px / uPlanet.z;
+  if (pr < 1.6) {
+    gLod = 0.0;
+    float mask = 1.0 - smoothstep(1.0 - pp, 1.0 + pp, pr);
+    vec2 toStar = -uPlanet.xy / max(length(uPlanet.xy), 0.3);
+    float lit = 0.55 + 0.45 * dot(pd / max(pr, 0.05), toStar);
+    float pz = sqrt(max(1.0 - pr * pr, 0.0));
+    float band = N(vec3(pd * vec2(0.12, 0.45) + pz * 0.1, 0.3 + uPh.x), 1.0).r;
+    vec3 body = (uBgB * 0.8 + ramp(0.55) * 0.12) * (0.3 + 1.4 * band * band) * (0.8 + 5.0 * pow(1.0 - pz, 1.6) * lit);
+    float air = exp(-abs(pr - 1.0) * (pr < 1.0 ? 16.0 : 9.0)) * (1.0 - smoothstep(1.3, 1.6, pr)) * lit;
+    col = mix(col, body, mask) + (uBgB * 5.0 + ramp(0.75) * 0.6) * air;
+  }
+  o = vec4(col, 1.0);
+}`;
+
+const LOOP_VERT = `${HEAD}
+uniform vec2 uRes;
+uniform sampler2D uAudio;
+uniform vec3 uFrame;
+uniform vec4 uPole[${POLES}];
+uniform vec4 uFlare[${FLARES}];  // limb angle, age, strength, seed
+uniform vec2 uSpecMap;
+uniform vec4 uLoopPh;            // sway, flow, life, -
+uniform float uBass, uKick, uLevel;
+out vec4 vA;                     // q.xy, z, across
+out vec4 vB;                     // brightness, temperature, along, seed
+flat out float vHalf;
+
+uvec4 pcg4(uvec4 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+  v ^= v >> 16u;
+  v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+  return v;
+}
+vec4 rnd(int a, int b, int c) { return vec4(pcg4(uvec4(ivec4(a, b, c, 77))) >> 8u) / 16777215.0; }
+
+float specAt(float ang) {
+  float d = ang - uSpecMap.x;
+  d = abs(d - 6.2831853 * floor(d / 6.2831853 + 0.5));
+  return textureLod(uAudio, vec2(0.02 + 0.80 * min(d / uSpecMap.y, 1.0), 0.25), 0.0).r;
+}
+
+vec3 A, B, Side;
+float H, Bulge, Twist, TwR, TwP, Lean, Sway;
+vec3 curve(float s) {
+  float a = 3.14159265 * s, sn = max(sin(a), 0.0);
+  float x = 0.5 - 0.5 * cos(a) * (1.0 + Bulge * sn);
+  vec3 up = normalize(mix(A, B, x));
+  float y = pow(sn, 0.85);
+  vec3 p = up * (1.0 + H * y - 0.004);
+  p += Side * (Lean * y + Sway * sn * sin(uLoopPh.x + s * 5.0 + TwP));
+  float tw = Twist * s * 6.2831853 + TwP;
+  p += (Side * cos(tw) + up * sin(tw)) * TwR * sn;
+  return p;
+}
+vec2 proj(vec3 p) { return p.xy * (DIST / (DIST - p.z)); }
+
+void main() {
+  int id = gl_InstanceID;
+  float s = float(gl_VertexID >> 1) / ${SEGS}.0;
+  float side = float(gl_VertexID & 1) * 2.0 - 1.0;
+  float bright = 0.0, temp = 0.5, wid = 1.0;
+  Twist = 0.0; TwR = 0.0; TwP = 0.0; Lean = 0.0; Sway = 0.0; Bulge = 0.0;
+  vec4 r = vec4(0.0);
+
+  if (id < ${REGIONS * R_THREADS}) {
+    // field lines of a bipolar region: the further out a foot, the taller
+    int g = id / ${R_THREADS};
+    r = rnd(id, 1, 0);
+    vec4 r2 = rnd(id, 2, 0);
+    vec4 a = uPole[g * 2], b = uPole[g * 2 + 1];
+    vec3 e1 = normalize(b.xyz - a.xyz), e2 = normalize(cross(a.xyz, e1));
+    float rho = 0.012 + 0.15 * r.x * r.x * a.w, phi = 6.2831853 * floor(r.y * 23.0 + r2.y * 0.4) / 23.0;
+    float c = cos(phi), q = sin(phi);
+    A = normalize(a.xyz + rho * (c * e1 + q * e2));
+    B = normalize(b.xyz + rho * (-c * e1 + q * e2) * (0.8 + 0.4 * r2.x));
+    Side = e2;
+    float len = length(A - B);
+    H = len * (0.42 + 0.25 * r.z) * (0.85 + 0.55 * uBass * (0.5 + r2.z));
+    Lean = q * rho * 0.9; Sway = 0.006; Bulge = 0.22; TwP = r.w * 6.28;
+    bright = (0.16 + 0.55 * r2.w * r2.w) * a.w * (0.65 + 0.55 * uKick + 0.4 * uLevel);
+    temp = 0.34 + 0.40 * r.z * r2.w;
+    wid = 0.8 + 0.5 * r2.w;
+  } else if (id < ${REGIONS * R_THREADS + ARCADES * A_THREADS}) {
+    // the spectrum forest round the limb
+    int k = id - ${REGIONS * R_THREADS}, g = k / ${A_THREADS};
+    vec4 g0 = rnd(g, 11, 0);
+    float life = uLoopPh.z * (0.55 + 0.05 * floor(g0.x * 10.0)) + g0.y * 64.0;
+    int gen = int(floor(life)) % 64;
+    float f = fract(life);
+    vec4 g1 = rnd(g, 12, gen), g2 = rnd(g, 13, gen);
+    r = rnd(id, 3, gen);
+    vec4 r2 = rnd(id, 4, gen);
+    float th = 6.2831853 * (float(g) + g1.x) / ${ARCADES}.0 + 0.02 * (r.x - 0.5);
+    float sp = specAt(th);
+    float env = smoothstep(0.0, 0.16, f) * (1.0 - smoothstep(0.74, 1.0, f));
+    float z = 0.25 + 0.34 * (g1.y - 0.5) + 0.05 * (r.y - 0.5);
+    vec3 c = vec3(vec2(cos(th), sin(th)) * sqrt(1.0 - z * z), z);
+    vec3 e1 = vec3(-sin(th), cos(th), 0.0), e2 = normalize(cross(c, e1));
+    float ori = (g1.z - 0.5) * 2.0;
+    vec3 e = e1 * cos(ori) + e2 * sin(ori);
+    float nest = 0.35 + 0.75 * r.z;
+    float half_ = (0.022 + 0.085 * g1.w * g1.w) * nest;
+    A = normalize(c + e * half_ + e2 * 0.012 * (r2.x - 0.5));
+    B = normalize(c - e * half_ * (0.8 + 0.4 * r2.y) + e2 * 0.012 * (r2.z - 0.5));
+    Side = normalize(cross(c, e));
+    H = (half_ * 1.1 + (0.018 + 0.40 * sp * sp + 0.09 * sp) * (0.35 + 0.65 * g2.x) * nest) * (0.35 + 0.65 * env) * (1.0 + 0.12 * uKick);
+    Lean = (g2.y - 0.5) * 0.5 * H; Sway = 0.004 + 0.05 * H; Bulge = 0.45 * g2.z;
+    Twist = 1.0 + floor(3.0 * g2.w); TwR = 0.10 * H * r2.x; TwP = r2.w * 6.28;
+    bright = env * (0.10 + 0.55 * r2.w * r2.w) * (0.35 + 1.25 * sp) * (0.8 + 0.4 * uKick);
+    temp = 0.22 + 0.48 * r.w * r.w + 0.18 * sp;
+    wid = 0.8 + 0.7 * r2.z * r2.z;
+  } else {
+    // flares: a twisted rope torn off the limb, cooling as it flies
+    int k = id - ${REGIONS * R_THREADS + ARCADES * A_THREADS}, g = k / ${F_THREADS};
+    vec4 F = uFlare[g];
+    r = rnd(k, 5, int(F.w));
+    vec4 r2 = rnd(k, 6, int(F.w)), g0 = rnd(g, 14, int(F.w));
+    float age = F.y, grow = 1.0 - exp(-age * 1.15);
+    float th = F.x, z = 0.25 + 0.2 * (g0.x - 0.3);
+    vec3 c = vec3(vec2(cos(th), sin(th)) * sqrt(1.0 - z * z), z);
+    vec3 e1 = vec3(-sin(th), cos(th), 0.0), e2 = normalize(cross(c, e1));
+    float ori = (g0.y - 0.5) * 1.3;
+    vec3 e = e1 * cos(ori) + e2 * sin(ori);
+    float half_ = 0.045 + 0.07 * g0.z + 0.05 * grow;
+    A = normalize(c + e * half_ + (e1 * (r.x - 0.5) + e2 * (r.y - 0.5)) * 0.022);
+    B = normalize(c - e * half_ + (e1 * (r.z - 0.5) + e2 * (r.w - 0.5)) * 0.022);
+    Side = normalize(cross(c, e));
+    H = (0.03 + (0.34 + 0.20 * F.z) * grow) * (0.80 + 0.25 * r2.x * r2.x);
+    Lean = (g0.w - 0.5) * 0.7 * H; Sway = 0.025 * grow; Bulge = 0.75;
+    Twist = 2.0 + floor(g0.x * 2.0); TwR = (0.012 + 0.085 * grow) * sqrt(r2.y); TwP = r2.z * 6.28 + age * 0.8;
+    bright = F.z * (0.18 + 0.9 * r2.w * r2.w) * smoothstep(0.0, 0.12, age) * exp(-age * 0.62) * (1.0 - smoothstep(3.0, 4.0, age)) * 1.15;
+    temp = 0.24 + 0.50 * exp(-age * 0.8) * (0.4 + 0.6 * r2.x);
+    wid = 1.0 + 0.8 * r2.w;
+  }
+
+  vec3 p = curve(s);
+  vec2 q0 = proj(p), q1 = proj(curve(s + 0.012));
+  float asp = uRes.x / uRes.y;
+  vec2 d = q1 - q0;
+  d = dot(d, d) > 1e-12 ? normalize(d) : vec2(1.0, 0.0);
+  float unit = uRes.y / 720.0;
+  float hw = max(0.55, wid * 0.62 * unit * (0.75 + 0.35 * sqrt(uFrame.z))) + 0.8; // pixels, with a soft skirt
+  vec2 ndc = (uFrame.xy + uFrame.z * q0 + vec2(-d.y, d.x) * side * hw * 2.0 / uRes.y) / vec2(asp, 1.0);
+  vA = vec4(q0, p.z, side * hw);
+  vB = vec4(bright, temp, s, r.w * 6.2831853);
+  vHalf = hw;
+  gl_Position = bright < 0.004 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);
+}`;
+
+const LOOP_FRAG = `${HEAD}
+in vec4 vA;
+in vec4 vB;
+flat in float vHalf;
+out vec4 o;
+uniform vec4 uLoopPh;
+uniform vec3 uPlanet;
+${COMMON}
+void main() {
+  float x = vA.w / (vHalf * 0.62);
+  float line = exp(-x * x * 1.6) * (1.0 - smoothstep(0.8, 1.0, abs(vA.w) / vHalf));
+  float rr = length(vA.xy);
+  // hidden once behind the body of the star
+  float vis = max(smoothstep(-0.004, 0.004, rr - LIMB), smoothstep(0.20, 0.27, vA.z));
+  float s = vB.z, y = sin(3.14159265 * clamp(s, 0.0, 1.0));
+  // plasma draining along the field in knots
+  float k = 0.5 + 0.5 * sin(s * 17.0 + vB.w * 3.0 - uLoopPh.y * (vB.w > 3.14 ? 1.0 : -1.0));
+  float k2 = 0.5 + 0.5 * sin(s * 41.0 + vB.w * 7.0 + uLoopPh.y * 2.0);
+  float b = vB.x * (0.40 + 0.75 * k * k + 0.35 * k2 * k) * (0.62 + 0.18 * y) * smoothstep(0.0, 0.10, y);
+  float pd = length(vA.xy - uPlanet.xy) / uPlanet.z;
+  vis *= smoothstep(0.97, 1.03, pd);
+  o = vec4(ramp(vB.y + 0.18 * k * k) * b * line * vis * 1.9, 0.0);
+}`;
+
+const POST_FRAG = `${FRAG}
+uniform sampler2D uTex;
+uniform float uExposure;
+void main() {
+  vec3 c = max(texture(uTex, vUv).rgb, 0.0) * uExposure;
+  // a filmic shoulder on luminance keeps the hue, a little per-channel
+  // response lets the very hottest threads go pale
+  float l = max(max(c.r, c.g), c.b);
+  vec3 hue = c * ((1.0 - exp(-l)) / max(l, 1e-4));
+  vec3 ch = 1.0 - exp(-c);
+  c = mix(hue, ch, 0.55);
+  c = mix(c, c * c * (3.0 - 2.0 * c), 0.35);
+  o = vec4(pow(max(c, 0.0), vec3(0.80)), 1.0);
+}`;
+
+// plasma from faint to hottest, then the two nebula tints behind
+const STARS = [
+  { c0: [0.95, 0.07, 0.03], c1: [1.0, 0.36, 0.05], c2: [1.0, 0.80, 0.42], a: [0.008, 0.024, 0.066], b: [0.050, 0.014, 0.056] }, // gold
+  { c0: [0.22, 0.05, 0.95], c1: [0.86, 0.15, 0.90], c2: [1.0, 0.64, 0.72], a: [0.006, 0.030, 0.064], b: [0.045, 0.010, 0.040] }, // violet
+  { c0: [0.20, 0.08, 0.95], c1: [0.08, 0.46, 1.0], c2: [0.58, 0.86, 1.0], a: [0.050, 0.010, 0.055], b: [0.006, 0.034, 0.060] },  // blue
+  { c0: [0.02, 0.24, 0.72], c1: [0.04, 0.90, 0.46], c2: [0.98, 0.96, 0.52], a: [0.008, 0.024, 0.066], b: [0.036, 0.012, 0.060] }, // emerald
+  { c0: [0.50, 0.03, 0.50], c1: [1.0, 0.13, 0.13], c2: [1.0, 0.70, 0.40], a: [0.020, 0.010, 0.056], b: [0.006, 0.034, 0.050] },  // crimson
+];
+
+// framings: star centre and radius in half-heights (x is scaled to the aspect)
+const SHOTS = [
+  [-0.62, -0.42, 1.02],
+  [0.34, -2.02, 2.12],
+  [1.02, 0.16, 1.12],
+  [-1.75, -1.42, 2.05],
+  [0.30, 0.10, 0.70],
+  [1.72, -1.50, 2.00],
+];
+
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const smooth = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const mix = (a, b, m) => a + (b - a) * m;
+const angDiff = (a) => a - TAU * Math.round(a / TAU);
+
+export class SolarCorona {
+  constructor() {
+    this.name = 'Solar Corona';
+    this.fx = { bloom: 0.42, threshold: 0.5, knee: 0.3, vignette: 0.16, grain: 0, sharpen: 0.12 };
+    this.ph = { a: 0.1, b: 0.4, c: 0.7, d: 0.2, sway: 0, flow: 0, life: 0, rot: 0.6, shot: 0, star: 0, drift: 0, planet: 0.30, tw: 0 };
+    this.bass = this.level = this.kick = this.kickT = this.mid = 0;
+    this.since = 9;
+    this.flares = Array.from({ length: FLARES }, () => ({ th: 0, age: 99, s: 0, seed: 0, o: [0, 0, 1] }));
+    this.flareAt = 0;
+    this.seed = 1;
+    this.specMap = [1, 1.5];
+    this.poles = [];
+    for (let i = 0; i < REGIONS; i++) {
+      // spread over the sphere, each pair roughly along its latitude
+      const y = 0.86 - (1.72 * (i + 0.5)) / REGIONS;
+      const lon = i * 2.39996 + 0.5;
+      const sep = 0.13 + 0.09 * ((i * 0.618) % 1);
+      const s = 0.72 + 0.42 * ((i * 0.377 + 0.3) % 1);
+      const tilt = 0.10 * Math.sin(i * 2.7);
+      for (const sg of [-1, 1]) {
+        const yy = Math.max(-0.95, Math.min(0.95, y + sg * tilt));
+        const r = Math.sqrt(1 - yy * yy);
+        const l = lon + (sg * sep) / r;
+        this.poles.push([r * Math.cos(l), yy, r * Math.sin(l), s * (sg > 0 ? 0.88 : 1)]);
+      }
+    }
+    this.uPole = new Float32Array(POLES * 4);
+    this.uFlare = new Float32Array(FLARES * 4);
+    this.uShock = new Float32Array(FLARES * 4);
+    this.uShockS = new Float32Array(FLARES * 2);
+  }
+
+  warm() {
+    this.gl ||= new GLKit();
+    if (!this.gl.ok) return;
+    this.pBake ||= this.gl.program(BAKE_FRAG);
+    this.pScene ||= this.gl.program(SCENE_FRAG);
+    this.pLoop ||= this.gl.program(LOOP_FRAG, LOOP_VERT);
+    this.pPost ||= this.gl.program(POST_FRAG);
+  }
+
+  release() {
+    if (!this.gl?.ok) return;
+    this.gl.free(this.rt);
+    if (this.vol) this.gl.gl.deleteTexture(this.vol);
+    this.rt = this.vol = null;
+  }
+
+  draw({ ctx, audio, w, h, dt }) {
+    this.warm();
+    const k = this.gl;
+    if (!k.ok || !k.ready(this.pBake, this.pScene, this.pLoop, this.pPost)) {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#05060f');
+      g.addColorStop(1, '#2a0d08');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      return;
+    }
+    dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
+    k.begin(w, h, 1.6e6);
+    k.audio(audio, dt);
+    if (!this.vol) this._bake();
+    if (!this.rt || this.rt.W !== k.W || this.rt.H !== k.H) {
+      k.free(this.rt);
+      this.rt = k.target(k.W, k.H);
+    }
+    const U = this._simulate(audio, dt, k.W / k.H);
+    const gl = k.gl;
+
+    k.use(this.pScene, U, this.rt);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_3D, this.vol);
+    gl.uniform1i(this.pScene.u.uNoise.loc, 7);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    gl.activeTexture(gl.TEXTURE0);
+
+    k.use(this.pLoop, U, this.rt);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEGS + 1) * 2, LOOPS);
+    gl.disable(gl.BLEND);
+
+    k.pass(this.pPost, { uTex: this.rt, uExposure: 1.0 }, null);
+    k.blit(ctx, w, h);
+  }
+
+  /** Render the tiling noise volume, slice by slice. */
+  _bake() {
+    const k = this.gl;
+    const gl = k.gl;
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texStorage3D(gl.TEXTURE_3D, 1 + Math.floor(Math.log2(VOL)), k.floatRT ? gl.RGBA16F : gl.RGBA8, VOL, VOL, VOL);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, a, gl.REPEAT);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    const fbo = gl.createFramebuffer();
+    for (let z = 0; z < VOL; z++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, z);
+      k.pass(this.pBake, { uZ: (z + 0.5) / VOL }, { fbo, W: VOL, H: VOL });
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.generateMipmap(gl.TEXTURE_3D);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    this.vol = tex;
+  }
+
+  _simulate(audio, dt, asp) {
+    const P = this.ph;
+    const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
+    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
+    this.mid = ease(this.mid, audio.mid || 0, 8, 3);
+    this.level = ease(this.level, audio.level || 0, 5, 1.5);
+    const L = this.level;
+
+    // framing: hold with a slow drift, then glide on
+    P.shot = (P.shot + dt / 26) % SHOTS.length;
+    P.drift = (P.drift + dt * 0.11) % (TAU * 100);
+    const n = Math.floor(P.shot);
+    const m = smooth((P.shot - n - 0.55) / 0.45);
+    const wide = Math.min(1, asp / 1.6);
+    const [s0, s1] = [SHOTS[n], SHOTS[(n + 1) % SHOTS.length]];
+    const R = Math.exp(mix(Math.log(s0[2]), Math.log(s1[2]), m)) * (1 + 0.035 * Math.sin(P.drift * 1.3));
+    const cx = (mix(s0[0], s1[0], m) + 0.06 * Math.sin(P.drift)) * wide;
+    const cy = mix(s0[1], s1[1], m) + 0.04 * Math.sin(P.drift * 0.7 + 1);
+
+    // the stretch of limb in shot carries the spectrum, bass in its middle
+    const th0 = Math.atan2(-cy, -cx);
+    let half = 0.35;
+    for (let i = 1; i <= 48; i++) {
+      const a = (i / 48) * Math.PI;
+      for (const sg of [-1, 1]) {
+        const x = cx + R * LIMB * Math.cos(th0 + sg * a);
+        const y = cy + R * LIMB * Math.sin(th0 + sg * a);
+        if (Math.abs(x) < asp && Math.abs(y) < 1) half = a;
+      }
+    }
+    const S = this.specMap;
+    if (!this.framed) { S[0] = th0; S[1] = half; this.framed = true; }
+    S[0] += angDiff(th0 - S[0]) * Math.min(1, dt * 1.2);
+    S[0] = angDiff(S[0]);
+    S[1] += (half - S[1]) * Math.min(1, dt * 0.8);
+
+    // flares on the beat; a rare quiet one when nothing plays
+    this.since += dt;
+    const beat = audio.beat && this.since > 0.2;
+    if (beat || this.since > 5.5) {
+      const s = beat ? 0.5 + 0.5 * clamp01(this.bass * 1.7) : 0.45;
+      this.since = 0;
+      if (beat) this.kickT = s;
+      const oldest = this.flares[this.flareAt % FLARES];
+      if (!beat || oldest.age > 4) {
+        this.flareAt++;
+        this.seed = (this.seed % 997) + 1;
+        const u = ((this.seed * 0.618034) % 1) * 2 - 1;
+        const th = S[0] + u * S[1] * 0.62;
+        const z = 0.42 + 0.3 * ((this.seed * 0.414) % 1);
+        const c = Math.sqrt(1 - z * z);
+        Object.assign(oldest, { th, age: 0, s, seed: this.seed, o: [Math.cos(th) * c, Math.sin(th) * c, z] });
+      }
+    }
+    this.kickT *= Math.exp(-6 * dt);
+    this.kick = ease(this.kick, this.kickT, 40, 26);
+    this.flares.forEach((f, i) => {
+      f.age = Math.min(99, f.age + dt);
+      const on = f.age < 9 ? f.s : 0;
+      this.uFlare.set([f.th, f.age, on, f.seed], i * 4);
+      this.uShock.set([...f.o, 0.03 + 0.62 * f.age], i * 4);
+      this.uShockS.set([on * Math.exp(-f.age * 0.95), 0], i * 2);
+    });
+
+    const adv = (key, v, mod = 1) => { P[key] = (P[key] + v * dt) % mod; };
+    // integer multiples of 0..1 offsets land on the volume's period
+    adv('a', 0.0045 + 0.006 * L);
+    adv('b', 0.008 + 0.020 * this.mid);
+    adv('c', 0.006 + 0.012 * L);
+    adv('d', 0.007 + 0.022 * this.bass);
+    adv('sway', 0.7 + 1.2 * L, TAU);
+    adv('flow', 1.2 + 4 * this.mid + 3 * this.kick, TAU);
+    adv('life', 0.13 + 0.14 * L, 64 * 20);
+    adv('rot', 0.020 + 0.030 * L, TAU);
+    adv('planet', 1 / 75);
+    adv('star', 1 / 48, STARS.length);
+    adv('tw', 1.1, TAU);
+
+    // the star turns on a tilted axis
+    const [c, s, ct, st] = [Math.cos(P.rot), Math.sin(P.rot), Math.cos(0.38), Math.sin(0.38)];
+    const toCam = (v) => {
+      const x = v[0] * c - v[2] * s;
+      const z = v[0] * s + v[2] * c;
+      return [x * ct - v[1] * st, x * st + v[1] * ct, z];
+    };
+    this.poles.forEach((p, i) => this.uPole.set([...toCam(p), p[3]], i * 4));
+    const [ex, ey, ez] = [toCam([1, 0, 0]), toCam([0, 1, 0]), toCam([0, 0, 1])];
+    const rot = [ex[0], ey[0], ez[0], ex[1], ey[1], ez[1], ex[2], ey[2], ez[2]];
+
+    // colour: hold a star, then evolve into the next
+    const q = Math.floor(P.star);
+    const e = smooth((P.star - q - 0.6) / 0.4);
+    const [a, b] = [STARS[q], STARS[(q + 1) % STARS.length]];
+    const mx = (key) => a[key].map((v, i) => mix(v, b[key][i], e));
+
+    // the planet crosses the part of the disc that is in shot
+    const u = P.planet * 2 - 1;
+    const px = (u * 1.5 * asp - cx) / R;
+    const py = (0.10 + 0.30 * u + 0.18 * Math.sin(P.drift * 0.6) - cy) / R;
+
+    return {
+      uFrame: [cx, cy, R], uRot: rot, uPole: this.uPole, uShock: this.uShock, uShockS: this.uShockS,
+      uFlare: this.uFlare, uPh: [P.a, P.b, P.c, P.d], uLoopPh: [P.sway, P.flow, P.life, 0],
+      uSpecMap: S, uPlanet: [px, py, 0.064 / R], uBgA: mx('a'), uBgB: mx('b'),
+      uC0: mx('c0'), uC1: mx('c1'), uC2: mx('c2'),
+      uBass: this.bass, uKick: this.kick, uLevel: L, uTwinkle: P.tw,
+    };
+  }
+}

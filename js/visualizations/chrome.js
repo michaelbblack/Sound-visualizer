@@ -11,7 +11,7 @@
  * (exact ellipsoids) and the rippling floor, and ends in a procedural studio
  * of softboxes, ring lights and a wall of spectrum-driven neon tubes.
  */
-import { GLKit } from '../lib/glhost.js?v=4';
+import { GLKit } from '../lib/glhost.js?v=5';
 
 const SPIKES = 72;
 const BLOBS = 5;

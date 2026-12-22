@@ -1,0 +1,1022 @@
+/**
+ * Harbour Fireworks: a grand finale over a dark harbour, timed to the music.
+ *
+ * Every star is analytic: the vertex shader knows its shell's seed, age and
+ * chemistry and solves the flight with drag and gravity for any moment, so a
+ * trail is simply the same path evaluated a little earlier. Trails are curved
+ * strips, one instance per star, with no simulation state anywhere. Glitter
+ * tails are cut into sparks by the time they were shed; each spark then sinks
+ * and drifts on its own while it burns out.
+ *
+ * Shells are launched a couple of beats early and climb on the beat clock, so
+ * they open on the beat; downbeats bring the big ones, half beats fire comets
+ * from the barges, and the fountains between them are the spectrum. So are
+ * the lights strung along the bridge. The bursts light the smoke they leave
+ * behind, the clouds and the city, and the lot is mirrored in the water: a
+ * facet per wave plus a fan of taps for the ripples too small to see.
+ */
+import { GLKit } from '../lib/glhost.js?v=5';
+
+const MAX_SHELLS = 34;
+const LIGHTS = 12;
+const PUFFS = 14;
+const BARGES = 11;
+const HOR = 0.27;     // horizon, fraction of the frame height
+const CAM_Y = 3;      // eye height above the water
+const BARGE_Z = 125;
+
+const HEAD = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+`;
+const FRAG = `${HEAD}in vec2 vUv;
+out vec4 o;
+const float HOR = ${HOR.toFixed(3)};
+`;
+
+// tileable: r = billowy fbm, g = finer fbm, ba = slope of a wave field
+const NOISE_FRAG = `${FRAG}
+vec2 h2(ivec2 c, int per, uint s) {
+  c = ((c % per) + per) % per;
+  uvec3 v = uvec3(uint(c.x), uint(c.y), s) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x;
+  return vec2(v.xy >> 8u) / 8388607.5 - 1.0;
+}
+float gn(vec2 p, int per, uint s) {
+  vec2 i = floor(p), f = p - i, u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  ivec2 c = ivec2(i);
+  return mix(mix(dot(h2(c, per, s), f), dot(h2(c + ivec2(1, 0), per, s), f - vec2(1, 0)), u.x),
+             mix(dot(h2(c + ivec2(0, 1), per, s), f - vec2(0, 1)), dot(h2(c + ivec2(1, 1), per, s), f - vec2(1, 1)), u.x), u.y);
+}
+float fbm(vec2 p, int per, uint s) {
+  float a = 0.5, v = 0.0;
+  for (int i = 0; i < 6; i++) { v += a * gn(p * float(per), per, s + uint(i)); per *= 2; a *= 0.52; }
+  return v;
+}
+float wave(vec2 p) {
+  float a = 0.5, v = 0.0;
+  int per = 5;
+  for (int i = 0; i < 5; i++) {
+    float n = gn(p * float(per), per, 70u + uint(i));
+    v += a * (1.0 - sqrt(n * n * 4.0 + 0.02));       // sharpened crests
+    per *= 2; a *= 0.46;
+  }
+  return v;
+}
+void main() {
+  vec2 p = vUv + 0.13 * vec2(gn(vUv * 4.0, 4, 40u), gn(vUv * 4.0, 4, 41u));
+  float e = 1.0 / 512.0;
+  float w = wave(vUv);
+  vec2 g = vec2(wave(vUv + vec2(e, 0)) - w, wave(vUv + vec2(0, e)) - w) / e;
+  o = clamp(vec4(0.5 + fbm(p, 4, 3u) * 0.9, 0.5 + fbm(p, 9, 21u) * 0.9, 0.5 + g / 32.0), 0.0, 1.0);
+}`;
+
+// smoke, lit from inside by the live shells. rgb = light, a = cover
+const SMOKE_FRAG = `${FRAG}
+uniform vec2 uRes;
+uniform sampler2D uNoise;
+uniform vec4 uLit[${LIGHTS}];    // x, y, radius
+uniform vec3 uLitC[${LIGHTS}];
+uniform vec4 uPuff[${PUFFS}];    // x, y, radius, density
+uniform float uPuffS[${PUFFS}];
+uniform vec4 uDrift;
+uniform vec3 uAmb;
+uniform float uBank;
+float nz(vec2 p) { return textureLod(uNoise, p, 0.0).r; }
+void main() {
+  vec2 p = vec2((vUv.x - 0.5) * uRes.x / uRes.y, vUv.y - HOR);
+  if (p.y < -0.02) { o = vec4(0.0); return; }
+  vec2 q1 = p * vec2(0.42, 0.62) + vec2(uDrift.x, 0.31);
+  float warp = textureLod(uNoise, p * 0.31 + vec2(uDrift.z, uDrift.w), 0.0).g - 0.5;
+  q1 += warp * 0.10;
+  vec2 q2 = p * vec2(1.13, 1.41) + vec2(uDrift.y, 0.77) + warp * 0.16;
+  float n1 = nz(q1), n2 = textureLod(uNoise, q2, 0.0).g;
+  float n = n1 * 0.62 + n2 * 0.38;
+  // a bank that builds up low over the water, thinning with height
+  float bank = smoothstep(0.46, 0.78, n) * uBank * (0.30 + 0.9 * exp(-p.y * 3.2));
+  float d = bank;
+  for (int i = 0; i < ${PUFFS}; i++) {
+    vec4 u = uPuff[i];
+    if (u.w < 0.004) continue;
+    vec2 v = (p - u.xy) / u.z;
+    float r2 = dot(v, v);
+    if (r2 > 2.4) continue;
+    float r = sqrt(r2 + 1e-4);
+    // spent stars leave legs of smoke pointing away from the burst
+    float leg = textureLod(uNoise, vec2(atan(v.y, v.x + 1e-5) * 0.6366198 + uPuffS[i], r * 0.10 + uPuffS[i] * 1.7), 0.0).g;
+    float body = (1.0 - smoothstep(0.15, 1.5, r)) * smoothstep(0.30, 0.66, n * 0.62 + leg * 0.42 + 0.05);
+    d += u.w * body;
+  }
+  d *= smoothstep(-0.015, 0.05, p.y);
+  vec3 L = uAmb;
+  for (int i = 0; i < ${LIGHTS}; i++) {
+    vec4 u = uLit[i];
+    if (u.w < 0.5) continue;
+    vec2 v = u.xy - p;
+    float r2 = dot(v, v) / (u.z * u.z);
+    float fall = 1.0 / (1.0 + 3.0 * r2 + 4.0 * r2 * r2);
+    if (fall < 0.004) continue;
+    // cheap self shadowing: is it thicker towards the light?
+    vec2 st = v / (sqrt(dot(v, v)) + 0.03) * 0.030;
+    float t = nz(q1 + st * vec2(0.42, 0.62) * 1.6) * 0.62 + textureLod(uNoise, q2 + st * vec2(1.13, 1.41), 0.0).g * 0.38;
+    L += uLitC[i] * fall * clamp(1.0 + (n - t) * 14.0, 0.08, 2.8);
+  }
+  float a = 1.0 - exp(-d * 1.1);
+  o = vec4(L * a, a * 0.55);
+}`;
+
+// everything behind the fireworks: dusk, stars, hills, bridge, city
+const SKY_FRAG = `${FRAG}
+uniform vec2 uRes;
+uniform sampler2D uNoise, uSmoke, uAudio;
+uniform vec4 uDrift;
+uniform vec3 uAmb, uAmbL, uAmbR, uC0, uC1;
+uniform float uPan, uTw, uKick, uLive;
+float h1(float n) {
+  uint x = uint(int(n) + 40000) * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return float((x >> 22u) ^ x) / 4294967295.0;
+}
+float h21(vec2 c) { return h1(c.x * 157.0 + mod(c.y, 997.0) * 13.0); }
+float line(float d, float w, float aa) { return clamp((w - d) / aa + 0.5, 0.0, 1.0); }
+
+// a row of towers. x = cover, yzw = light
+vec4 city(vec2 p, float w, float seed, float hmax, vec3 amb, float aa, float x0, float x1) {
+  float id = floor(p.x / w), fx = p.x - id * w;
+  float r = h1(id + seed), r2 = h1(id + seed + 311.0), r3 = h1(id + seed + 723.0);
+  float cx = (id + 0.5) * w;
+  float env = smoothstep(x0, x0 + 0.35, cx) * (1.0 - smoothstep(x1 - 0.2, x1, cx));
+  float cl = 0.5 + 0.5 * sin(cx * 9.0 + seed);
+  float h = hmax * env * (0.22 + 0.45 * r * r + 0.42 * cl * r2);
+  float in0 = w * (0.02 + 0.16 * r2), wd = w - in0 * 2.0;
+  float x = fx - in0;
+  float set = step(0.55, r3) * wd * 0.17;            // stepped crown
+  float top = h - (min(x, wd - x) < set ? h * 0.22 : 0.0);
+  float m = line(-x, 0.0, aa) * line(x - wd, 0.0, aa) * line(p.y - top, 0.0, aa);
+  // aerials with a red lamp
+  float spire = step(0.82, r) * env;
+  float ah = h * 1.32;
+  float ant = spire * line(abs(x - wd * 0.5), aa * 0.35, aa) * line(p.y - ah, 0.0, aa) * step(h * 0.5, p.y);
+  vec3 c = amb * (0.06 + 0.16 * smoothstep(0.0, hmax, p.y)) * (x < wd * 0.4 ? 1.35 : 0.8) + vec3(0.003, 0.0035, 0.010);
+  // windows
+  vec2 g = vec2(max(wd / max(floor(wd / 0.0042), 1.0), 1e-4), 0.0056);
+  vec2 k = floor(vec2(x, p.y) / g), f = fract(vec2(x, p.y) / g);
+  float lit = h21(k + vec2(id * 31.0 + seed, 0.0));
+  float on = step(0.60 + 0.25 * r3, lit) * step(0.2, f.x) * step(f.x, 0.8) * step(0.25, f.y) * step(f.y, 0.72);
+  on *= step(p.y, top - 0.004) * step(0.0, x) * step(x, wd);
+  vec3 wc = mix(vec3(1.0, 0.58, 0.24), vec3(0.62, 0.78, 1.0), step(0.75, h21(k.yx + id)));
+  c += wc * on * (0.14 + 0.95 * lit * lit * r2);
+  // floodlit crowns
+  c += mix(uC0, uC1, r2) * step(0.6, r3) * step(0.1, hmax) * exp(-max(top - p.y, 0.0) * 55.0) * (0.22 + 0.35 * uKick);
+  float cov = max(m, ant);
+  c = mix(vec3(0.01, 0.01, 0.02) + amb * 0.1, c, m);
+  float lamp = spire * exp(-dot(vec2(x - wd * 0.5, p.y - ah), vec2(x - wd * 0.5, p.y - ah)) / (aa * aa * 1.6));
+  c += vec3(1.4, 0.08, 0.04) * lamp;
+  return vec4(max(cov, lamp), c);
+}
+
+void main() {
+  float asp = uRes.x / uRes.y, aa = 1.0 / uRes.y;
+  vec2 p = vec2((vUv.x - 0.5) * asp, vUv.y - HOR);
+  if (p.y < -0.001) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  float y = max(p.y, 0.0);
+  float side = clamp(p.x / asp + 0.5, 0.0, 1.0);
+  vec3 amb = mix(uAmbL, uAmbR, side);
+  // last of the dusk
+  vec3 sky = mix(vec3(0.013, 0.011, 0.056), vec3(0.0022, 0.0034, 0.020), smoothstep(0.08, 0.72, y));
+  float west = exp(-(p.x + 0.45) * (p.x + 0.45) * 1.3);
+  sky += vec3(0.21, 0.058, 0.075) * exp(-y * 10.0) * (0.35 + 0.65 * west);
+  sky += vec3(0.048, 0.016, 0.085) * exp(-y * 4.2) * (0.4 + 0.6 * west);
+  // stars
+  for (int i = 0; i < 2; i++) {
+    float s = i == 0 ? 46.0 : 88.0;
+    vec2 q = p * s + float(i) * 17.3, c = floor(q);
+    float r = h21(c + 200.0);
+    if (r > 0.90) {
+      vec2 at = vec2(0.25) + 0.5 * vec2(h21(c + 31.0), h21(c + 77.0));
+      float dd = length(q - c - at) / s;
+      float tw = 0.72 + 0.28 * sin(uTw * (1.0 + floor(r * 40.0 - 36.0)) + r * 900.0);
+      float m = (r - 0.90) * 10.0;
+      sky += mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.85, 0.7), h21(c + 5.0)) * exp(-dd * dd / (aa * aa * (0.45 + 0.5 * m * m))) * (0.03 + 0.6 * m * m * m * m) * tw * smoothstep(0.04, 0.30, y);
+    }
+  }
+  // thin high cloud, stretched towards the horizon
+  vec2 cp = vec2(p.x * 0.55, 0.16 / (y + 0.16)) ;
+  float c1 = textureLod(uNoise, cp * vec2(0.55, 1.05) + vec2(uDrift.z, 0.2), 0.0).r;
+  float c2 = textureLod(uNoise, cp * vec2(1.5, 3.4) + vec2(uDrift.x, 0.6), 1.0).g;
+  float cl = smoothstep(0.42, 0.78, c1 * 0.68 + c2 * 0.32) * smoothstep(0.02, 0.12, y);
+  vec3 cloudC = mix(vec3(0.012, 0.011, 0.040), vec3(0.15, 0.048, 0.080), exp(-y * 5.5) * (0.4 + 0.6 * west)) + amb * 0.07;
+  sky = mix(sky, cloudC, cl * 0.72);
+  vec3 col = sky;
+
+  if (y < 0.37) {     // nothing on the shore stands taller
+  // hills
+  float px = p.x + uPan * 0.15;
+  float r1 = 0.050 + 0.105 * textureLod(uNoise, vec2(px * 0.30 + 0.12, 0.13), 0.0).r * (1.0 - smoothstep(-0.7, 1.2, px)) + 0.012 * textureLod(uNoise, vec2(px * 1.7, 0.5), 0.0).g;
+  vec3 hz = mix(vec3(0.030, 0.014, 0.040), vec3(0.018, 0.012, 0.038), side) + amb * 0.05;
+  col = mix(col, hz * mix(1.15, 0.55, clamp(y / max(r1, 1e-3), 0.0, 1.0)), line(y - r1, 0.0, aa));
+  float px2 = p.x + uPan * 0.25;
+  float rr = textureLod(uNoise, vec2(px2 * 0.42 + 0.55, 0.71), 0.0).r;
+  float r2 = (0.004 + 0.13 * rr * rr) * (1.0 - smoothstep(-0.75, 0.25, px2)) + 0.004 * textureLod(uNoise, vec2(px2 * 6.0, 0.33), 0.0).g;
+  float on = line(y - r2, 0.0, aa);
+  vec3 h2c = vec3(0.005, 0.004, 0.012) + amb * 0.05 * (0.4 + textureLod(uNoise, p * vec2(3.0, 6.0), 0.0).g);
+  // houses on the hillside
+  vec2 hc = floor(vec2(px2, y) * 150.0), hf = fract(vec2(px2, y) * 150.0) - 0.5;
+  float hr = h21(hc + 71.0);
+  h2c += vec3(1.0, 0.60, 0.26) * step(0.90, hr) * exp(-dot(hf, hf) * 14.0) * 0.55 * smoothstep(0.0, 0.03, r2 - y);
+  col = mix(col, h2c, on);
+
+  // city, three rows deep, each hazier than the one in front
+  vec3 haze = vec3(0.036, 0.017, 0.045) + amb * 0.07;
+  vec4 b = city(vec2(p.x + uPan * 0.30, y), 0.036, 11.0, 0.250, amb, aa, 0.02, 1.9);
+  col = mix(col, mix(b.yzw, haze, 0.42), b.x);
+  b = city(vec2(p.x + uPan * 0.40 + 0.013, y), 0.046, 97.0, 0.175, amb, aa, -0.02, 2.0);
+  col = mix(col, mix(b.yzw, haze, 0.18), b.x);
+  b = city(vec2(p.x + uPan * 0.52, y), 0.031, 205.0, 0.075, amb, aa, -0.25, 2.4);
+  col = mix(col, b.yzw, b.x);
+
+  // suspension bridge, its hangers strung with lamps that show the spectrum
+  float bx = p.x + uPan * 0.6 + 0.50;                // 0 = mid span
+  float span = 0.30, deck = 0.036, tw = 0.205;
+  float ax = abs(bx);
+  float cab = ax < span ? deck + 0.008 + (tw - deck - 0.012) * (ax / span) * (ax / span)
+                        : mix(tw - 0.004, deck, clamp((ax - span) / 0.24, 0.0, 1.0));
+  float bridge = step(bx, 0.62);
+  float slope = ax < span ? 2.0 * (tw - deck) * ax / (span * span) : 0.5;
+  float dc = abs(y - cab) / sqrt(1.0 + slope * slope);
+  float steel = line(dc, 0.0011, aa) * step(ax, span + 0.24);
+  steel = max(steel, line(abs(y - deck), 0.0030, aa));
+  steel = max(steel, line(abs(y - deck + 0.0075), 0.0007, aa));
+  float tr = abs(fract(bx / 0.014) - 0.5) * 0.014;   // truss under the deck
+  steel = max(steel, line(abs(abs(tr - 0.0035) - (y - deck + 0.004) * 0.4), 0.0006, aa) * step(abs(y - deck + 0.004), 0.004) * 0.7);
+  float dt = abs(ax - span);
+  float leg = max(line(abs(dt - 0.0062), 0.0021, aa), line(dt, 0.0075, aa) * step(0.5, line(abs(y - 0.092), 0.0024, aa) + line(abs(y - 0.148), 0.0024, aa) + line(abs(y - tw + 0.002), 0.003, aa)));
+  steel = max(steel, leg * line(y - tw, 0.0, aa));
+  float cells = 0.0125;
+  float hid = floor(bx / cells), hx = abs(fract(bx / cells) - 0.5) * cells;
+  float inSpan = step(ax, span + 0.2) * step(deck, y) * step(y, cab);
+  steel = max(steel, line(hx, 0.0003, aa) * inSpan * 0.6);
+  col = mix(col, vec3(0.004, 0.0035, 0.009) + amb * 0.12, steel * bridge);
+  float band = clamp(abs((hid + 0.5) * cells) / (span + 0.2), 0.0, 1.0);
+  float sp = textureLod(uAudio, vec2(0.02 + band * 0.80, 0.25), 0.0).r;
+  float lvl = max(sp * sp * 2.2, 0.10 + 0.06 * sin(uTw * 2.0 + hid * 0.7));
+  float fy = clamp((y - deck) / max(cab - deck, 1e-3), 0.0, 1.0);
+  float bead = 0.55 + 0.45 * cos(y * 6.2831853 / 0.0055);
+  float led = line(hx, 0.0011, aa * 1.3) * inSpan * (1.0 - smoothstep(lvl - 0.05, lvl + 0.05, fy)) * bead;
+  col += mix(uC0, uC1, band) * led * bridge * (0.75 + 1.1 * uLive * sp + 0.5 * uKick);
+  // road lamps, cable lamps, tower beacons
+  float lampx = abs(fract(bx / 0.021) - 0.5) * 0.021;
+  float la = lampx * lampx + (y - deck - 0.004) * (y - deck - 0.004);
+  col += vec3(1.0, 0.62, 0.28) * bridge * (exp(-la / (aa * aa * 0.9)) * 1.2 + exp(-la * 60000.0) * 0.12);
+  float cb = abs(fract(bx / 0.0125) - 0.5) * 0.0125;
+  col += mix(vec3(1.0, 0.8, 0.55), uC0, 0.35) * bridge * step(ax, span + 0.24) * exp(-(cb * cb + dc * dc) / (aa * aa * 0.7)) * 0.8;
+  float tb = dt * dt + (y - tw - 0.003) * (y - tw - 0.003);
+  col += vec3(1.6, 0.10, 0.05) * (exp(-tb / (aa * aa * 1.6)) + 0.25 * exp(-tb * 9000.0)) * (0.55 + 0.45 * sin(uTw * 3.0));
+
+  // quayside lamps and the haze that glows above them
+  float qx = p.x + uPan * 0.52;
+  float qd = abs(fract(qx / 0.019) - 0.5) * 0.019;
+  float ql = qd * qd + (y - 0.0045) * (y - 0.0045);
+  float qr = h1(floor(qx / 0.019) + 900.0);
+  col += mix(vec3(1.0, 0.56, 0.2), vec3(0.6, 0.85, 1.0), step(0.8, qr)) * exp(-ql / (aa * aa * 1.1 + 1e-7)) * (0.4 + qr);
+  col += (vec3(0.13, 0.050, 0.035) * (0.5 + 0.5 * smoothstep(-0.2, 0.5, p.x)) + amb * 0.10) * exp(-y * 26.0);
+  }
+
+  vec4 s = textureLod(uSmoke, vUv, 0.0);
+  col = col * (1.0 - s.a) + s.rgb;
+  o = vec4(max(col, 0.0), 1.0);
+}`;
+
+/* Shell types:
+   0 peony  1 chrysanthemum  2 willow  3 crossette  4 palm  5 ring + pistil
+   6 crackle  7 multi-break  8 rocket  9 fountains  10 mine / comet fan */
+const STAR_VERT = `${HEAD}
+uniform vec2 uRes;
+uniform int uType, uSegs, uCount;
+uniform uint uSeed;
+uniform vec3 uPos, uEnd, uCam;       // uCam: x, y, focal length
+uniform vec3 uA, uB, uC;
+uniform float uAge, uR, uK, uG, uLife, uTail, uW, uGain, uGlit, uSink, uWind;
+uniform float uLv[${BARGES}];
+uniform vec3 uFC[2];
+out vec3 vC;
+out vec4 vP;                         // across, cap, shed time, lag
+flat out vec4 vR;
+const float TAU = 6.2831853;
+
+vec3 rnd(uint i, uint s) {
+  uvec3 v = uvec3(i, uSeed, s) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v >> 8u) / 16777215.0;
+}
+vec3 ball(vec3 r) {
+  float z = r.x * 2.0 - 1.0, q = sqrt(max(1.0 - z * z, 0.0));
+  return vec3(q * cos(r.y * TAU), z, q * sin(r.y * TAU));
+}
+vec3 V, V2, base;
+float Ts, wob;
+
+vec3 path(float s, float lag) {
+  vec3 p;
+  if (uType == 8) {
+    float q = clamp(s / uLife, 0.0, 1.0), r = 1.0 - q;
+    p = uPos + (uEnd - uPos) * vec3(q, 1.0 - r * r, q);
+    p.x += 0.35 * sin(s * 11.0 + wob) * q;
+    p += V * lag;
+  } else {
+    float e = (1.0 - exp(-uK * s)) / uK;
+    p = base + V * e;
+    p.y -= uG / uK * (s - e);
+    float s2 = max(s - Ts, 0.0);
+    p += V2 * (1.0 - exp(-uK * 1.5 * s2)) / (uK * 1.5);
+    p.x += uWind * s * s * 0.25;
+  }
+  p.x += uWind * lag;
+  p.y -= uSink * lag * (1.0 - 0.4 * exp(-lag * 2.0));
+  return p;
+}
+vec2 proj(vec3 p) {
+  return vec2(p.x - uCam.x, p.y - uCam.y) * uCam.z / p.z;
+}
+
+void main() {
+  int row = gl_VertexID >> 1;
+  float sd = float(gl_VertexID & 1) * 2.0 - 1.0;
+  uint id = uint(gl_InstanceID);
+  vec3 r = rnd(id, 1u), r2 = rnd(id, 2u), rs = rnd(9999u, 3u);
+  float n = float(uCount);
+  // an even sphere, tumbled so that no two shells show the same pole
+  float z = 1.0 - (2.0 * float(gl_InstanceID) + 1.0) / n;
+  float q = sqrt(max(1.0 - z * z, 0.0)), a = mod(float(gl_InstanceID) * 2.39996323, TAU);
+  vec3 d = vec3(q * cos(a), z, q * sin(a));
+  float ca = cos(rs.x * TAU), sa = sin(rs.x * TAU), cb = cos(rs.y * 2.4), sb = sin(rs.y * 2.4);
+  d = vec3(ca * d.x - sa * d.y, sa * d.x + ca * d.y, d.z);
+  d = vec3(d.x, cb * d.y - sb * d.z, sb * d.y + cb * d.z);
+  d += (ball(r2) * 0.075);
+
+  base = uPos; V = d * uR * uK; V2 = vec3(0.0); Ts = 1e3; wob = 0.0;
+  float age = uAge, life = uLife * (0.80 + 0.30 * r.x), tail = uTail, wide = uW, gain = uGain;
+  float glit = uGlit, white = 0.0, cap = 1.0;
+  vec3 col = uA;
+  float change = smoothstep(0.34, 0.50, age / life + 0.10 * (r.y - 0.5));
+
+  if (uType == 0) {
+    bool core = gl_InstanceID % 5 == 0;
+    V *= core ? 0.42 : 0.95 + 0.07 * r.z;
+    col = core ? uC : mix(uA, uB, change);
+  } else if (uType == 1) {
+    V *= 0.90 + 0.12 * r.z;
+    col = mix(uA, uB, change);
+  } else if (uType == 2) {
+    V *= 0.62 + 0.42 * sqrt(r.z);
+    V.y += uR * uK * 0.12;
+  } else if (uType == 3) {
+    int g = gl_InstanceID / 4, b = gl_InstanceID % 4;
+    float zz = 1.0 - (2.0 * float(g) + 1.0) / (n / 4.0);
+    float qq = sqrt(max(1.0 - zz * zz, 0.0)), aa = float(g) * 2.39996323 + rs.x * TAU;
+    vec3 m = vec3(qq * cos(aa), zz * cb - sb * qq * sin(aa), zz * sb + cb * qq * sin(aa));
+    V = m * uR * uK * 0.78;
+    vec3 t1 = normalize(cross(m, abs(m.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0))), t2 = cross(m, t1);
+    float an = float(b) * TAU / 4.0 + rnd(uint(g), 7u).x * TAU;
+    V2 = (t1 * cos(an) + t2 * sin(an)) * uR * uK * 0.85;
+    Ts = uEnd.x;
+    life = uLife * (0.9 + 0.2 * r.x);
+    col = age < Ts ? uA : mix(uB, uA, 0.3);
+    gain *= age < Ts ? 0.45 : 1.0;
+  } else if (uType == 4) {
+    const int ARMS = 15;
+    int g = gl_InstanceID % ARMS;
+    vec3 m = ball(rnd(uint(g), 7u) * vec3(0.72, 1.0, 1.0) + vec3(0.28, 0.0, 0.0));
+    m.x += 0.4 * cos(float(g) * TAU / float(ARMS));
+    float f = r.z;
+    V = m * uR * uK * (0.55 + 0.45 * sqrt(f)) + ball(r2) * uR * uK * 0.075;
+    tail *= 0.6 + 0.6 * f;
+    cap = f > 0.9 ? 1.6 : 0.6;
+    gain *= 0.75;
+  } else if (uType == 5) {
+    if (gl_InstanceID % 4 == 0) {
+      float an = (float(gl_InstanceID) + 1.6 * r.y) * TAU / n;
+      float t = rs.z * 2.0 - 1.0;
+      vec3 e1 = vec3(cos(t), sin(t), 0.0), e2 = vec3(-sin(t) * 0.36, cos(t) * 0.36, 0.93);
+      V = (e1 * cos(an) + e2 * sin(an)) * uR * uK * (0.98 + 0.12 * r.z);
+      col = uB;
+      tail *= 1.5;
+      gain *= 1.5;
+    } else V *= 0.46 + 0.05 * r.z;
+  } else if (uType == 6) {
+    V *= 0.35 + 0.68 * r.z;
+    // every star pops alone, at its own moments
+    float beat = fract(age * (2.2 + 2.6 * r.x) + r.y);
+    float pop = smoothstep(0.0, 0.03, beat) * exp(-beat * 13.0) * smoothstep(0.25, 0.7, age);
+    col = mix(uA * 0.45, uC * 5.0, pop);
+    wide *= 1.0 + 0.9 * pop;
+  } else if (uType == 7) {
+    const int SUB = 13;
+    int g = gl_InstanceID % SUB;
+    float zz = 1.0 - (2.0 * float(g) + 1.0) / float(SUB);
+    float qq = sqrt(max(1.0 - zz * zz, 0.0)), aa = float(g) * 2.39996323 + rs.x * TAU;
+    vec3 m = vec3(qq * cos(aa), zz * cb - sb * qq * sin(aa), zz * sb + cb * qq * sin(aa));
+    V = m * uR * uK * 0.95;
+    V2 = ball(r) * uR * uK * 0.72;
+    Ts = uEnd.x + 0.05 * rnd(uint(g), 8u).x;
+    col = age < Ts ? uC : (g % 2 == 0 ? uA : uB);
+    gain *= age < Ts ? 0.10 : 0.15 + 0.85 * smoothstep(0.02, 0.40, age - Ts);
+  } else if (uType == 8) {
+    wob = float(uSeed % 100u);
+    V = gl_InstanceID == 0 ? vec3(0.0) : (ball(r) * 2.2);
+    life = uLife;
+    tail *= gl_InstanceID == 0 ? 0.22 : 0.5 + 0.7 * r2.x;
+    glit = gl_InstanceID == 0 ? 0.0 : 1.0;
+    gain *= gl_InstanceID == 0 ? 1.5 : 0.7;
+    cap = gl_InstanceID == 0 ? 1.5 : 0.0;
+  } else if (uType == 9) {
+    int g = gl_InstanceID % ${BARGES};
+    float lv = uLv[g];
+    life = 1.0;
+    age = fract(uAge + r.x);
+    base = vec3((float(g) - ${((BARGES - 1) / 2).toFixed(1)}) * uEnd.x, 0.7, uPos.z);
+    float hgt = 2.5 + 27.0 * lv * lv + 5.0 * lv;
+    // a jet that peaks at hgt and falls back past half way
+    float an = r.y * TAU, sp = 0.04 + (g % 2 == 0 ? 0.12 : 0.30) * sqrt(r.z);
+    V = vec3(cos(an) * sp * hgt * 1.7, hgt * (3.1 + 0.7 * r2.x), sin(an) * sp * hgt);
+    V.x += (g % 2 == 0 ? 0.0 : (r2.z < 0.5 ? -0.42 : 0.42)) * hgt;   // every other one is a V
+    // solved here: height scales with the level, so it moves like a meter
+    float fr = float(g) / ${(BARGES - 1).toFixed(1)};
+    col = mix(uA, mix(uFC[0], uFC[1], abs(fr * 2.0 - 1.0)), smoothstep(0.10, 0.55, age));
+    gain *= smoothstep(-0.05, 0.25, age) * (0.35 + 0.75 * lv) * (1.0 - smoothstep(0.45, 1.0, age));
+  } else {
+    // mine: a fan thrown up from a barge
+    float an = (r.y - 0.5) * uEnd.x + uEnd.y;
+    float sp = 0.62 + 0.42 * r.z;
+    if (uCount < 12) { an = (float(gl_InstanceID) / max(n - 1.0, 1.0) - 0.5) * uEnd.x + uEnd.y; sp = 1.0; }
+    V = vec3(sin(an), cos(an), (r2.y - 0.5) * uEnd.x) * uR * uK * sp;
+    col = mix(uA, uB, r2.z > 0.5 ? 1.0 : 0.0);
+  }
+
+  float g9 = uType == 9 ? 1.0 : 0.0;
+  float s0 = min(age, life), dead = max(age - life, 0.0);
+  float fr = clamp(float(row - 1) / float(uSegs), 0.0, 1.0);
+  tail = min(tail, s0 + 1e-3);
+  float s = max(s0 - tail * fr, 0.0), lag = age - s;
+  vec3 w0, w1;
+  if (uType == 9) {
+    // ballistic, fixed flight time, no drag: y = vt - g t^2/2
+    float gr = V.y / 0.62;
+    float sb1 = s + 0.012;
+    w0 = base + V * s - vec3(0.0, 0.5 * gr * s * s, 0.0);
+    w1 = base + V * sb1 - vec3(0.0, 0.5 * gr * sb1 * sb1, 0.0);
+  } else {
+    w0 = path(s, lag);
+    w1 = path(s + 0.012, lag - 0.012);
+  }
+  vec2 p0 = proj(w0), p1 = proj(w1);
+  vec2 tg = p1 - p0;
+  float tl = length(tg);
+  tg = tl > 1e-6 ? tg / tl : vec2(0.0, 1.0);
+
+  // energies: white hot, then the chemistry, then an ember
+  float t = s0 / life;
+  float env = (1.0 - smoothstep(0.62, 1.0, t)) * exp(-dead * 3.0);
+  if (uType == 2 || uType == 4) env = (1.0 - 0.75 * smoothstep(0.45, 1.0, t)) * exp(-dead * 2.2);
+  if (uType == 8) env = exp(-dead * 5.0) * (gl_InstanceID == 0 ? step(dead, 0.0001) : 1.0);
+  if (uType == 9) env = 1.0;
+  float hot = uType >= 8 ? 0.0 : exp(-age * 9.0);
+  col = mix(col, vec3(1.0, 0.86, 0.66) * 1.1, hot * 0.6);
+  col = mix(col, vec3(1.0, 0.24, 0.05) * dot(col, vec3(0.3)), smoothstep(0.75, 1.0, t) * (uType == 9 ? 0.0 : 0.6));
+  // stars gutter before they die
+  float gut = 1.0 - smoothstep(0.55, 0.9, t) * 0.75 * step(0.5, fract(age * (7.0 + 5.0 * r2.x) + r2.y)) * (uType == 9 ? 0.0 : 1.0);
+  float along = 1.0 - fr;
+  float shape = glit > 0.5 ? along * (0.10 + 0.90 * along * along) : along * along;
+  shape *= 1.0 + 1.8 * exp(-fr * 14.0);   // a burning head
+  gain *= uType < 8 ? 0.20 + 0.80 * smoothstep(0.05, 0.75, age) : 1.0;
+  vC = col * gain * env * gut * shape * (0.75 + 0.5 * r2.z);
+
+  float px = uW > 0.0 ? wide * uCam.z / w0.z * uRes.y : 1.0;
+  float sig = max(px, 0.62);
+  vC *= mix(1.0, px / sig, 0.65);
+  sig *= mix(1.0, 0.72, fr);
+  float hw = sig * 2.6 + 0.5;
+  vec2 P = p0 * uRes.y;
+  if (row == 0) P += tg * hw;
+  P += vec2(-tg.y, tg.x) * sd * hw;
+  vP = vec4(sd * hw / sig, row == 0 ? hw / sig : 0.0, s, lag);
+  vR = vec4(r2.y * 64.0, glit, cap, 1.0 / max(life, 0.1));
+  vec2 ndc = vec2(P.x / uRes.x, P.y / uRes.y + ${HOR.toFixed(3)} - 0.5) * 2.0;
+  if (dead > 1.6 || env < 0.004 || w0.z < 2.0) ndc = vec2(3.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}`;
+
+const STAR_FRAG = `${HEAD}
+in vec3 vC;
+in vec4 vP;
+flat in vec4 vR;
+out vec4 o;
+float h1(uint x) {
+  x = x * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return float((x >> 22u) ^ x) / 4294967295.0;
+}
+void main() {
+  float r2 = vP.x * vP.x + vP.y * vP.y;
+  float a = exp(-r2 * 0.72);
+  vec3 c = vC;
+  if (vR.y > 0.5) {
+    // sparks: one per slot of shedding time, each with its own burn
+    float u = max(vP.z, 0.0) * 46.0 + vR.x;
+    float k = floor(u), f = u - k;
+    float h = h1(uint(k) + uint(vR.x * 1000.0) * 64u);
+    float h2 = fract(h * 57.31);
+    float burn = exp(-vP.w * (0.7 + 3.2 * h2));
+    float tw = 0.45 + 0.55 * sin(vP.w * (22.0 + 26.0 * h) + h2 * 40.0);
+    float dotp = smoothstep(0.0, 0.25, f) * (1.0 - smoothstep(0.55, 1.0, f));
+    float lone = 0.25 + 0.75 * smoothstep(0.02, 0.30, vP.w);
+    c *= mix(1.0, 2.7 * h * h * h * dotp * max(tw, 0.0) * 1.7, lone) * burn;
+    c = mix(c, c * vec3(1.05, 0.52, 0.26), min(vP.w * 1.7, 0.85));
+  }
+  o = vec4(max(c * a, 0.0), 0.0);
+}`;
+
+// water, barges, tone
+const POST_FRAG = `${FRAG}
+uniform vec2 uRes;
+uniform sampler2D uScene, uNoise;
+uniform vec4 uWave, uWave2;
+uniform vec3 uAmb, uAmbL, uAmbR, uCam;
+uniform float uBargeX, uFlow;
+vec3 tone(vec3 c) {
+  c = max(c, 0.0) * 1.7;
+  float m = max(c.r, max(c.g, c.b));
+  c *= m / (m + 0.075);                       // a toe: night stays night
+  m = max(c.r, max(c.g, c.b));
+  // hue-preserving shoulder, bleeding to white only when really hot
+  vec3 k = c / (1.0 + m) * 1.12;
+  vec3 q = 1.0 - exp(-c);
+  c = mix(k, q, 0.20);
+  float l = dot(c, vec3(0.25, 0.60, 0.15));
+  c = max(mix(vec3(l), c, 1.16), 0.0);
+  c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.15));
+  return mix(c, c * c * (3.0 - 2.0 * c), 0.42);
+}
+void main() {
+  float asp = uRes.x / uRes.y, aa = 1.0 / uRes.y;
+  vec3 col = textureLod(uScene, vUv, 0.0).rgb;
+  float d = HOR - vUv.y;
+  float x = (vUv.x - 0.5) * asp;
+  if (d > 0.0) {
+    float dd = d + 0.0012;
+    float Z = uCam.y * uCam.z / dd;
+    vec2 w = vec2(x * Z / uCam.z + uCam.x, Z);
+    float lod = log2(max(Z * aa / dd * 17.4, 1.0)) - 0.4;   // mip by footprint on the water
+    vec2 s1 = textureLod(uNoise, w * vec2(0.021, 0.034) + uWave.xy, max(lod, 0.0)).ba - 0.5;
+    vec2 s2 = textureLod(uNoise, w * vec2(0.067, 0.094) + uWave.zw, max(lod + 1.47, 0.0)).ba - 0.5;
+    vec2 s3 = textureLod(uNoise, w.yx * vec2(0.171, 0.23) + uWave2.xy, max(lod + 2.5, 0.0)).ab - 0.5;
+    vec2 s = s1 * 0.60 + s2 * 0.52 + s3 * 0.40;
+    // a wave only shows its near face at a grazing angle
+    float far = smoothstep(14.0, 120.0, Z);
+    float dy = s.y * mix(0.62, 0.34, far);
+    float dx = s.x * (0.10 + 0.55 * d);
+    float e0 = d * (1.0 + 2.1 * d);
+    float spread = 0.010 + 0.050 * smoothstep(0.0, 0.10, d);
+    vec3 r = vec3(0.0);
+    float ws = 0.0;
+    for (int i = 0; i < 6; i++) {
+      float f = float(i) - 2.0;
+      float e = abs(e0 + dy + f * spread) + 0.002;
+      float wt = exp(-f * f * 0.16);
+      vec2 u = vec2(vUv.x + dx * (1.0 + 0.25 * f) / asp, HOR + min(e, 0.725));
+      u.x = u.x < 0.0 ? -u.x : (u.x > 1.0 ? 2.0 - u.x : u.x);
+      r += min(textureLod(uScene, u, 1.2).rgb, vec3(9.0)) * wt;
+      ws += wt;
+    }
+    r /= ws;
+    float cs = clamp(d * 1.5 + s.y * 0.5, 0.0, 1.0);
+    float F = 0.10 + 0.90 * pow(1.0 - cs, 4.0);
+    vec3 amb = mix(uAmbL, uAmbR, vUv.x);
+    vec3 body = vec3(0.004, 0.009, 0.022) + amb * vec3(0.030, 0.045, 0.06) * (1.0 + 2.5 * s.x + 2.0 * s.y);
+    vec3 wat = max(body, 0.0) + r * F * 1.15;
+    // the far shore's dark edge
+    wat *= 1.0 - 0.55 * exp(-d * 700.0);
+    // barges
+    float yb = uCam.y * uCam.z / ${BARGE_Z.toFixed(1)};
+    float bx = (x * ${BARGE_Z.toFixed(1)} / uCam.z + uCam.x) / uBargeX;
+    float id = clamp(floor(bx + 0.5), ${(-(BARGES - 1) / 2).toFixed(1)}, ${((BARGES - 1) / 2).toFixed(1)});
+    vec2 b = vec2((bx - id) * uBargeX, (yb - d) * ${BARGE_Z.toFixed(1)} / uCam.z);
+    float ba = aa * ${BARGE_Z.toFixed(1)} / uCam.z;
+    float hull = clamp((3.6 + b.y * 0.5 - abs(b.x)) / ba + 0.5, 0.0, 1.0) * clamp((0.62 - b.y) / ba + 0.5, 0.0, 1.0) * clamp(b.y / ba + 0.5, 0.0, 1.0);
+    float rack = clamp((0.30 - abs(abs(b.x) - 1.6)) / ba + 0.5, 0.0, 1.0) * clamp((1.05 - b.y) / ba + 0.5, 0.0, 1.0) * step(0.0, b.y);
+    float shade = exp(-max(-b.y, 0.0) * 0.8) * clamp((3.6 - abs(b.x)) / 1.0, 0.0, 1.0) * step(b.y, 0.0);
+    wat *= 1.0 - 0.6 * shade;
+    wat = mix(wat, vec3(0.006, 0.006, 0.012) + amb * 0.10 * smoothstep(0.2, 0.7, b.y), max(hull, rack));
+    vec2 l = vec2(abs(b.x) - 3.3, b.y - 0.85);
+    wat += vec3(1.0, 0.55, 0.22) * exp(-dot(l, l) / (ba * ba * 0.8)) * 0.9;
+    col = wat + col;
+  }
+  // wide halation around the brightest breaks
+  vec3 g = textureLod(uScene, vUv, 4.0).rgb;
+  col += (d > 0.0 ? 0.0 : 1.0) * max(g - 0.10, 0.0) * 0.05;
+  o = vec4(tone(col), 1.0);
+}`;
+
+// Colour programmes: [stars, second colour, pistil], linear. Real chemistry:
+// strontium, barium, copper, sodium, charcoal gold, titanium silver.
+const GOLD = [1.0, 0.37, 0.065];
+const SILVER = [0.85, 0.92, 1.0];
+const SHOWS = [
+  [GOLD, [0.36, 0.16, 1.0], [1.0, 0.30, 0.55]],               // gold, violet, rose
+  [[1.0, 0.07, 0.10], GOLD, SILVER],                          // strontium, gold, silver
+  [[0.08, 0.36, 1.0], [0.10, 0.90, 0.85], SILVER],            // copper blue, aqua
+  [[1.0, 0.13, 0.50], [0.22, 0.30, 1.0], GOLD],               // magenta, cobalt
+  [[0.12, 0.95, 0.34], GOLD, [0.65, 0.35, 1.0]],              // barium, gold, lilac
+  [[1.0, 0.30, 0.05], [0.10, 0.75, 1.0], [1.0, 0.85, 0.55]],  // amber, cyan
+];
+
+// k drag, g gravity, life, tail, width, stars, segments, glitter, sink, gain
+const KIND = [
+  { k: 1.9, g: 3.4, life: 2.3, tail: 0.27, w: 0.115, n: 900, seg: 5, glit: 0, sink: 0, gain: 3.4 },
+  { k: 1.5, g: 3.6, life: 2.7, tail: 1.25, w: 0.080, n: 560, seg: 10, glit: 1, sink: 1.3, gain: 2.5 },
+  { k: 1.25, g: 5.2, life: 4.0, tail: 1.9, w: 0.090, n: 640, seg: 14, glit: 1, sink: 1.5, gain: 3.2 },
+  { k: 1.7, g: 3.0, life: 1.7, tail: 0.42, w: 0.125, n: 176, seg: 8, glit: 0, sink: 0, gain: 4.6 },
+  { k: 1.4, g: 5.0, life: 2.4, tail: 1.25, w: 0.075, n: 520, seg: 11, glit: 1, sink: 1.4, gain: 2.6 },
+  { k: 1.9, g: 3.0, life: 1.9, tail: 0.20, w: 0.125, n: 600, seg: 5, glit: 0, sink: 0, gain: 3.8 },
+  { k: 1.8, g: 3.2, life: 2.5, tail: 0.10, w: 0.125, n: 900, seg: 3, glit: 0, sink: 0, gain: 2.6 },
+  { k: 1.8, g: 3.2, life: 2.1, tail: 0.20, w: 0.100, n: 1300, seg: 5, glit: 0, sink: 0, gain: 3.4 },
+  { k: 1, g: 0, life: 1, tail: 0.85, w: 0.085, n: 34, seg: 10, glit: 1, sink: 1.6, gain: 3.2 },
+  { k: 1, g: 0, life: 1, tail: 0.10, w: 0.062, n: BARGES * 380, seg: 4, glit: 0, sink: 0, gain: 1.35 },
+  { k: 1.3, g: 9.0, life: 1.3, tail: 0.40, w: 0.140, n: 70, seg: 7, glit: 1, sink: 1.2, gain: 3.4 },
+];
+
+const TAU = Math.PI * 2;
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const mix = (a, b, t) => a + (b - a) * t;
+const fract = (x) => x - Math.floor(x);
+
+export class HarborFireworks {
+  constructor() {
+    this.name = 'Harbour Fireworks';
+    this.fx = { bloom: 0.42, threshold: 0.52, knee: 0.25, vignette: 0.14, grain: 0, sharpen: 0 };
+    this.live = [];        // rockets, shells and mines in the air
+    this.puffs = [];       // smoke left behind
+    this.lv = new Float32Array(BARGES).fill(0.1);
+    this.uLit = new Float32Array(LIGHTS * 4);
+    this.uLitC = new Float32Array(LIGHTS * 3);
+    this.uPuff = new Float32Array(PUFFS * 4);
+    this.uPuffS = new Float32Array(PUFFS);
+    this.amb = [0, 0, 0, 0, 0, 0];
+    this.ph = { fountain: 0, tw: 0, pan: 0, d: [0.1, 0.4, 0.2, 0.7], w: [0, 0, 0, 0, 0, 0] };
+    this.beats = 0;
+    this.sinceBeat = 9;
+    this.idle = 0.3;
+    this.halfDone = true;
+    this.show = 0;
+    this.serial = 1;
+    this.qx = 0.37;
+    this.kick = 0;
+    this.level = this.energy = 0;
+    this.bank = 0.55;
+    this.gain = 0.5;
+    this.act = 0;
+    this.asp = 16 / 9;
+    this.primed = false;
+  }
+
+  warm() {
+    this.gl ||= new GLKit();
+    if (!this.gl.ok) return;
+    this.pNoise ||= this.gl.program(NOISE_FRAG);
+    this.pSmoke ||= this.gl.program(SMOKE_FRAG);
+    this.pSky ||= this.gl.program(SKY_FRAG);
+    this.pStar ||= this.gl.program(STAR_FRAG, STAR_VERT);
+    this.pPost ||= this.gl.program(POST_FRAG);
+  }
+
+  release() {
+    if (!this.gl?.ok) return;
+    for (const n of ['noise', 'smoke', 'scene']) {
+      this.gl.free(this[n]);
+      this[n] = null;
+    }
+  }
+
+  draw({ ctx, audio, w, h, dt }) {
+    this.warm();
+    const k = this.gl;
+    if (!k.ok || !k.ready(this.pNoise, this.pSmoke, this.pSky, this.pStar, this.pPost)) {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#070818');
+      g.addColorStop(0.72, '#2a1636');
+      g.addColorStop(0.74, '#080a16');
+      g.addColorStop(1, '#05070f');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      return;
+    }
+    dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
+    const gl = k.gl;
+    k.begin(w, h, 1.7e6);
+    k.audio(audio, dt);
+    if (!this.noise) {
+      this.noise = k.target(512, 512, { wrap: 'repeat' });
+      k.pass(this.pNoise, {}, this.noise);
+      this._mip(this.noise);
+    }
+    if (!this.scene || this.scene.W !== k.W || this.scene.H !== k.H) {
+      k.free(this.scene);
+      k.free(this.smoke);
+      this.scene = k.target(k.W, k.H);
+      this.smoke = k.target(Math.max(2, Math.ceil(k.W / 2)), Math.max(2, Math.ceil(k.H / 2)));
+      this._mip(this.scene);
+    }
+    this.asp = k.W / k.H;
+    const U = this._simulate(audio, dt, k.spec);
+
+    k.pass(this.pSmoke, U, this.smoke);
+    U.uSmoke = this.smoke;
+    k.pass(this.pSky, U, this.scene);
+    this._stars(k, gl, U);
+    this._mip(this.scene);
+    U.uScene = this.scene;
+    k.pass(this.pPost, U, null);
+    k.blit(ctx, w, h);
+  }
+
+  _mip(t) {
+    const gl = this.gl.gl;
+    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }
+
+  _stars(k, gl, U) {
+    const p = this.pStar;
+    k.use(p, { uCam: U.uCam, uLv: this.lv, uFC: U.uFC, uWind: 0.55 }, this.scene);
+    gl.bindVertexArray(k.h.vao);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const u = p.u;
+    const f = (n, v) => u[n] && gl.uniform1f(u[n].loc, v);
+    const v3 = (n, v) => u[n] && gl.uniform3fv(u[n].loc, v);
+    const one = (s) => {
+      const K = KIND[s.type];
+      const n = s.n || K.n;
+      gl.uniform1i(u.uType.loc, s.type);
+      gl.uniform1i(u.uSegs.loc, K.seg);
+      gl.uniform1i(u.uCount.loc, n);
+      gl.uniform1ui(u.uSeed.loc, s.seed);
+      v3('uPos', s.pos); v3('uEnd', s.end || [0, 0, 0]);
+      v3('uA', s.a); v3('uB', s.b); v3('uC', s.c);
+      f('uAge', s.age); f('uR', s.R || 0); f('uK', K.k); f('uG', K.g);
+      f('uLife', s.life); f('uTail', s.tail || K.tail); f('uW', s.w || K.w); f('uGain', (s.gain || 1) * K.gain);
+      f('uGlit', s.glit ?? K.glit); f('uSink', K.sink);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (K.seg + 2) * 2, n);
+    };
+    one({ type: 9, seed: 5, pos: [0, 0, BARGE_Z], end: [this.bargeX, 0, 0], a: [1.0, 0.52, 0.18], b: GOLD, c: GOLD, age: this.ph.fountain, life: 1 });
+    for (const s of this.live) one(s);
+    gl.disable(gl.BLEND);
+  }
+
+  // ---- choreography -------------------------------------------------------
+
+  /** Send up a shell that opens `beats` beats from now (or after T seconds). */
+  _launch({ type, x, y, R, Z = 120, beats = 0, T = 1.1, pal, gain = 1 }) {
+    if (this.live.length >= MAX_SHELLS) return;
+    const P3 = pal || this.pal;
+    const o = [0, 0, 0, 1, 1, 2][Math.floor(Math.random() * 6)];
+    const s = [0, 1, 2].map((i) => P3[(i + o) % 3]);
+    const wx = x * this.asp * 0.5 * Z;
+    const wy = CAM_Y + y * Z;
+    const bx = Math.max(-5, Math.min(5, Math.round((x * this.asp * 0.5 * BARGE_Z * 0.8) / this.bargeX)));
+    const hot = type === 2 || type === 4 ? GOLD : s[0];
+    this.live.push({
+      type: 8, seed: this.serial++, pos: [bx * this.bargeX, 0.8, BARGE_Z], end: [wx, wy, Z],
+      a: [hot[0] * 0.5 + 0.5, hot[1] * 0.4 + 0.36, hot[2] * 0.4 + 0.14], b: GOLD, c: GOLD,
+      age: 0, life: T, left: T, beats, next: { type, R: R * Z, s, gain },
+    });
+  }
+
+  _open(r) {
+    const { type, R, s, gain } = r.next;
+    const K = KIND[type];
+    const gold = type === 2 || type === 4;
+    const size = Math.sqrt(R / 24);
+    const shell = {
+      type, seed: this.serial++, pos: r.end, R, age: 0, gain,
+      life: K.life * mix(0.9, 1.12, Math.random()) * mix(0.85, 1.1, clamp01(size - 0.4)),
+      n: Math.round(K.n * Math.min(1.7, Math.max(0.6, size * size)) / 4) * 4,
+      w: K.w * mix(1, size, 0.6) * r.end[2] / 120,
+      a: gold ? [1.0, 0.34, 0.055] : type === 1 ? mix3(s[0], GOLD, 0.35) : s[0], b: s[1], c: s[2],
+      end: [type === 7 ? this.interval || 0.5 : 0.62, 0, 0],
+    };
+    this.live.push(shell);
+    const Z = r.end[2];
+    this.puffs.unshift({ x: r.end[0] / Z, y: (r.end[1] - CAM_Y) / Z, r: R / Z, age: 0, s: Math.random(), q: gold ? 1 : 0.8 });
+    if (this.puffs.length > PUFFS) this.puffs.pop();
+  }
+
+  _mine(i, R, spread, lean, n, col, col2) {
+    if (this.live.length >= MAX_SHELLS + 6) return;
+    this.live.push({
+      type: 10, seed: this.serial++, pos: [(i - (BARGES - 1) / 2) * this.bargeX, 0.9, BARGE_Z], end: [spread, lean, 0],
+      a: col, b: col2, c: GOLD, age: 0, life: KIND[10].life, R, n,
+    });
+  }
+
+  _spot() {
+    // a low-discrepancy walk: neighbours in time are far apart on screen
+    this.qx = fract(this.qx + 0.618034);
+    return (this.qx * 2 - 1) * 0.80;
+  }
+
+  _pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+  /** What goes up now to open `ahead` beats later, on beat number n. */
+  _programme(n, ahead, T) {
+    const e = this.energy;
+    const at = { beats: ahead, T };
+    const r = Math.random;
+    if (n % 16 === 0) {
+      // finale: a great willow flanked by chrysanthemums
+      this._launch({ ...at, type: 2, x: (r() - 0.5) * 0.3, y: 0.50, R: 0.36, Z: 105 });
+      for (const s of [-1, 1]) this._launch({ ...at, type: 1, x: s * 0.66, y: 0.42 + r() * 0.06, R: 0.27, Z: 130 });
+    } else if (n % 8 === 0) {
+      this._launch({ ...at, type: 7, x: (r() - 0.5) * 0.5, y: 0.46, R: 0.25, Z: 110 });
+      this._launch({ ...at, type: 4, x: this._spot(), y: 0.38, R: 0.27, Z: 150 });
+    } else if (n % 4 === 0) {
+      const side = r() < 0.5 ? -1 : 1;
+      this._launch({ ...at, type: this._pick([1, 1, 2, 0]), x: side * (0.22 + r() * 0.2), y: 0.45 + r() * 0.06, R: 0.33, Z: 110 });
+      this._launch({ ...at, type: this._pick([5, 3, 0]), x: -side * (0.5 + r() * 0.25), y: 0.34 + r() * 0.1, R: 0.18, Z: 150 });
+    } else if (n % 4 === 2) {
+      const type = this._pick([0, 5, 3, 6]);
+      const y = 0.32 + r() * 0.12;
+      const x = 0.36 + r() * 0.36;
+      this._launch({ ...at, type, x: -x, y, R: 0.19, Z: 140 });
+      this._launch({ ...at, type, x, y, R: 0.19, Z: 140 });
+    } else {
+      this._launch({ ...at, type: this._pick([0, 1, 6, 4, 1, 3]), x: this._spot(), y: 0.28 + r() * 0.26, R: 0.18 + r() * 0.08, Z: 120 + r() * 50 });
+      this._launch({ ...at, type: this._pick([0, 6]), x: this._spot(), y: 0.20 + r() * 0.16, R: 0.09 + r() * 0.04 + 0.03 * e, Z: 190 });
+    }
+  }
+
+  _simulate(audio, dt, spec) {
+    const P = this.ph;
+    const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
+    this.bargeX = Math.min(24, (this.asp * BARGE_Z * 0.94) / BARGES);
+    this.level = ease(this.level, audio.level || 0, 5, 1.5);
+    let peak = 0;
+    for (let i = 0; i < 110; i++) peak = Math.max(peak, spec[i]);
+    this.gain = ease(this.gain, Math.max(0.22, peak), 6, 0.3);
+    const on = clamp01(peak * 7);
+    this.act = ease(this.act, on, 3, 0.8);
+    this.energy = ease(this.energy, clamp01(this.level * 2.6) * on, 1.5, 0.6);
+
+    // colour programme: hold, then the next shells carry the new one
+    this.show = (this.show + dt / 17) % SHOWS.length;
+    this.pal = SHOWS[Math.floor(this.show)];
+    const nx = SHOWS[(Math.floor(this.show) + 1) % SHOWS.length];
+    const m = clamp01((fract(this.show) - 0.8) / 0.2);
+
+    // --- the clock
+    const bi = Math.min(1.2, Math.max(0.28, audio.beatInterval || 0.5));
+    this.interval = bi;
+    const music = on > 0.15;
+    this.sinceBeat += dt;
+    const beat = !!audio.beat && this.sinceBeat > 0.2;
+    if (beat) {
+      this.sinceBeat = 0;
+      this.halfDone = false;
+      this.beats++;
+      this.kick = 1;
+      const ahead = Math.max(2, Math.min(4, Math.round(1.0 / bi)));
+      this._programme(this.beats + ahead, ahead, ahead * bi);
+      // a mine from the outer barges on the bar
+      if (this.beats % 4 === 0) {
+        for (const i of [1, BARGES - 2]) this._mine(i, 21, 0.5, 0, 90, this.pal[0], GOLD);
+      } else if (this.beats % 4 === 2) this._mine((BARGES - 1) / 2, 24, 0.55, 0, 90, this.pal[1], GOLD);
+    } else if (music && this.sinceBeat > Math.max(1.0, bi * 2.2) && (this.idle -= dt) < 0) {
+      this.idle = 0.65;               // beatless passage: keep the sky alive
+      this._programme(1, 0, 1.2);
+    } else if (!music && (this.idle -= dt) < 0) {
+      this.idle = 1.15 + Math.random() * 0.7;   // silence: a few gentle shells
+      this._launch({ type: this._pick([2, 1, 2, 0, 4]), x: this._spot() * 0.85, y: 0.36 + Math.random() * 0.14, R: 0.17 + Math.random() * 0.09, Z: 130, T: 1.5, gain: 0.85 });
+    }
+    // half beats: comets sweep along the barges
+    if (music && !this.halfDone && this.sinceBeat > bi * 0.5) {
+      this.halfDone = true;
+      const i = (this.beats * 3) % BARGES;
+      const hi = clamp01((audio.treb || 0) * 3);
+      this._mine(i, 19 + 10 * hi, 0.75, (i / (BARGES - 1) - 0.5) * -0.5, 7, this.pal[2], this.pal[2]);
+      this._mine(BARGES - 1 - i, 19 + 10 * hi, 0.75, (i / (BARGES - 1) - 0.5) * 0.5, 7, this.pal[2], this.pal[2]);
+    }
+    this.kick *= Math.exp(-5 * dt);
+
+    // --- flight
+    const phase = clamp01(audio.beatPhase || 0);
+    const opened = [];
+    for (const s of this.live) {
+      if (s.type !== 8) { s.age += dt; continue; }
+      if (s.gone) { s.age += dt; continue; }
+      let left = s.left - dt;
+      if (s.beats > 0) {
+        if (beat && s.age > 0) s.beats--;
+        const due = (s.beats - phase) * bi;
+        // follow the beat clock; the climb is slowest at the top, where the
+        // corrections happen, so they cannot be seen
+        const ticking = music && this.sinceBeat < bi * 1.35;   // else coast on time alone
+        left = s.beats > 0 && ticking ? left + (due - left) * (1 - Math.exp(-10 * dt)) : left;
+        if (s.beats === 0) left = 0;
+        else if (left <= 0) left = ticking ? 0.0005 : 0;
+      }
+      s.left = left;
+      s.age = Math.max(s.age, s.life - left);
+      if (left <= 0) { s.gone = true; s.age = s.life + 0.001; opened.push(s); }
+    }
+    for (const r of opened) this._open(r);
+    this.live = this.live.filter((s) => s.age < s.life * 1.1 + (s.type === 8 ? 0.7 : 1.5));
+
+    for (let i = 0; i < BARGES; i++) {
+      const c = Math.abs(i - (BARGES - 1) / 2) / ((BARGES - 1) / 2);   // bass in the middle
+      let sum = 0;
+      for (let j = 0; j < 12; j++) sum += spec[Math.min(127, 1 + Math.floor(c * 88) + j)];
+      const idle = 0.13 + 0.06 * Math.sin(P.tw * 1.0 + i * 1.1);
+      this.lv[i] = ease(this.lv[i], Math.max(idle, clamp01((sum / 12 / this.gain) * 1.15) * on * (0.72 + 0.4 * this.kick)), 13, 4.5);
+    }
+
+    // --- slow phases, all wrapped where the noise tile wraps
+    P.fountain = fract(P.fountain + dt * 0.72);
+    P.tw = (P.tw + dt) % (TAU * 1000);
+    P.pan = (P.pan + dt * 0.05) % TAU;
+    [0.0042, 0.0085, 0.0021, 0.0011].forEach((v, i) => { P.d[i] = fract(P.d[i] + v * dt); });
+    [0.010, 0.016, -0.021, 0.027, 0.045, -0.052].forEach((v, i) => { P.w[i] = fract(P.w[i] + v * dt); });
+    const camX = 4 * Math.sin(P.pan);
+
+    // --- light the bursts throw on everything else
+    this.bank = ease(this.bank, 0.42 + 0.35 * this.act, 0.2, 0.1);
+    const lit = [];
+    for (const s of this.live) {
+      if (s.type >= 8 && s.type !== 10) continue;
+      const Z = s.pos[2];
+      const t = s.age / s.life;
+      if (t > 1.15) continue;
+      const attack = 1 - Math.exp(-s.age * 40);
+      let e;
+      if (s.type === 10) e = 0.10 * Math.exp(-t * 3) * attack;
+      else {
+        const late = s.type === 7 ? 1.1 * Math.exp(-(((s.age - s.end[0] - 0.12) / 0.3) ** 2)) : 0;
+        e = attack * (0.62 * Math.exp(-s.age * 5) + (0.50 * Math.exp(-((t * 1.55) ** 2)) + late * 0.5) * clamp01((1.15 - t) * 3)) * (0.45 + s.R / 40);
+      }
+      const c = mix3(s.a, s.b, s.type === 2 || s.type === 4 || s.type === 6 ? 0 : clamp01((t - 0.3) * 4));
+      const y = (s.pos[1] - CAM_Y - 1.2 * s.age * s.age) / Z;
+      lit.push([(s.pos[0] - camX) / Z, s.type === 10 ? 0.03 : y, s.type === 10 ? 0.10 : (0.35 + 0.75 * (1 - Math.exp(-s.age * 2))) * s.R / Z + 0.05,
+        c.map((v) => (v + 0.03 + 0.3 * Math.exp(-s.age * 9)) * e)]);
+    }
+    lit.sort((a, b) => sum3(b[3]) - sum3(a[3]));
+    this.uLit.fill(0);
+    this.uLitC.fill(0);
+    const L = [0.004, 0.004, 0.012, 0.004, 0.004, 0.012];
+    lit.forEach(([x, y, r, c], i) => {
+      if (i < LIGHTS) {
+        this.uLit.set([x, y, r, 1], i * 4);
+        this.uLitC.set(c.map((v) => v * 0.56), i * 3);
+      }
+      const rt = clamp01(x / this.asp + 0.5);
+      const big = 0.5 + r * 2;
+      for (let j = 0; j < 3; j++) {
+        L[j] += c[j] * (1 - rt * 0.8) * big * 0.12;
+        L[j + 3] += c[j] * (0.2 + rt * 0.8) * big * 0.12;
+      }
+    });
+    for (let j = 0; j < 6; j++) this.amb[j] = ease(this.amb[j], L[j], 12, 5);
+    const A = this.amb;
+
+    this.uPuff.fill(0);
+    this.puffs.forEach((p, i) => {
+      p.age += dt;
+      const g = 1 - Math.exp(-p.age * 1.1);
+      this.uPuff.set([p.x + 0.010 * p.age - camX / 130, p.y - 0.012 * g - 0.002 * p.age, p.r * (0.55 + 0.55 * g) + 0.006 * p.age,
+        p.q * 0.62 * clamp01(p.age * 1.4) * Math.exp(-((p.age / 6.5) ** 2))], i * 4);
+      this.uPuffS[i] = p.s;
+    });
+
+    const c0 = mix3(this.pal[0], nx[0], m);
+    const c1 = mix3(this.pal[1], nx[1], m);
+    return {
+      uNoise: this.noise, uLit: this.uLit, uLitC: this.uLitC, uPuff: this.uPuff, uPuffS: this.uPuffS,
+      uDrift: P.d, uBank: this.bank,
+      uAmb: [(A[0] + A[3]) * 0.5 * 0.07 + 0.006, (A[1] + A[4]) * 0.5 * 0.07 + 0.006, (A[2] + A[5]) * 0.5 * 0.07 + 0.018],
+      uAmbL: A.slice(0, 3), uAmbR: A.slice(3, 6),
+      uC0: c0, uC1: c1, uFC: [...c0, ...c1],
+      uPan: camX / 130, uTw: P.tw, uKick: this.kick * this.act, uLive: this.act,
+      uCam: [camX, CAM_Y, 1],
+      uWave: P.w.slice(0, 4), uWave2: [P.w[4], P.w[5], 0, 0],
+      uBargeX: this.bargeX,
+    };
+  }
+}
+
+const mix3 = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const sum3 = (a) => a[0] + a[1] + a[2];

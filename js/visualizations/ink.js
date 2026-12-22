@@ -13,7 +13,7 @@
  *
  * The solver always advances in 1/60 s steps, whatever the frame rate.
  */
-import { GLKit } from '../lib/glhost.js?v=4';
+import { GLKit } from '../lib/glhost.js?v=5';
 
 const TAU = Math.PI * 2;
 const STEP = 1 / 60;
