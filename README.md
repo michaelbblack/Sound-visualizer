@@ -25,20 +25,19 @@ is missing.
 
 | # | Name | Vibe |
 |---|------|------|
-| 1 | Spectrum Bars (Classic) | Full-width, center-mirrored green-to-red LED analyzer with falling peak caps over a MilkDrop-style warp-feedback aura |
-| 2 | Oscilloscope | The live waveform as glowing ink in a per-pixel feedback warp: every trace keeps flowing, folding and dissolving; the warp preset mutates every 16 beats |
-| 3 | Radial Burst | A mirrored spectrum sun: tapered wedges around a waveform ring, peak-hold dots, beat shock rings and outward dust that fill a wide screen |
-| 4 | Psychedelic Feedback | Kaleidoscopic tunnel: waveform chords and spectrum beads folded into an N-fold mandala that converges on a vanishing point |
-| 5 | Beat Fireworks | A firework shell on every beat (peony, ring, willow, crackle), a big one on each downbeat, with gravity, drag and trails |
-| 6 | Starfield Warp | Hyperspace star streaks over a slowly turning nebula; speed follows the music |
-| 7 | Pulse Rings (BPM) | Beat-emitted rings paced to the bar, metronome core with a live BPM readout and a beat dial |
-| 8 | Meme Cycle | Rotates through a playlist of memes in random order, each beat-scrubbed, cutting between them on the beat; HD frames on large screens, over a wash of the picture's own colours |
-| 9 | Spectre Diffraction Bloom | Flight over a real Spectre aperiodic tiling (2023 monotile, true substitution rules) morphing into its computed Fourier diffraction pattern — Bragg peaks stream past as a star tunnel |
-| 10 | Liquid Chrome | Raymarched ferrofluid in a dark studio: spikes follow the spectrum, softboxes and neon reflect in its surface and in the rippling floor |
-| 11 | Aurora Fjord | Low flight over dark water between snowy ridges, under volumetric aurora curtains drawn by the spectrum |
-| 12 | Strange Attractors | Hundreds of thousands of points of light strung into silk, reshaping between chaotic attractors and mathematical forms |
-| 13 | Ink Storm | A real fluid simulation: luminous inks jet, collide and curl, each emitter driven by its own band |
-| 14 | Fractal Cathedral | Endless flight down a raymarched fractal nave whose seams light up in waves on the beat |
+| 1 | Meme Cycle | A playlist of dance memes, each scrubbed to the beat and played inside a rendered venue it lights up: a festival LED stage, a wall of old televisions, a rainy neon street |
+| 2 | Spectrum City | A night skyline whose towers are the spectrum, bass to treble, with floating peak lights, traffic and a bay that mirrors it |
+| 3 | Laser Hall | A laser show in a hazy concrete hall; the beams scan the live waveform in mid-air and change pattern every 16 beats |
+| 4 | Solar Corona | A boiling star whose magnetic loops rise round the limb with the spectrum, throwing flares on beats |
+| 5 | Jewel Kaleidoscope | Ray-traced gems and gold tumbling in a mirrored chamber, folded into an endless rose window |
+| 6 | Harbour Fireworks | Shells that open exactly on the beat, lighting smoke, skyline and rippling water; barge fountains follow the spectrum |
+| 7 | Event Horizon | A black hole with real light bending: spectrum bands ring its disc and beats send waves through it |
+| 8 | Spectre Mosaic | A real aperiodic Spectre tiling (the 2023 monotile) as moving 3D slabs of enamel, gold and glass over molten light |
+| 9 | Liquid Chrome | Raymarched ferrofluid in a dark studio: spikes follow the spectrum, softboxes and neon reflect in its surface and in the rippling floor |
+| 10 | Aurora Fjord | Low flight over dark water between snowy ridges, under volumetric aurora curtains drawn by the spectrum |
+| 11 | Strange Attractors | Hundreds of thousands of points of light strung into silk, reshaping between chaotic attractors and mathematical forms |
+| 12 | Ink Storm | A real fluid simulation: luminous inks jet, collide and curl, each emitter driven by its own band |
+| 13 | Fractal Cathedral | Endless flight down a raymarched fractal nave whose seams light up in waves on the beat |
 
 ## Controls
 
@@ -92,9 +91,9 @@ the sharpest result:
   dithering that removes the banding dark gradients show on large panels,
   resampling and a light sharpen. Each visualization sets its own amounts
   through an `fx` object.
-- `js/lib/warpfx.js` — the per-pixel feedback engine behind Spectrum Bars,
-  Oscilloscope and Psychedelic Feedback. It runs at three quarters of the
-  output resolution in half-float buffers, with motion normalised to 60 Hz.
+- `js/lib/glhost.js` — one WebGL2 context shared by all the GPU scenes, with
+  asynchronous shader compilation, an audio texture and pixel caps that follow
+  the quality governor.
 - `js/visualizations/*.js` — each visualization is a small class with a
   `draw({ctx, audio, w, h, u, dt, t})` method; add your own and register it
   in `js/main.js`. `u` is the unit scale (1 at 1080p, 2 at 4K): multiply

@@ -12,7 +12,7 @@
  * Passes: a tiny cone-march that finds safe start distances, the raymarch
  * itself, two radial blurs for light shafts, then antialiasing and grading.
  */
-import { GLKit } from '../lib/glhost.js?v=4';
+import { GLKit } from '../lib/glhost.js?v=5';
 
 const BAY = 4;
 const LOOP = 256;                     // everything repeats after 64 bays

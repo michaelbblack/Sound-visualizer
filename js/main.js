@@ -1,24 +1,23 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=4';
-import { Autopilot } from './lib/autopilot.js?v=4';
-import { Stage } from './lib/stage.js?v=4';
-import { GLKit, setRenderScale } from './lib/glhost.js?v=4';
-import { SpectrumBars } from './visualizations/bars.js?v=4';
-import { Oscilloscope } from './visualizations/oscilloscope.js?v=4';
-import { RadialBurst } from './visualizations/radial.js?v=4';
-import { PsychedelicFeedback } from './visualizations/plasma.js?v=4';
-import { BeatParticles } from './visualizations/particles.js?v=4';
-import { StarfieldWarp } from './visualizations/tunnel.js?v=4';
-import { MemeCycle } from './visualizations/gifdance.js?v=4';
-import { PulseRings } from './visualizations/pulserings.js?v=4';
-import { SpectreBloom } from './visualizations/spectre.js?v=4';
-import { LiquidChrome } from './visualizations/chrome.js?v=4';
-import { AuroraFjord } from './visualizations/aurora.js?v=4';
-import { ParticleSwarm } from './visualizations/swarm.js?v=4';
-import { InkStorm } from './visualizations/ink.js?v=4';
-import { FractalCathedral } from './visualizations/cathedral.js?v=4';
+import { AudioEngine } from './audio.js?v=5';
+import { Autopilot } from './lib/autopilot.js?v=5';
+import { Stage } from './lib/stage.js?v=5';
+import { GLKit, setRenderScale } from './lib/glhost.js?v=5';
+import { MemeCycle } from './visualizations/gifdance.js?v=5';
+import { SpectrumCity } from './visualizations/skyline.js?v=5';
+import { LaserHall } from './visualizations/lasers.js?v=5';
+import { SolarCorona } from './visualizations/sun.js?v=5';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=5';
+import { HarborFireworks } from './visualizations/fireworks.js?v=5';
+import { EventHorizon } from './visualizations/blackhole.js?v=5';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=5';
+import { LiquidChrome } from './visualizations/chrome.js?v=5';
+import { AuroraFjord } from './visualizations/aurora.js?v=5';
+import { ParticleSwarm } from './visualizations/swarm.js?v=5';
+import { InkStorm } from './visualizations/ink.js?v=5';
+import { FractalCathedral } from './visualizations/cathedral.js?v=5';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random
@@ -33,8 +32,8 @@ const canvas = $('viz-canvas');
 const stage = new Stage(canvas);
 
 const visualizations = [
-  SpectrumBars, Oscilloscope, RadialBurst, PsychedelicFeedback, BeatParticles,
-  StarfieldWarp, PulseRings, MemeCycle, SpectreBloom,
+  MemeCycle, SpectrumCity, LaserHall, SolarCorona, JewelKaleidoscope,
+  HarborFireworks, EventHorizon, SpectreMosaic,
   LiquidChrome, AuroraFjord, ParticleSwarm, InkStorm, FractalCathedral,
 ].map((V) => new V());
 
@@ -129,8 +128,8 @@ const failed = new Set();
 // scenes this GPU cannot draw never enter the rotation
 const { ok, halfRT } = new GLKit();
 visualizations.forEach((v, i) => {
-  const gpu = [LiquidChrome, AuroraFjord, ParticleSwarm, InkStorm, FractalCathedral].some((V) => v instanceof V);
-  if ((gpu && !ok) || (v instanceof InkStorm && !halfRT)) failed.add(i);
+  // the memes have a plain 2D presentation to fall back on
+  if ((!ok && !(v instanceof MemeCycle)) || (v instanceof InkStorm && !halfRT)) failed.add(i);
 });
 let bag = [];
 const history = [];

@@ -15,7 +15,7 @@
  * persistence and sub-pixel jitter (which antialiases the one-pixel lines),
  * and the summed density is mapped to colour so that cores stay saturated.
  */
-import { GLKit } from '../lib/glhost.js?v=4';
+import { GLKit } from '../lib/glhost.js?v=5';
 
 const N = 512;      // particles per fibre
 const ROWS = 512;   // fibres
