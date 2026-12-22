@@ -1,4 +1,4 @@
-import { WarpEngine, hueMatrix } from '../lib/warpfx.js?v=3';
+import { WarpEngine, hueMatrix } from '../lib/warpfx.js?v=4';
 
 /**
  * Spectrum Bars (Classic) — the Winamp LED analyzer, full width, over a

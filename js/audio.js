@@ -1,5 +1,5 @@
 /**
- * AudioEngine: captures microphone (or a built-in demo synth), runs an
+ * AudioEngine: captures the microphone, runs an
  * AnalyserNode, and derives per-frame features the visualizations consume:
  *
  *   freq          Uint8Array   frequency bins (0-255)
@@ -66,8 +66,7 @@ export class AudioEngine {
     this._envV = []; // …and values, spanning the last ~8s
     this._lastFrameTime = 0;
 
-    this.mode = null; // 'mic' | 'demo'
-    this._demoNodes = [];
+    this.track = null; // the live microphone track
   }
 
   async initMic() {
@@ -81,88 +80,24 @@ export class AudioEngine {
     this._createContext();
     const source = this.ctx.createMediaStreamSource(stream);
     source.connect(this.input);
-    this.mode = 'mic';
+    this._source = source; // keep a reference: some browsers collect it
+    this.track = stream.getAudioTracks()[0];
   }
 
-  /** Synthesized four-on-the-floor beat so the app works without a mic. */
-  initDemo() {
-    this._createContext();
-    const ctx = this.ctx;
-    const master = ctx.createGain();
-    master.gain.value = 0.5;
-    master.connect(this.input);
-    master.connect(ctx.destination);
+  /** True while microphone samples are actually arriving. */
+  get live() {
+    return !!this.track && this.track.readyState === 'live' && this.ctx.state === 'running';
+  }
 
-    const bpm = 124;
-    const beatSec = 60 / bpm;
-    const scale = [130.81, 155.56, 174.61, 196.0, 233.08]; // C minor pentatonic-ish
+  /** True if the microphone went away (unplugged, permission revoked). */
+  get lost() {
+    return !!this.track && this.track.readyState === 'ended';
+  }
 
-    // Continuous bass drone that wobbles
-    const bassOsc = ctx.createOscillator();
-    bassOsc.type = 'sawtooth';
-    bassOsc.frequency.value = 65.4;
-    const bassGain = ctx.createGain();
-    bassGain.gain.value = 0.12;
-    const wobble = ctx.createOscillator();
-    wobble.frequency.value = 0.25;
-    const wobbleGain = ctx.createGain();
-    wobbleGain.gain.value = 30;
-    wobble.connect(wobbleGain).connect(bassOsc.frequency);
-    bassOsc.connect(bassGain).connect(master);
-    bassOsc.start();
-    wobble.start();
-    this._demoNodes.push(bassOsc, wobble);
-
-    // Scheduler: kick every beat, hat on offbeats, melody notes
-    let step = 0;
-    const scheduleAhead = () => {
-      if (!this._demoNodes.length) return; // stopped
-      const t = ctx.currentTime + 0.05;
-
-      // Kick: short pitch-swept sine burst
-      const kick = ctx.createOscillator();
-      const kGain = ctx.createGain();
-      kick.frequency.setValueAtTime(150, t);
-      kick.frequency.exponentialRampToValueAtTime(45, t + 0.12);
-      kGain.gain.setValueAtTime(1.0, t);
-      kGain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
-      kick.connect(kGain).connect(master);
-      kick.start(t);
-      kick.stop(t + 0.3);
-
-      // Hi-hat: filtered noise on the offbeat
-      const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.06, ctx.sampleRate);
-      const data = noiseBuf.getChannelData(0);
-      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-      const noise = ctx.createBufferSource();
-      noise.buffer = noiseBuf;
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 7000;
-      const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.25, t + beatSec / 2);
-      nGain.gain.exponentialRampToValueAtTime(0.001, t + beatSec / 2 + 0.05);
-      noise.connect(hp).connect(nGain).connect(master);
-      noise.start(t + beatSec / 2);
-
-      // Melody pluck every other beat
-      if (step % 2 === 0) {
-        const note = ctx.createOscillator();
-        note.type = 'square';
-        note.frequency.value = scale[Math.floor(Math.random() * scale.length)] * 2;
-        const mGain = ctx.createGain();
-        mGain.gain.setValueAtTime(0.12, t);
-        mGain.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
-        note.connect(mGain).connect(master);
-        note.start(t);
-        note.stop(t + 0.45);
-      }
-      step++;
-    };
-    scheduleAhead();
-    const timer = setInterval(scheduleAhead, beatSec * 1000);
-    this._demoNodes.push({ stop: () => clearInterval(timer) });
-    this.mode = 'demo';
+  /** Release the microphone and the audio context. */
+  close() {
+    if (this.track) this.track.stop();
+    if (this.ctx) this.ctx.close().catch(() => {});
   }
 
   _createContext() {
@@ -178,7 +113,8 @@ export class AudioEngine {
 
   /** iOS suspends the context when the tab loses focus; call on user gestures. */
   resume() {
-    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    // not just 'suspended': iOS also reports 'interrupted'
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.ctx.resume().catch(() => {});
   }
 
   /** Call once per animation frame. */
