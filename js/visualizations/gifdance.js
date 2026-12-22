@@ -1,5 +1,5 @@
-import { loadGif } from '../lib/gif.js?v=3';
-import { FramePack } from '../lib/framepack.js?v=3';
+import { loadGif } from '../lib/gif.js?v=4';
+import { FramePack } from '../lib/framepack.js?v=4';
 
 /**
  * Meme Cycle: one visualizer that rotates through a playlist of memes
@@ -162,7 +162,8 @@ export class MemeCycle {
     return next;
   }
 
-  draw({ ctx, audio, w, h, u, dt, t }) {
+  /** Start loading; the first call decides SD vs HD from the scene size. */
+  warm(w, h) {
     if (!this.loading) {
       const q = new URLSearchParams(window.location.search).get('memes');
       // packs are ~1 MB each and decoded a few frames at a time, so anything
@@ -170,6 +171,10 @@ export class MemeCycle {
       const hd = q ? q === 'hd' : Math.max(w, h) >= 1100;
       this.loading = this._load(hd);
     }
+  }
+
+  draw({ ctx, audio, w, h, u, dt, t }) {
+    this.warm(w, h);
 
     const meme = this.memes[this.idx];
     if (!meme) {

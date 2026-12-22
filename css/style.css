@@ -22,76 +22,33 @@ html, body {
   cursor: default;
 }
 
-/* ---------- Start overlay ---------- */
+#viz-canvas {
+  transition: opacity 0.45s ease-out;
+}
 
-#start-overlay {
+#viz-canvas.out {
+  opacity: 0;
+  transition: opacity 0.18s ease-in;
+}
+
+/* ---------- Microphone hint (only while the app cannot hear) ---------- */
+
+#hint {
   position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: radial-gradient(ellipse at center, #101025 0%, #000 75%);
-  z-index: 20;
-}
-
-.start-box {
+  left: 50%;
+  bottom: 6rem; /* clear of the control bar */
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90vw;
+  padding: 0.6rem 1.2rem;
+  border-radius: 2rem;
+  background: rgba(8, 8, 18, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #dfe6ff;
+  font-size: 1rem;
   text-align: center;
-  padding: 2rem;
-  max-width: 34rem;
-}
-
-.start-box h1 {
-  font-size: 2.2rem;
-  letter-spacing: 0.35em;
-  background: linear-gradient(90deg, #00ffcc, #6a5cff, #ff2fb9);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  margin-bottom: 0.8rem;
-}
-
-.start-box p {
-  color: #9aa;
-  margin-bottom: 1.6rem;
-}
-
-.big-btn {
-  display: block;
-  width: 100%;
-  margin: 0 auto 0.9rem;
-  padding: 0.9rem 1.5rem;
-  font-size: 1.05rem;
-  border: 1px solid #3affd0;
-  border-radius: 8px;
-  background: rgba(0, 255, 204, 0.08);
-  color: #3affd0;
-  cursor: pointer;
-  transition: background 0.15s, transform 0.1s;
-}
-
-.big-btn:hover {
-  background: rgba(0, 255, 204, 0.2);
-  transform: translateY(-1px);
-}
-
-.big-btn.secondary {
-  border-color: #6a5cff;
-  color: #a99cff;
-  background: rgba(106, 92, 255, 0.08);
-}
-
-.big-btn.secondary:hover {
-  background: rgba(106, 92, 255, 0.2);
-}
-
-.hint {
-  font-size: 0.8rem;
-  color: #667 !important;
-}
-
-.error {
-  color: #ff5c7a !important;
-  font-size: 0.9rem;
+  pointer-events: none;
+  z-index: 11;
 }
 
 /* ---------- Control bar ---------- */
@@ -130,22 +87,6 @@ html, body {
 
 #controls button:hover {
   background: rgba(255, 255, 255, 0.18);
-}
-
-#controls button.active {
-  background: rgba(58, 255, 208, 0.22);
-  border-color: #3affd0;
-  color: #3affd0;
-}
-
-#viz-select {
-  padding: 0.4rem 0.5rem;
-  background: rgba(0, 0, 0, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 6px;
-  color: #eee;
-  font-size: 0.9rem;
-  min-width: 13rem;
 }
 
 .slider-label {
@@ -249,4 +190,13 @@ html, body {
 
 #info-display.hidden {
   display: none;
+}
+
+/* ---------- Phones ---------- */
+
+@media (max-width: 560px) {
+  .slider-label { font-size: 0; gap: 0; } /* the slider keeps its label for screen readers */
+  #sensitivity { width: 5.5rem; }
+  #fullscreen-btn span { display: none; }
+  #viz-title { width: 90vw; text-align: center; font-size: 1.2rem; }
 }

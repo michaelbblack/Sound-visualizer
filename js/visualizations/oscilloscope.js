@@ -1,4 +1,4 @@
-import { WarpEngine, hueMatrix } from '../lib/warpfx.js?v=3';
+import { WarpEngine, hueMatrix } from '../lib/warpfx.js?v=4';
 
 /**
  * Oscilloscope — MilkDrop/Geiss-style per-pixel feedback warp.

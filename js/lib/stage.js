@@ -1,4 +1,4 @@
-import { Finisher } from './finisher.js?v=3';
+import { Finisher } from './finisher.js?v=4';
 
 /**
  * Stage: owns resolution.

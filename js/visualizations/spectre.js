@@ -1,4 +1,4 @@
-import { buildSpectrePatch } from '../lib/spectre-tiling.js?v=3';
+import { buildSpectrePatch } from '../lib/spectre-tiling.js?v=4';
 
 /**
  * Spectre Diffraction Bloom

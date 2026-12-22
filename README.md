@@ -14,8 +14,12 @@ python3 -m http.server 8000
 # then open http://localhost:8000
 ```
 
-Click **Start with Microphone** and play some music near your mic.
-No mic handy? **Demo Mode** plays a built-in synth beat instead.
+There is nothing to choose. The page opens straight into a random
+visualization, asks for the microphone, and moves to another one every 16 bars
+for as long as it stays open. Each is shown once before any repeats. Until the
+browser lets the microphone through (some need one click, tap or key press
+first) the scenes run on a silent built-in pattern, and a small hint says what
+is missing.
 
 ## Visualizations
 
@@ -30,21 +34,26 @@ No mic handy? **Demo Mode** plays a built-in synth beat instead.
 | 7 | Pulse Rings (BPM) | Beat-emitted rings paced to the bar, metronome core with a live BPM readout and a beat dial |
 | 8 | Meme Cycle | Rotates through a playlist of memes in random order, each beat-scrubbed, cutting between them on the beat; HD frames on large screens, over a wash of the picture's own colours |
 | 9 | Spectre Diffraction Bloom | Flight over a real Spectre aperiodic tiling (2023 monotile, true substitution rules) morphing into its computed Fourier diffraction pattern — Bragg peaks stream past as a star tunnel |
+| 10 | Liquid Chrome | Raymarched ferrofluid in a dark studio: spikes follow the spectrum, softboxes and neon reflect in its surface and in the rippling floor |
+| 11 | Aurora Fjord | Low flight over dark water between snowy ridges, under volumetric aurora curtains drawn by the spectrum |
+| 12 | Strange Attractors | Hundreds of thousands of points of light strung into silk, reshaping between chaotic attractors and mathematical forms |
+| 13 | Ink Storm | A real fluid simulation: luminous inks jet, collide and curl, each emitter driven by its own band |
+| 14 | Fractal Cathedral | Endless flight down a raymarched fractal nave whose seams light up in waves on the beat |
 
 ## Controls
 
 | Input | Action |
 |-------|--------|
-| `←` / `→` | Previous / next visualization |
-| `1`–`9` | Jump to a visualization |
-| `B` | Toggle the live BPM readout overlay |
+| `→`, `Space`, `Enter`, `Page Down`, click, tap, swipe left | Next visualization |
+| `←`, `Backspace`, `Page Up`, swipe right | Back to the previous one |
+| `↑` / `↓` | Microphone sensitivity up / down (remembered) |
+| `F` | Toggle fullscreen |
+| `B` | Toggle the live BPM readout |
 | `I` | Toggle the render-info readout: output resolution, render scale, frame rate |
-| `S` | Shuffle mode: hop to a random visualization every 16 bars |
-| `F` or double-click | Toggle fullscreen |
-| `H` | Hide/show the control bar |
-| Sensitivity slider | Boost or tame the response for quiet/loud rooms |
 
-The control bar and cursor auto-hide after 3 seconds of no mouse movement.
+Skipping never stops the automatic cycle. A presentation clicker works, since
+it sends `Page Up` / `Page Down`. A small control bar appears on mouse
+movement and fades, with the cursor, after a moment.
 
 ## On a TV or projector
 
@@ -102,5 +111,10 @@ the sharpest result:
   **Add your own:** drop an animated GIF into `assets/memes/`, add a line to
   `playlist.json`, and build its HD pack with `tools/hd-memes` (see the
   README there). Single-frame GIFs are skipped with a console warning.
-- Shuffle mode (`S` or the control-bar button) hops to a random visualization
-  every 64 beats — 16 bars — with a 40s fallback when no beats are detected.
+- `js/main.js` runs the show: a shuffled order that never repeats until every
+  scene has been seen, a change every 64 beats (or 50s without a beat), the
+  next scene's shaders and files prepared in advance, microphone
+  reconnection, and a screen wake lock.
+- `js/lib/autopilot.js` stands in for the microphone until one is live.
+- `js/lib/glhost.js` is the single WebGL2 context the GPU scenes share, with
+  asynchronous shader compilation and an audio texture.
