@@ -1,5 +1,6 @@
 // Hall of Escapes: every win's crest, newest first. Empty plinths until the first escape.
 import * as SV from './storyview.js';
+import { filmReason } from '../film/script.js';
 
 const SHAPES = ['heater', 'buckler', 'tower', 'pennant', 'kite', 'heater'];
 
@@ -27,7 +28,7 @@ export function hallEl(hall, stats) {
     b.setAttribute('aria-label', `Escape number ${e.no}: ${e.story.epithet?.title}, score ${e.score}`);
     b.innerHTML = `<div class="pl-no">No. ${SV.esc(e.no)}</div><div class="pl-crest"></div>
       <div class="pl-ep">${SV.esc(e.story.epithet?.title || '')}</div>
-      <div class="pl-score"><b>${SV.esc(e.score)}</b></div>
+      <div class="pl-score"><b>${SV.esc(e.score)}</b>${filmReason(e.story, e) ? ' <span class="pl-tale" title="This escape has a tale">\u2605</span>' : ''}</div>
       <div class="pl-meta">SEED ${SV.esc(e.seed)}<br>${SV.esc(SV.fmtDate(e.date))}</div>`;
     try { b.querySelector('.pl-crest').appendChild(SV.crestEl(e.story.crest)); } catch { /* */ }
     grid.appendChild(b);

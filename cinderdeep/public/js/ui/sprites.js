@@ -508,6 +508,12 @@ export function cardArtSVG(card) {
   return svg;
 }
 
+// Raw pixel rows + suit colours of a card's art, for canvas drawing (used by the film).
+export function cardRows(card) {
+  const rows = card.type === 'monster' ? MONSTERS[card.rank] : card.type === 'weapon' ? outline(WEAPON_DEF[card.rank]()) : POTION_DEF[card.rank]();
+  return { rows: norm(rows), colors: card.type === 'monster' ? SUIT_TINT[card.suit] : {} };
+}
+
 // Outlined pixel rows of a weapon's art (used by the escape crest).
 export function weaponRows(rank) {
   const def = WEAPON_DEF[rank];

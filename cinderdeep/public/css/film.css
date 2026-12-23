@@ -1,0 +1,21 @@
+.film { position: fixed; inset: 0; z-index: 400; background: #07030c; outline: none; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.film canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.film .film-close { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: calc(26px + env(safe-area-inset-bottom)); opacity: .45; font-size: 18px; min-height: 40px; padding: 0 14px; }
+.film .film-close:hover, .film .film-close:focus-visible { opacity: 1; }
+.film .film-end { position: absolute; left: 0; right: 0; bottom: calc(18px + env(safe-area-inset-bottom)); display: flex; gap: 14px; justify-content: center; }
+.film .film-end .btn { font-size: 24px; min-height: 50px; padding: 0 24px; }
+.film .film-end[hidden], .film .film-pause[hidden] { display: none; }
+.film:has(.film-end:not([hidden])) .film-close { display: none; }
+.film .film-pause { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; font-size: 56px; color: var(--gold); background: rgba(20, 11, 31, .55); text-shadow: 0 4px 0 var(--ink); }
+.film .film-pause small { display: block; font-size: 20px; color: var(--bone); }
+.film .film-bar { position: absolute; left: 0; right: 0; bottom: env(safe-area-inset-bottom); height: 18px; }
+.film .film-bar::before, .film .film-bar i { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(243, 233, 210, .15); }
+.film .film-bar i { background: var(--ember); transform-origin: 0 50%; transform: scaleX(0); }
+
+/* the way in: only on wins that earned it */
+.btn.film-ticket { color: var(--ink); background: linear-gradient(180deg, #fff3c0, var(--gold) 45%, #e09a1a); animation: ticket 1.6s ease-in-out infinite; }
+@keyframes ticket { 50% { filter: brightness(1.2); } }
+@media (prefers-reduced-motion: reduce) { .btn.film-ticket { animation: none; } }
+.vf-trail-head .film-ticket { order: 2; font-size: calc(var(--u) * 2.4); min-height: calc(var(--u) * 4.4); padding: 0 calc(var(--u) * 1.6); }
+.pl-tale { color: var(--gold); }
+body.portrait .vf-trail-head .film-ticket { order: 4; }

@@ -1,4 +1,6 @@
 // Title screen, modals (how to play, settings, confirm) and end-of-run screens.
+import { filmReason } from '../film/script.js';
+import { playFilm } from './filmview.js';
 import { createCard } from './cards.js';
 import { mountHowTo } from './howto.js';
 import { iconSVG } from './sprites.js';
@@ -109,10 +111,11 @@ export function createScreens(api) {
     if (!entry) return;
     let sb;
     try { sb = storyBlock(entry); } catch (e) { console.warn('[cinderdeep] hall entry failed', e); return; }
-    const m = openModal(`ESCAPE No. ${entry.no}`, '', `<button class="btn ghost" data-close>CLOSE</button>${entry.story?.trail?.length ? '<button class="btn" data-watch>\u25b6 WATCH AGAIN</button>' : ''}<button class="btn ember" data-replay>PLAY SEED ${String(entry.seed).replace(/[<>&"]/g, '')}</button>`, { cls: 'wide' });
+    const m = openModal(`ESCAPE No. ${entry.no}`, '', `<button class="btn ghost" data-close>CLOSE</button>${entry.story?.trail?.length ? '<button class="btn" data-watch>\u25b6 WATCH AGAIN</button>' : ''}${filmReason(entry.story, entry) ? '<button class="btn film-ticket" data-film>\u2605 THE TALE</button>' : ''}<button class="btn ember" data-replay>PLAY SEED ${String(entry.seed).replace(/[<>&"]/g, '')}</button>`, { cls: 'wide' });
     m.querySelector('.body').appendChild(sb.el);
     requestAnimationFrame(() => sb.mount());
     m.querySelector('[data-watch]')?.addEventListener('click', () => { btnSound(); watchAgain(entry.story, { audio, bg: api.bg }); });
+    m.querySelector('[data-film]')?.addEventListener('click', () => { btnSound(); playFilm(entry.story, entry, { audio }); });
     m.querySelector('[data-replay]').addEventListener('click', () => { btnSound(); closeModal(true); api.onRetry(entry.seed); });
   }
 

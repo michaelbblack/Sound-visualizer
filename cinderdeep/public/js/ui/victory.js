@@ -8,6 +8,8 @@ import { burst } from './particles.js';
 import { createCard } from './cards.js';
 import { cardOf } from '../story.js';
 import * as SV from './storyview.js';
+import { filmReason } from '../film/script.js';
+import { playFilm } from './filmview.js';
 
 const SKIP = Symbol('skip');
 const EMBER = ['#ff7a2f', '#ffb23f', '#ffd34a', '#e2334d', '#fff3c4'];
@@ -447,7 +449,7 @@ export function runVictory(root, ctx) {
           </div>
           <div class="lifetime">BEST <b>${stats.best}</b> · RUNS <b>${stats.runs}</b> · WINS <b>${stats.wins}</b></div>
         </section>
-        ${st?.trail?.length ? `<section class="vf-trail panel"><div class="vf-trail-head"><button class="btn ghost vf-watch" data-act="watch">\u25b6 WATCH AGAIN</button><h3>THE DESCENT${st.partial ? ` <small class="dim">\u00b7 RECORD BEGINS IN ROOM ${SV.esc(st.trail[0].room)}</small>` : ''}</h3><div class="vf-gl"></div></div><div class="vf-trail-box"></div><div class="trail-info"><span class="dim">Hover or tap any card on the trail to see what happened.</span></div></section>`
+        ${st?.trail?.length ? `<section class="vf-trail panel"><div class="vf-trail-head"><button class="btn ghost vf-watch" data-act="watch">\u25b6 WATCH AGAIN</button>${filmReason(st, { score: ev.finalScore, hp: state.hp }) ? '<button class="btn film-ticket" data-act="film">\u2605 THE TALE</button>' : ''}<h3>THE DESCENT${st.partial ? ` <small class="dim">\u00b7 RECORD BEGINS IN ROOM ${SV.esc(st.trail[0].room)}</small>` : ''}</h3><div class="vf-gl"></div></div><div class="vf-trail-box"></div><div class="trail-info"><span class="dim">Hover or tap any card on the trail to see what happened.</span></div></section>`
           : st ? `<section class="vf-trail panel empty"><h3>THE DESCENT</h3><p class="dim">This run began before the deep kept records. Your next escape will be retold in full.</p></section>` : ''}
       </div>
       <div class="vf-menu">
@@ -488,6 +490,7 @@ export function runVictory(root, ctx) {
       else if (a === 'retry') ctx.onRetry(state.seed);
       else if (a === 'hall') ctx.onHall();
       else if (a === 'copy') copyStory(b);
+      else if (a === 'film') playFilm(st, { no: escapeNo, score: ev.finalScore, hp: state.hp }, { audio }).then(() => { try { b.focus({ preventScroll: true }); } catch { /* */ } });
       else if (a === 'watch') watchAgain(st, { audio, bg }).then(() => { try { b.focus({ preventScroll: true }); } catch { /* */ } });
     });
   }

@@ -104,3 +104,13 @@ Test hooks for automation: `window.__cinder = { getState(), act(action),
 newGame(seed), ready }`. Setting `globalThis.__cinderFault` to a beat name
 (`escape`, `epithet`, `descent`, `crest`, or `stall-<beat>`) before a win forces a
 failure inside the victory sequence, to check the composed screen still appears.
+
+## The Tale (hidden)
+
+Certain wins unlock an animated film of the run: a final score of 1500 or more,
+15 or more health left, or never fleeing a room. A gold ★ THE TALE button
+appears on the win screen and on that escape in the Hall. `js/film/script.js`
+turns the saved story into a timed screenplay (pure, tested), `js/film/render.js`
+draws any moment of it on a canvas, and `js/ui/filmview.js` plays it with live
+sound. The cards, order, damage and callbacks are the run's own; the places, the
+campfire and the narration are invented.
