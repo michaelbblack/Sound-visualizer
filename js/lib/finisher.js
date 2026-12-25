@@ -152,6 +152,8 @@ export class Finisher {
     });
     if (!gl) return;
     this.gl = gl;
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    this.gpu = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
     // half-float bloom buffers when the GPU can render to them (smooth,
     // unclipped highlights); 8-bit otherwise
     this.hdr = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');

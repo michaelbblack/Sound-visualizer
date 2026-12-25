@@ -17,18 +17,25 @@
  * shader marches the height map for sun shadows and local reflections and
  * taps it for occlusion, and reads the inlay lines and engraving from a
  * distance field of the single tile, baked once.
+ *
+ * With frame time to spare: a finer height map and tile field, more and closer
+ * march steps over the same reach, and `uFine` (0 standard, 0.5 high, 1 ultra)
+ * for grain too small to resolve at the standard size. Step counts and uFine
+ * are eased, so a change of quality never pops.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
-import { buildSpectrePatch, SPECTRE_POINTS } from '../lib/spectre-tiling.js?v=5';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
+import { buildSpectrePatch, SPECTRE_POINTS } from '../lib/spectre-tiling.js?v=6';
 
 const FAR = 104;          // tiles are lost in the haze before this distance
 const CX = 120, CY = 210; // centre of the largest gap-free disc in the patch
 const ORBIT = 46;         // radius of the camera's circuit around it
 const FLOOR = -2.6;
-const MAP = 1024;
+const MAP = 1024;          // height map texels across, at the standard level
+const BUDGET = 1.9e6;      // pixels drawn at the standard level
 const MAP_HALF = 42;
 const STRIDE = 12;        // floats per instance
 const EMBERS = 420;
+const DUST = 480;         // finer sparks added at full detail
 const SDF_O = -1.2, SDF_S = 5.4;
 
 const HEAD = `#version 300 es
@@ -42,6 +49,7 @@ const SDF_FRAG = `${HEAD}
 in vec2 vUv;
 out vec4 o;
 uniform vec2 uPt[14];
+uniform float uEps;
 float sd(vec2 p) {
   float d = 1e9, s = 1.0;
   for (int i = 0; i < 14; i++) {
@@ -56,7 +64,7 @@ float sd(vec2 p) {
 }
 void main() {
   vec2 p = vUv * ${SDF_S.toFixed(1)} + (${SDF_O.toFixed(1)});
-  float e = 0.012;
+  float e = uEps;
   vec2 g = vec2(sd(p + vec2(e, 0)) - sd(p - vec2(e, 0)), sd(p + vec2(0, e)) - sd(p - vec2(0, e))) / (2.0 * e);
   o = vec4(clamp(sd(p) * 0.5, 0.0, 1.0), clamp(g * 0.5 + 0.5, 0.0, 1.0), 1.0);
 }`;
@@ -101,6 +109,7 @@ uniform vec3 uCam, uSunDir, uZen, uHor, uSun;
 uniform vec4 uAir;    // bass, kick, level, haze phase
 uniform vec4 uPh;     // strips, contour, water, idle
 uniform sampler2D uAudio;
+uniform float uFine;
 float h21(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yzx + 33.33);
@@ -111,6 +120,8 @@ float vn(vec2 p) {
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
 }
+// under one 8-bit step of noise, against bands in the slow gradients
+float grain() { return (h21(gl_FragCoord.xy) - 0.5) * uFine / 255.0; }
 // haze the ground fades into: brightest under the sun
 vec3 haze(vec3 rd) {
   vec2 a = normalize(rd.xy + vec2(1e-5, 0.0)), b = normalize(uSunDir.xy);
@@ -176,6 +187,8 @@ flat in vec3 vBase, vMetal, vMolten;
 out vec4 o;
 uniform sampler2D uMap, uSdf;
 uniform vec4 uMapC;
+uniform vec4 uStep;   // shadow steps, their growth, reflection steps, their growth
+uniform float uLod;   // extra mip levels of a finer height map
 ${SKY}${TONE}
 vec4 mapAt(vec2 p, float lod) {
   return textureLod(uMap, (p - uMapC.xy) * uMapC.z * 0.5 + 0.5, lod);
@@ -238,9 +251,18 @@ void main() {
     vec2 cr = cl / max(r, 0.02);
     if (m == 0) {                    // lacquer: deep, with metal dust in it
       float flk = h21(floor(vL * 90.0));
-      float near = 1.0 - smoothstep(0.004, 0.012, px);
+      float fp = px * (1.0 + 0.6 * uFine), near = 1.0 - smoothstep(0.004, 0.012, fp);
+      float dust = step(0.985, flk);
+      near *= mix(1.0, 0.45 + 0.55 * h21(floor(vL * 90.0) + 13.0), uFine);
+      if (uFine > 0.0) {             // close up the flakes are round, with finer ones between
+        vec2 fc = fract(vL * 90.0) - 0.5;
+        dust *= mix(1.0, 1.7 * fall(0.42 - px * 60.0, 0.42 + px * 60.0, length(fc)), uFine);
+        vec2 q = vL * 210.0;
+        float f2 = h21(floor(q) + 57.0);
+        dust += uFine * 0.6 * step(0.975, f2) * fall(0.15, 0.5, length(fract(q) - 0.5)) * (1.0 - smoothstep(0.0018, 0.0045, px));
+      }
       alb = vBase * (1.3 + 0.9 * vn(vL * 1.7 + vI.z * 30.0));
-      alb += vMetal * step(0.985, flk) * near * 0.8;
+      alb += vMetal * dust * near * 0.8;
       met = 0.15; rough = 0.42; coat = 1.0;
       float l3 = line(d, 0.38, 0.010, px);
       mask = max(mask, l3 * 0.75);
@@ -249,6 +271,10 @@ void main() {
       float w = r * 34.0 + 2.6 * sin(th * 12.0) * smoothstep(0.0, 0.7, r);
       float amp = 1.0 - smoothstep(0.03, 0.10, px);
       un = normalize(n + vec3(R * cr, 0.0) * cos(w) * 0.34 * amp);
+      if (uFine > 0.0) {             // the burin's own marks inside each cut
+        float a2 = uFine * smoothstep(0.1, 0.4, r) * (1.0 - smoothstep(0.004, 0.014, px));
+        un = normalize(un + vec3(R * cr, 0.0) * cos(w * 5.0) * 0.09 * a2);
+      }
       alb = vBase * (0.85 + 0.25 * sin(w) * amp);
       met = 0.75; rough = 0.30; coat = 1.0;
     } else if (m == 2) {             // brushed metal, mitred along the outline
@@ -256,6 +282,7 @@ void main() {
       float str = vn(vec2(d * 150.0, dot(vL, tdir) * 3.0)) * 0.6 + vn(vec2(d * 60.0, dot(vL, tdir) * 1.3)) * 0.4;
       float amp = 1.0 - smoothstep(0.006, 0.03, px);
       str = mix(0.5, str, amp);
+      if (uFine > 0.0) str += (vn(vec2(d * 420.0, dot(vL, tdir) * 7.0)) - 0.5) * 0.45 * uFine * (1.0 - smoothstep(0.0012, 0.0035, px));
       un = normalize(n + vec3(R * g, 0.0) * ((str - 0.5) * 0.30 + 0.07));
       n = un;
       alb = vBase * (0.75 + 0.5 * str);
@@ -292,6 +319,7 @@ void main() {
     // machined grooves down the flank
     float gr = 0.5 + 0.5 * cos(dz * 18.0);
     alb *= mix(0.8, 0.45 + 0.7 * gr, 1.0 - smoothstep(0.06, 0.2, px));
+    if (uFine > 0.0) alb *= 1.0 + 0.16 * uFine * cos(dz * 126.0) * (1.0 - smoothstep(0.006, 0.018, px));
   }
 
   // height map: occlusion, sun shadow, neighbour height
@@ -306,27 +334,33 @@ void main() {
       nb = ht(vP.xy + side * 0.45, 0.0);
       ao = 0.55 + 0.45 * smoothstep(-0.2, 1.2, vP.z - nb);
     } else {
-      for (int i = 0; i < 6; i++) {
-        float a = float(i) * 1.0472 + 0.4;
-        float r = 0.45 + 0.55 * float(i & 1) + 0.6 * float(i / 4);
-        vec4 q = mapAt(vP.xy + vec2(cos(a), sin(a)) * r, 2.0);
+      for (int i = 0; i < 12; i++) {
+        if (i == 6 && uFine <= 0.0) break;
+        int j = i % 6;               // the second six fall between the first
+        float w = i < 6 ? 1.0 : uFine;
+        float a = float(j) * 1.0472 + (i < 6 ? 0.4 : 0.9236);
+        float r = 0.45 + 0.55 * float(j & 1) + 0.6 * float(j / 4);
+        vec4 q = mapAt(vP.xy + vec2(cos(a), sin(a)) * r, 2.0 + uLod);
         float up = max(q.r * 12.0 - 3.0 - vP.z - 0.04, 0.0);
         float k = up / sqrt(up * up + r * r);
-        occ += k;
-        bounce += q.gba * k;
+        occ += k * w;
+        bounce += q.gba * k * w;
       }
+      occ /= 1.0 + uFine;
+      bounce /= 1.0 + uFine;
       ao = 1.0 - 0.75 * occ / 6.0 * 1.4;
       ao = max(ao, 0.12);
       nb = vP.z;
     }
     float t = 0.22;
     float pen = 1.0;
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 22; i++) {
+      if (float(i) >= uStep.x) break;
       vec3 q = vP + vec3(0, 0, 0.03) + uSunDir * t;
-      float c = q.z - ht(q.xy, 0.5 + float(i) * 0.25);
+      float c = q.z - ht(q.xy, 0.5 + float(i) * 2.75 / uStep.x + uLod - 0.5 * uFine);
       pen = min(pen, 0.5 + 7.0 * c / t);
       if (pen <= 0.0) break;
-      t *= 1.40;
+      t *= uStep.y;
     }
     pen = clamp(pen, 0.0, 1.0);
     sh = mix(1.0, pen * pen * (3.0 - 2.0 * pen), inMap);
@@ -351,14 +385,15 @@ void main() {
     float hitk = 0.0;
     vec4 hc = vec4(0.0);
     float hz = 0.0, dz = 0.0;
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 38; i++) {
+      if (float(i) >= uStep.z) break;
       vec3 q = vP + rr * t;
-      vec4 c = mapAt(q.xy, 0.8 + 1.1 * log2(1.0 + t));  // glossier with distance, and no teeth
+      vec4 c = mapAt(q.xy, 0.8 + 1.1 * log2(1.0 + t) + uLod - 0.6 * uFine);  // glossier with distance, and no teeth
       float hh = c.r * 12.0 - 3.0;
       float k = smoothstep(0.0, 0.05 + 0.14 * t, hh - q.z);  // soft, so steps never show as teeth
       if (k > hitk) { hitk = k; hc = c; hz = hh; dz = q.z; }
       if (k >= 1.0 || q.z > 5.0) break;
-      t *= 1.19;
+      t *= uStep.w;
     }
     float f = hitk * inMap * (1.0 - smoothstep(30.0, 46.0, dist));
     vec3 wc = hc.gba * 0.7 + vMolten * (0.15 + 0.8 * uAir.x) * exp(-max(dz - vP.z, 0.0) * 1.6);
@@ -411,7 +446,7 @@ void main() {
   float lowf = (1.0 - exp(-max(dist - 14.0, 0.0) * 0.012)) * (1.0 - smoothstep(9.0, 18.0, uCam.z) * 0.7) * exp(-max(vP.z + 0.6, 0.0) * 0.8);
   f = clamp(f + (1.0 - f) * lowf * (0.15 + 0.35 * vn(vP.xy * 0.07 + uAir.w * 0.1)), 0.0, 1.0);
   col = mix(col, haze(rd) + vMolten * 0.05 * uAir.x, f);
-  o = vec4(tone(col), 1.0);
+  o = vec4(tone(col) + grain(), 1.0);
 }`;
 
 const SKY_FRAG = `${HEAD}
@@ -433,7 +468,7 @@ void main() {
   float front = step(0.0, dot(rd, uSunDir));
   float an = abs(atan(p.x, p.y + 1e-6)) / 3.14159;
   float sp = textureLod(uAudio, vec2(0.02 + an * 1.1, 0.25), 0.0).r;
-  float disc = fall(R - 0.0015, R + 0.0015, d);
+  float disc = fall(R - 0.0015 + 0.0008 * uFine, R + 0.0015 - 0.0008 * uFine, d);
   float limb = clamp(d / R, 0.0, 1.0);
   float sink = smoothstep(-0.02, 0.15, rd.z);
   vec3 sunc = uSun * mix(vec3(1.0), uSun, 0.5) * (0.60 + 0.75 * pow(limb, 6.0)) * mix(0.55, 1.0, sink);
@@ -444,9 +479,10 @@ void main() {
   float el = rd.z * 26.0;
   vec2 az = vec2(dot(rd.xy, normalize(vec2(-uSunDir.y, uSunDir.x))) * 3.5 + uAir.w * 0.05, el);
   float cl = vn(az * vec2(1.0, 1.5)) * 0.6 + vn(az * vec2(2.3, 3.6) + 7.0) * 0.4;
+  if (uFine > 0.0) cl += uFine * ((vn(az * vec2(5.1, 8.3) + 19.0) - 0.5) * 0.14 + (vn(az * vec2(11.7, 18.9) + 31.0) - 0.5) * 0.07);
   cl = smoothstep(0.50, 0.80, cl) * smoothstep(0.0, 0.06, rd.z);
   c = mix(c, haze(rd) * 0.35 + uZen * 0.5, cl * 0.7);
-  o = vec4(tone(c), 1.0);
+  o = vec4(tone(c) + grain(), 1.0);
 }`;
 
 const FLOOR_VERT = `${HEAD}
@@ -454,7 +490,7 @@ uniform mat4 uVP;
 uniform vec3 uCam;
 out vec3 vP;
 void main() {
-  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0;
   vP = vec3(uCam.xy + q * ${FAR.toFixed(1)}, ${FLOOR.toFixed(1)});
   gl_Position = uVP * vec4(vP, 1.0);
 }`;
@@ -465,6 +501,7 @@ uniform vec3 uMolten;
 ${SKY}${TONE}
 void main() {
   float n = vn(vP.xy * 0.8 + uAir.w * 0.3) * 0.6 + vn(vP.xy * 2.1 - uAir.w * 0.4) * 0.4;
+  if (uFine > 0.0) n += (vn(vP.xy * 5.7 + uAir.w * 0.6) - 0.5) * 0.25 * uFine;
   float heat = (0.5 + 1.5 * uAir.x + 0.5 * uAir.y) * (0.5 + 1.2 * n);
   vec3 c = uMolten * heat * 1.6 + uMolten.r * vec3(0.4, 0.3, 0.15) * heat * n;
   vec3 v = vP - uCam;
@@ -478,6 +515,8 @@ const EMBER_VERT = `${HEAD}
 uniform mat4 uVP;
 uniform vec3 uCam;
 uniform vec4 uEm;     // rise, drift, brightness, pixel scale
+uniform vec2 uDot;    // smallest and largest size in pixels
+uniform float uFine;
 out float vA;
 float h(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
 void main() {
@@ -491,8 +530,10 @@ void main() {
   gl_Position = uVP * vec4(w, 1.0);
   float d = distance(w, uCam);
   float size = uEm.w * (0.030 + 0.045 * h(i * 7.7)) / max(d, 0.5);
-  gl_PointSize = clamp(size, 1.5, 14.0);
-  vA = uEm.z * smoothstep(0.0, 0.12, life) * (1.0 - life) * (1.0 - smoothstep(16.0, 30.0, d)) * smoothstep(1.5, 4.0, d) * min(1.0, size / 1.5);
+  float dust = step(${EMBERS}.5, i);
+  size *= 1.0 - 0.5 * dust;
+  gl_PointSize = clamp(size, uDot.x, uDot.y);
+  vA = uEm.z * smoothstep(0.0, 0.12, life) * (1.0 - life) * (1.0 - smoothstep(16.0, 30.0, d)) * smoothstep(1.5, 4.0, d) * min(1.0, size / uDot.x) * mix(1.0, 0.8 * uFine, dust);
 }`;
 const EMBER_FRAG = `${HEAD}
 in float vA;
@@ -508,12 +549,18 @@ const POST_FRAG = `${HEAD}
 in vec2 vUv;
 out vec4 o;
 uniform sampler2D uTex;
-uniform vec2 uRes;
+uniform float uFine;
 void main() {
   // a breath of lens dispersion towards the corners
   vec2 c = vUv - 0.5;
   vec2 k = c * dot(c, c) * 0.006;
   vec3 m = vec3(texture(uTex, vUv + k).r, texture(uTex, vUv).g, texture(uTex, vUv - k).b);
+  if (uFine > 0.0) {                 // drawn out into a smooth fringe
+    vec2 j = k * 0.5;
+    vec3 a = texture(uTex, vUv + k + j).rgb, b = texture(uTex, vUv + j).rgb;
+    vec3 c2 = texture(uTex, vUv - j).rgb, d = texture(uTex, vUv - k - j).rgb;
+    m = mix(m, m * 0.5 + 0.25 * vec3(a.r + b.r, b.g + c2.g, c2.b + d.b), uFine);
+  }
   m = mix(m, m * m * (3.0 - 2.0 * m), 0.45);
   o = vec4(m, 1.0);
 }`;
@@ -663,9 +710,8 @@ export class SpectreMosaic {
     const k = this.gl;
     if (!k?.ok) return;
     this._freeSized();
-    k.free(this.map);
-    k.free(this.sdf);
-    this.map = this.sdf = null;
+    for (const n of ['map', 'sdf', 'sdf2']) { k.free(this[n]); this[n] = null; }
+    this.q = null;
     if (this.vao) {
       k.gl.deleteVertexArray(this.vao);
       for (const b of [this.vbo, this.ibo, this.inst]) k.gl.deleteBuffer(b);
@@ -690,10 +736,17 @@ export class SpectreMosaic {
     const gl = k.gl;
     if (!this.sdf) {
       this.sdf = k.target(512, 512);
-      k.pass(this.pSdf, { uPt: new Float32Array(SPECTRE_POINTS.flat()) }, this.sdf);
+      k.pass(this.pSdf, { uPt: new Float32Array(SPECTRE_POINTS.flat()), uEps: 0.012 }, this.sdf);
     }
-    if (!this.map) {
-      this.map = k.target(MAP, MAP);
+    if (!this.sdf2 && k.detail > 1) {
+      this.sdf2 = k.target(1024, 1024);
+      k.pass(this.pSdf, { uPt: new Float32Array(SPECTRE_POINTS.flat()), uEps: 0.006 }, this.sdf2);
+    }
+    // redrawn every frame, so a new size needs nothing carried over
+    const size = MAP * [1, 1, 1.5, 2][k.detail];
+    if (this.map?.W !== size) {
+      k.free(this.map);
+      this.map = k.target(size, size);
       gl.bindTexture(gl.TEXTURE_2D, this.map.tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -758,10 +811,14 @@ export class SpectreMosaic {
     }
     const gl = k.gl;
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
-    k.begin(w, h, 1.9e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
     this._buffers();
     const U = this._simulate(audio, dt, k.spec, w / h, k.H);
+    const { scale } = qualityUsed();
+    const dot = Math.max(1, k.H / Math.min(h / scale, Math.sqrt(BUDGET * h / w)));
+    U.uDot = [1.5 * dot, 14 * dot];
+    this._quality(U, dt);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
@@ -778,22 +835,24 @@ export class SpectreMosaic {
     gl.generateMipmap(gl.TEXTURE_2D);
 
     // slabs front to back, then the furnace, then the sky behind them
-    k.use(this.pTile, { ...U, uMap: this.map, uSdf: this.sdf }, this.ms);
+    k.use(this.pTile, { ...U, uMap: this.map, uSdf: k.detail > 1 ? this.sdf2 : this.sdf }, this.ms);
     gl.clearColor(0, 0, 0, 1);
     gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);           // hidden flanks seen edge-on let stray samples through
     gl.depthFunc(gl.LEQUAL);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.clearColor(0, 0, 0, 0);
     gl.drawElementsInstanced(gl.TRIANGLES, this.mesh.count, gl.UNSIGNED_SHORT, 0, this.count);
+    gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(k.h.vao);
     k.use(this.pFloor, U, this.ms);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
     this._sky(k, U);
     k.use(this.pEmber, U, this.ms);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.depthMask(false);
-    gl.drawArrays(gl.POINTS, 0, EMBERS);
+    gl.drawArrays(gl.POINTS, 0, EMBERS + (U.uFine > 0 ? DUST : 0));
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
@@ -803,8 +862,21 @@ export class SpectreMosaic {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.rt.fbo);
     gl.blitFramebuffer(0, 0, k.W, k.H, 0, 0, k.W, k.H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    k.pass(this.pPost, { uTex: this.rt }, null);
+    k.pass(this.pPost, { uTex: this.rt, uFine: U.uFine }, null);
     k.blit(ctx, w, h);
+  }
+
+  /** Fidelity beyond resolution, eased towards what the detail level asks. */
+  _quality(U, dt) {
+    const D = this.gl.detail;
+    const want = [Math.max(0, D - 1) / 2, [0.8, 1, 1.35, 1.8][D]];
+    if (!this.q) this.q = want;
+    else this.q = this.q.map((v, i) => v + Math.max(-dt * 1.2, Math.min(dt * 1.2, want[i] - v)));
+    const [fine, n] = this.q;
+    U.uFine = fine;
+    U.uLod = Math.log2(this.map.W / MAP);
+    // the same reach in more, closer steps
+    U.uStep = [11 * n, 1.40 ** (1 / n), 20 * n, 1.19 ** (1 / n)];
   }
 
   // the kit's full-screen triangle sits at mid depth: pin it to the far plane

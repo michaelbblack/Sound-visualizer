@@ -33,11 +33,18 @@ void main() {
 
 let shared = null;
 
-// The quality governor's current render scale. Scene sizes arrive already
-// multiplied by it, but a scene with a pixel cap would not notice at 4K, so
-// begin() applies it to the cap as well.
-let renderScale = 1;
-export function setRenderScale(s) { renderScale = s; }
+// What the Stage's quality governor currently allows. `scale` (<= 1) is
+// already in the scene size handed to begin(), and is applied to its pixel cap
+// as well. `boost` (>= 1) multiplies the pixels a scene draws beyond that cap:
+// up to the display's own resolution, then past it (supersampling).
+// `detail` is for work that is not resolution: 0 reduced, 1 standard, 2 high,
+// 3 ultra. Scenes read kit.detail each frame.
+const quality = { scale: 1, boost: 1, detail: 1, full: false, W: 0, H: 0 };
+const SUPERSAMPLE = 2.25;  // most pixels drawn per display pixel (1.5 x 1.5)
+const MOST_PIXELS = 3840 * 2160;
+export function setQuality(q) { Object.assign(quality, q, { full: true, W: 0, H: 0 }); }
+/** What the last frame did: size drawn, and whether more is still possible. */
+export function qualityUsed() { return quality; }
 
 function host() {
   if (shared) return shared;
@@ -123,11 +130,21 @@ export class GLKit {
     return all;
   }
 
-  /** Size the canvas to w x h (or smaller, same aspect, if over maxPixels). */
+  /** 0..3: how much optional work a scene should do (see `quality`). */
+  get detail() { return quality.detail; }
+
+  /** Size the canvas for a w x h scene. maxPixels is the scene's standard
+   *  budget; the governor scales it to what this computer can hold. */
   begin(w, h, maxPixels = 2.1e6) {
-    const k = Math.min(1, Math.sqrt((maxPixels * renderScale * renderScale) / (w * h)));
+    const { scale, boost, detail } = quality;
+    const most = Math.max(w * h, Math.min(w * h * SUPERSAMPLE, MOST_PIXELS));
+    const want = Math.min(w * h, maxPixels * scale * scale) * boost;
+    const k = Math.sqrt(Math.min(want, most) / (w * h));
     const W = Math.max(2, Math.round(w * k));
     const H = Math.max(2, Math.round(h * k));
+    quality.full = want >= most && detail >= 3;
+    quality.W = W;
+    quality.H = H;
     if (this.canvas.width !== W || this.canvas.height !== H) {
       this.canvas.width = W;
       this.canvas.height = H;

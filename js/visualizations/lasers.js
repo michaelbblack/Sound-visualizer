@@ -16,11 +16,23 @@
  *
  * Five looks (sky, tunnel, fans, crossing waves, Lissajous) change every 16
  * beats, and the fixtures snap to a new position on each beat.
+ *
+ * kit.detail picks a row of TIERS: finer sheets, smoother traces, a finer
+ * smoke volume, more haze steps and a denser floor reflection. All of it is
+ * uniforms and draw counts, so a change of tier costs nothing.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit } from '../lib/glhost.js?v=6';
 
-const COLS = 384;          // points along a trace
-const ROWS = 18;           // steps from projector to trace
+const COLS = 384;          // points along a trace, at the standard tier
+const BUDGET = 1.6e6;      // standard pixel budget
+// by kit.detail. cols x rows: mesh of a sheet; refl, haze: size of those
+// buffers as a fraction of the picture; march: haze steps
+const TIERS = [
+  { cols: 288, rows: 18, refl: 3, haze: 5, march: 10 },
+  { cols: COLS, rows: 18, refl: 2, haze: 4, march: 16 },
+  { cols: 576, rows: 36, refl: 2, haze: 4, march: 20 },
+  { cols: 960, rows: 36, refl: 2, haze: 4, march: 32 },
+];
 const HIST = 64;           // stored waveforms, one per 1/60 s
 const WAVE_N = 256;
 const MAX_BEAMS = 260;
@@ -37,6 +49,9 @@ precision highp sampler3D;
 uniform vec2 uRes;
 uniform vec3 uEye;
 uniform float uTime;
+uniform int uDetail;       // 0 reduced, 1 standard, 2 high, 3 ultra
+// a skewed cut through the tiling noise does not show its short period
+const mat3 SKEW = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
 `;
 const SMOKE = `
 uniform sampler3D uNoise;
@@ -45,7 +60,13 @@ float smoke(vec3 p) {
   vec3 q = p * vec3(0.045, 0.07, 0.045);
   float a = texture(uNoise, q + vec3(0.011, -0.006, -0.017) * uTime).r;
   float b = texture(uNoise, q * 2.9 + vec3(-0.021, -0.013, 0.012) * uTime + a * 0.22).g;
-  float d = smoothstep(0.26, 0.80, a * 0.58 + b * 0.42);
+  float m = a * 0.58 + b * 0.42;
+#ifndef COARSE
+  // torn wisps, finer than the standard picture could hold
+  if (uDetail > 1) m += 0.13 * (texture(uNoise, SKEW * q * 8.7 + vec3(0.017, -0.031, 0.023) * uTime + b * 0.35).r - 0.5);
+  if (uDetail > 2) m += 0.07 * (texture(uNoise, SKEW * q.zxy * 21.0 + vec3(-0.043, -0.037, 0.029) * uTime + b * 0.6).g - 0.5);
+#endif
+  float d = smoothstep(0.26, 0.80, m);
   return 0.10 + 1.5 * d;
 }
 `;
@@ -87,7 +108,7 @@ uniform vec4 uPlaneO[2];      // origin, cos of the half angle
 uniform vec4 uPlaneD[2];      // direction, brightness
 uniform vec3 uPlaneC[2];
 uniform sampler2D uRefl;
-uniform float uMirror, uTick;
+uniform float uMirror, uTick, uLw;   // uLw: pixels per standard pixel
 uniform vec3 uColA, uColB;
 void main() {
   vec3 n = normalize(vN);
@@ -96,7 +117,7 @@ void main() {
   V /= max(dist, 1e-3);
   int m = int(vM + 0.5);         // 0 concrete, 1 steel, 2 floor, 3 marker light, 4 speaker
   float g1 = texture(uNoise, vP * 0.21).g;
-  float g2 = texture(uNoise, vP * vec3(0.9, 0.35, 0.9)).g;
+  float g2 = uDetail < 1 && uMirror > 0.5 ? 0.5 : texture(uNoise, vP * vec3(0.9, 0.35, 0.9)).g;
   float fine = 1.0 - smoothstep(10.0, 40.0, dist);
   vec3 alb = vec3(0.30, 0.31, 0.34) * (0.55 + 0.55 * g1 + 0.5 * (g2 - 0.5) * fine);
   float rough = 26.0, spec = 0.22;
@@ -114,6 +135,17 @@ void main() {
     alb *= 1.0 - 0.6 * max(e.x, e.y) * fine;
     alb *= 1.0 - 0.6 * fine * (1.0 - smoothstep(0.03, 0.055, length(abs(c) - vec2(0.55, 0.7))));
   }
+  float scuff = 1.0;
+  if (uDetail > 1 && uMirror < 0.5) {
+    // pores and scuffs, gone before they are smaller than a pixel
+    float px = length(fwidth(vP));
+    float g3 = texture(uNoise, SKEW * vP * 1.7).r - 0.5;
+    scuff += 0.55 * g3 * (1.0 - smoothstep(0.02, 0.06, px));
+    if (uDetail > 2) {
+      float g4 = texture(uNoise, SKEW * vP.zxy * 4.3 + g3).g;
+      scuff *= 1.0 - (0.32 * smoothstep(0.62, 0.9, g4) + 0.35 * (g4 - 0.5)) * (1.0 - smoothstep(0.007, 0.022, px));
+    }
+  }
   float wet = 0.0;
   if (m == 2) {
     vec2 c = abs(fract(vP.xz / 4.0) - 0.5) * 4.0;
@@ -126,6 +158,7 @@ void main() {
     n = normalize(vec3(am * 0.10, 1.0, bm * 0.10) * vec3(0.55 - 0.45 * wet, 1.0, 0.55 - 0.45 * wet));
     rough = 60.0; spec = 0.5;
   }
+  alb *= scuff;
   vec3 col = alb * mix(uColA, uColB, 0.5 + 0.5 * n.x) * 0.018;
   for (int i = 0; i < ${LIGHTS}; i++) {
     vec3 L = uLPos[i].xyz - vP;
@@ -142,7 +175,7 @@ void main() {
   for (int i = 0; i < 2; i++) {
     vec3 d = vP - uPlaneO[i].xyz;
     float a = abs(dot(d, uPlane[i].xyz));
-    float w = fwidth(dot(d, uPlane[i].xyz)) * 1.1 + 0.018;
+    float w = fwidth(dot(d, uPlane[i].xyz)) * 1.1 * uLw + 0.018;
     float ca = dot(d, uPlaneD[i].xyz) / max(length(d), 1e-3);
     float in1 = smoothstep(uPlaneO[i].w, uPlaneO[i].w + 0.05, ca);
     col += uPlaneC[i] * uPlaneD[i].w * in1 * (1.2 * exp(-a * a / (w * w)) + 0.05 * alb * 4.0 / (0.12 + a * a * 1.6));
@@ -158,11 +191,18 @@ void main() {
     vec2 off = n.xz * vec2(0.3, 1.1) / (1.0 + dist * 0.06);
     float bl = (0.004 + 0.018 * (1.0 - wet));
     vec3 rf = vec3(0.0);
-    for (int i = 0; i < 5; i++) {
-      float k = float(i) - 2.0;
-      rf += texture(uRefl, clamp(uv + off + vec2(0.18 * k * bl, k * bl), 0.002, 0.998)).rgb * (1.0 - abs(k) * 0.26);
+    // the same blur at every tier, but close taps so bright lines do not split
+    int taps = uDetail > 2 ? 17 : (uDetail > 1 ? 9 : 5);
+    float ws = 0.0;
+    // and each tap as wide as the gap to the next (uRefl has mips from tier 2)
+    float lod = uDetail > 1 ? max(log2(bl * 4.0 / float(taps - 1) * uRes.y * 0.5) - 0.6, 0.0) : 0.0;
+    for (int i = 0; i < 17; i++) {
+      if (i >= taps) break;
+      float k = float(i) * 4.0 / float(taps - 1) - 2.0, w = 1.0 - abs(k) * 0.26;
+      rf += textureLod(uRefl, clamp(uv + off + vec2(0.18 * k * bl, k * bl), 0.002, 0.998), lod).rgb * w;
+      ws += w;
     }
-    col += rf / 3.44 * F * (0.55 + 0.55 * wet);
+    col += rf / ws * F * (0.55 + 0.55 * wet);
   }
   // air swallows the far end
   col *= exp(-dist * 0.020);
@@ -177,6 +217,7 @@ uniform vec3 uApex, uCen, uR, uU;
 uniform vec4 uPar;      // wave amount, history depth, frequencies a, b
 uniform float uPh, uHead, uFlip, uLine, uPx;
 uniform int uMode;      // 0 line, 1 ring / Lissajous, 2 flat scanner
+uniform float uCols, uRows;
 out vec3 vP;
 out vec3 vN;
 out vec2 vS;
@@ -184,7 +225,15 @@ const float TAU = 6.2831853;
 float wave(float u, float s) {
   float age = (1.0 - s) * uPar.y;
   float x = uFlip > 0.5 ? 1.0 - u : u;
-  return texture(uWave, vec2(0.002 + 0.996 * x, (uHead - age + 0.5) / ${HIST}.0)).r;
+  float h = (uHead - age + 0.5) / ${HIST}.0;
+  x = 0.002 + 0.996 * x;
+  if (uDetail < 2) return texture(uWave, vec2(x, h)).r;
+  // a curve through the samples instead of straight pieces between them
+  float t = x * ${WAVE_N}.0 - 0.5, i = floor(t);
+  t -= i;
+  float a = texture(uWave, vec2((i - 0.5) / ${WAVE_N}.0, h)).r, b = texture(uWave, vec2((i + 0.5) / ${WAVE_N}.0, h)).r;
+  float c = texture(uWave, vec2((i + 1.5) / ${WAVE_N}.0, h)).r, d = texture(uWave, vec2((i + 2.5) / ${WAVE_N}.0, h)).r;
+  return b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
 }
 vec3 P(float u, float s) {
   if (uMode == 2) {
@@ -204,8 +253,8 @@ vec3 P(float u, float s) {
 }
 void main() {
   int c = gl_VertexID / 2, e = gl_VertexID % 2;
-  float u = float(c) / ${COLS - 1}.0;
-  const float du = 1.0 / ${COLS - 1}.0;
+  float u = float(c) / (uCols - 1.0);
+  const float du = 1.0 / ${COLS - 1}.0;       // reach of a tangent, not the mesh
   if (uLine > 0.5) {
     vec3 a = P(max(u - du * 1.6, 0.0), 1.0), b = P(min(u + du * 1.6, 1.0), 1.0);
     vP = P(u, 1.0);
@@ -221,7 +270,7 @@ void main() {
     gl_Position = C;
     return;
   }
-  float s0 = float(gl_InstanceID + e) / ${ROWS}.0;
+  float s0 = float(gl_InstanceID + e) / uRows;
   float s = mix(0.012, 1.0, s0);
   vP = P(u, s);
   vec3 tu = P(min(u + du * 1.5, 1.0), s) - P(max(u - du * 1.5, 0.0), s);
@@ -369,12 +418,13 @@ void main() {
 
 const QUAD = 'in vec2 vUv;\nout vec4 o;\n';
 // ---- the lit smoke filling the hall, soft enough for a quarter resolution --
-const HAZE_FS = HEAD + SMOKE + QUAD + `
+const HAZE_FS = HEAD + '#define COARSE\n' + SMOKE + QUAD + `
 uniform vec3 uRight, uUpV, uFwd;
 uniform vec2 uFov;
 uniform vec4 uLPos[${LIGHTS}];
 uniform vec3 uLCol[${LIGHTS}];
 uniform vec3 uColA, uColB;
+uniform int uMarch;
 void main() {
   vec2 s = (vUv * 2.0 - 1.0) * uFov;
   vec3 rd = normalize(uFwd + uRight * s.x + uUpV * s.y);
@@ -382,8 +432,9 @@ void main() {
   float T = clamp(min(a.x, min(a.y, a.z)), 0.1, 70.0);
   vec3 sum = vec3(0.0);
   float prev = 0.0;
-  for (int i = 0; i < 16; i++) {
-    float f = (float(i) + 0.7) / 16.0;
+  for (int i = 0; i < 32; i++) {
+    if (i >= uMarch) break;
+    float f = (float(i) + 0.7) / float(uMarch);
     float t = T * f * (0.45 + 0.55 * f), ds = t - prev;
     prev = t;
     vec3 p = uEye + rd * t;
@@ -528,33 +579,44 @@ function buildHall() {
   return new Float32Array(d);
 }
 
-// a small tiling volume of two fbm noises
-function buildNoise(N = 48) {
-  const out = new Uint8Array(N * N * N * 2);
-  const oct = [];
-  for (const f of [4, 8, 16, 6, 12, 24]) {
-    const g = new Float32Array(f * f * f);
-    for (let i = 0; i < g.length; i++) g[i] = Math.random();
-    const ax = Array.from({ length: N }, (_, i) => {
-      const x = (i / N) * f, a = Math.floor(x), t = x - a;
-      return [a, (a + 1) % f, t * t * (3 - 2 * t)];
-    });
-    oct.push({ f, g, ax });
-  }
+// A small tiling volume of two fbm noises. The finer copy holds the same field
+// with its curves resolved, and is filled a little per frame: see _fineNoise().
+const NOISE = 48;
+const FINE = 96;
+function noiseVolume(N, grids) {
   const at = ({ f, g, ax }, x, y, z) => {
     const [x0, x1, u] = ax[x], [y0, y1, v] = ax[y], [z0, z1, w] = ax[z];
     const r = (yy, zz) => { const b = (zz * f + yy) * f; return g[b + x0] + (g[b + x1] - g[b + x0]) * u; };
     const a = r(y0, z0) + (r(y1, z0) - r(y0, z0)) * v, b = r(y0, z1) + (r(y1, z1) - r(y0, z1)) * v;
     return a + (b - a) * w;
   };
-  let k = 0;
-  for (let z = 0; z < N; z++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    for (let c = 0; c < 2; c++) {
-      const v = at(oct[c * 3], x, y, z) * 0.54 + at(oct[c * 3 + 1], x, y, z) * 0.29 + at(oct[c * 3 + 2], x, y, z) * 0.17;
-      out[k++] = Math.max(0, Math.min(255, ((v - 0.5) * 1.5 + 0.5) * 255));
+  // texel centres move with the size: keep both copies in register
+  const shift = 0.5 - 0.5 * (N / NOISE);
+  const oct = grids.map(({ f, g }) => ({ f, g, ax: Array.from({ length: N }, (_, i) => {
+    const x = (((i + shift) / N) * f + f) % f, a = Math.floor(x), t = x - a;
+    return [a, (a + 1) % f, t * t * (3 - 2 * t)];
+  }) }));
+  const out = new Uint8Array(N * N * N * 2);
+  let row = 0;
+  // fill rows for up to `ms`; true once the volume is complete
+  const fill = (ms) => {
+    for (const end = performance.now() + ms; row < N * N && performance.now() < end; row++) {
+      const y = row % N, z = (row - y) / N;
+      let k = row * N * 2;
+      for (let x = 0; x < N; x++) for (let c = 0; c < 2; c++) {
+        const v = at(oct[c * 3], x, y, z) * 0.54 + at(oct[c * 3 + 1], x, y, z) * 0.29 + at(oct[c * 3 + 2], x, y, z) * 0.17;
+        out[k++] = Math.max(0, Math.min(255, ((v - 0.5) * 1.5 + 0.5) * 255));
+      }
     }
-  }
-  return { N, out };
+    return row >= N * N;
+  };
+  return { N, out, fill };
+}
+function buildNoise() {
+  const grids = [4, 8, 16, 6, 12, 24].map((f) => ({ f, g: Float32Array.from({ length: f * f * f }, () => Math.random()) }));
+  const v = noiseVolume(NOISE, grids);
+  v.fill(Infinity);
+  return { ...v, grids };
 }
 
 export class LaserHall {
@@ -597,6 +659,7 @@ export class LaserHall {
     const gl = this.k.gl, st = this.st;
     for (const m of [st.hall, st.beam, st.spr]) { gl.deleteVertexArray(m.vao); gl.deleteBuffer(m.buf); }
     gl.deleteTexture(st.noise);
+    gl.deleteTexture(st.fine);
     gl.deleteTexture(st.wave);
     this.st = null;
   }
@@ -635,16 +698,7 @@ export class LaserHall {
     const mesh = (this.mesh ||= buildHall());      // kept on the CPU for a re-entry
     const hall = mk([4, 3, 3, 3], 52, 0, mesh);
     hall.n = mesh.length / 13;
-    const { N, out } = (this.noise ||= buildNoise());
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    const noise = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_3D, noise);
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RG8, N, N, N, 0, gl.RG, gl.UNSIGNED_BYTE, out);
-    for (const e of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, e, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.bindTexture(gl.TEXTURE_3D, null);
+    const noise = this._volume(this.noise ||= buildNoise());
     const wave = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, wave);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, WAVE_N, HIST, 0, gl.RED, gl.FLOAT, new Float32Array(WAVE_N * HIST));
@@ -653,18 +707,40 @@ export class LaserHall {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     this.st = {
-      hall, noise, wave,
+      hall, noise, wave, fine: null,
       beam: mk([4, 4, 4], 48, this.beams.byteLength),
       spr: mk([4, 4], 32, this.spr.byteLength),
     };
   }
 
-  _targets(WW, HH) {
-    if (this.tg && this.tg.W === WW && this.tg.H === HH) return this.tg;
+  _volume({ N, out }) {
+    const gl = this.k.gl, tex = gl.createTexture();
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RG8, N, N, N, 0, gl.RG, gl.UNSIGNED_BYTE, out);
+    for (const e of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, e, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    return tex;
+  }
+
+  // The finer volume is made on the CPU, 1.5 ms per frame, once needed.
+  _fineNoise() {
+    if (this.st.fine) return;
+    const v = (this.noiseFine ||= noiseVolume(FINE, this.noise.grids));
+    if (v.fill(1.5)) this.st.fine = this._volume(v);
+  }
+
+  _targets(WW, HH, q) {
+    if (this.tg && this.tg.W === WW && this.tg.H === HH && this.tg.refl.n === q.refl && this.tg.haze.n === q.haze) return this.tg;
     this._freeTargets();
     const k = this.k, gl = k.gl;
     const s = n => [Math.max(2, Math.ceil(WW / n)), Math.max(2, Math.ceil(HH / n))];
-    const t = { W: WW, H: HH, refl: k.target(...s(2), { depth: true }), haze: k.target(...s(4)) };
+    const t = { W: WW, H: HH, refl: k.target(...s(q.refl), { depth: true }), haze: k.target(...s(q.haze)) };
+    t.refl.n = q.refl;
+    t.haze.n = q.haze;
     // multisampled scene, resolved into `main`; plain target if unsupported
     const main = k.target(WW, HH);
     const fmt = main.format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8;
@@ -966,7 +1042,7 @@ export class LaserHall {
     this.k.use(p, u, target);
     if (p.u.uNoise) {
       gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_3D, this.st.noise);
+      gl.bindTexture(gl.TEXTURE_3D, (this.k.detail > 1 && this.st.fine) || this.st.noise);
       gl.uniform1i(p.u.uNoise.loc, 7);
       gl.activeTexture(gl.TEXTURE0);
     }
@@ -992,16 +1068,20 @@ export class LaserHall {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
     gl.bindVertexArray(k.h.vao);
+    const q = TIERS[k.detail], base1 = TIERS[Math.min(1, k.detail)];
     for (const s of sheets) {
+      // flat or blurred: a finer mesh gains nothing there
+      let { cols, rows } = mirror || s.mode === 2 ? base1 : q;
+      if (!k.detail && (mirror || s.mode === 2)) rows /= 2;
       const su = {
         ...u, uMode: s.mode, uApex: s.apex, uCen: s.cen, uR: s.R, uU: s.U, uPar: [s.amp, s.age, s.a, s.b], uPh: s.ph % TAU,
-        uHead: this.head % HIST, uFlip: s.flip, uCol: s.col, uCol2: s.c2, uGain: s.gain, uRays: s.rays, uSpin: this.spin % TAU, uWave: st.wave, uLine: 0,
+        uHead: this.head % HIST, uFlip: s.flip, uCol: s.col, uCol2: s.c2, uGain: s.gain, uRays: s.rays, uSpin: this.spin % TAU, uWave: st.wave, uLine: 0, uCols: cols, uRows: rows,
       };
       this._use(p.sheet, su, target);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, COLS * 2, ROWS);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, cols * 2, rows);
       if (s.line) {
         gl.uniform1f(p.sheet.u.uLine.loc, 1);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, COLS * 2);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, cols * 2);
       }
     }
     if (this.nb) {
@@ -1036,7 +1116,8 @@ export class LaserHall {
       return;
     }
     const gl = k.gl, p = this.p;
-    k.begin(w, h, 1.6e6);
+    k.begin(w, h, BUDGET);
+    const q = TIERS[k.detail];
     k.audio(audio, dt);
     this._static();
     this._advance(audio, dt);
@@ -1044,7 +1125,8 @@ export class LaserHall {
       const v = k.spec[4 + i * 11] || 0;
       this.bands[i] += (v * v * 1.3 - this.bands[i]) * (1 - Math.exp(-14 * dt));
     }
-    const st = this.st, tg = this._targets(k.W, k.H);
+    const st = this.st, tg = this._targets(k.W, k.H, q);
+    if (k.detail > 1) this._fineNoise();
     const sheets = this._choreo();
     this._lights(sheets, dt);
     const cam = this._camera(k.W / k.H);
@@ -1056,11 +1138,15 @@ export class LaserHall {
 
     const [A, B] = this.cols, P = this.planes;
     const u = {
+      uDetail: k.detail, uMarch: q.march, uLw: Math.max(1, k.H / Math.sqrt(Math.min(w * h, BUDGET) * k.H / k.W)),
       uTime: this.time, uTick: (this.snap * TAU / 4) % TAU, uLPos: this.lp, uLCol: this.lc, uColA: A, uColB: B, uRefl: tg.refl,
       uPlane: P.flatMap(q => [...q.n, 0]), uPlaneO: P.flatMap(q => [...q.o, Math.cos(q.half)]),
       uPlaneD: P.flatMap(q => [...q.d, this.planeGain]), uPlaneC: P.flatMap(q => q.col),
     };
     this._scene(tg.refl, u, sheets, cam, true);
+    gl.bindTexture(gl.TEXTURE_2D, tg.refl.tex);
+    if (k.detail > 1) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, k.detail > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
     this._scene(tg.ms || tg.main, u, sheets, cam, false);
     if (tg.ms) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tg.ms.fbo);

@@ -1,23 +1,23 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=5';
-import { Autopilot } from './lib/autopilot.js?v=5';
-import { Stage } from './lib/stage.js?v=5';
-import { GLKit, setRenderScale } from './lib/glhost.js?v=5';
-import { MemeCycle } from './visualizations/gifdance.js?v=5';
-import { SpectrumCity } from './visualizations/skyline.js?v=5';
-import { LaserHall } from './visualizations/lasers.js?v=5';
-import { SolarCorona } from './visualizations/sun.js?v=5';
-import { JewelKaleidoscope } from './visualizations/kaleido.js?v=5';
-import { HarborFireworks } from './visualizations/fireworks.js?v=5';
-import { EventHorizon } from './visualizations/blackhole.js?v=5';
-import { SpectreMosaic } from './visualizations/mosaic.js?v=5';
-import { LiquidChrome } from './visualizations/chrome.js?v=5';
-import { AuroraFjord } from './visualizations/aurora.js?v=5';
-import { ParticleSwarm } from './visualizations/swarm.js?v=5';
-import { InkStorm } from './visualizations/ink.js?v=5';
-import { FractalCathedral } from './visualizations/cathedral.js?v=5';
+import { AudioEngine } from './audio.js?v=6';
+import { Autopilot } from './lib/autopilot.js?v=6';
+import { Stage } from './lib/stage.js?v=6';
+import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=6';
+import { MemeCycle } from './visualizations/gifdance.js?v=6';
+import { SpectrumCity } from './visualizations/skyline.js?v=6';
+import { LaserHall } from './visualizations/lasers.js?v=6';
+import { SolarCorona } from './visualizations/sun.js?v=6';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=6';
+import { HarborFireworks } from './visualizations/fireworks.js?v=6';
+import { EventHorizon } from './visualizations/blackhole.js?v=6';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=6';
+import { LiquidChrome } from './visualizations/chrome.js?v=6';
+import { AuroraFjord } from './visualizations/aurora.js?v=6';
+import { ParticleSwarm } from './visualizations/swarm.js?v=6';
+import { InkStorm } from './visualizations/ink.js?v=6';
+import { FractalCathedral } from './visualizations/cathedral.js?v=6';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random
@@ -89,18 +89,24 @@ navigator.mediaDevices?.addEventListener?.('devicechange', connect);
 function unlock() {
   if (mic && !mic.lost) mic.resume();
   else connect();
+  hintShown = 0;
   keepAwake();
 }
 
 const hint = $('hint');
 let hintDelay = 0;
+let hintShown = 0;       // seconds it has been up; it bows out after a while
 function updateHint(live, dt) {
   // a moment's grace, so a page that is already allowed never flashes it
   hintDelay = live ? 0 : hintDelay + dt;
   const text = live || hintDelay < 1.2 ? ''
     : mic && !mic.lost ? 'Click, tap or press any key to start listening' : problem;
-  if (hint.textContent !== text) hint.textContent = text;
-  hint.classList.toggle('hidden', !text);
+  if (hint.textContent !== text) {
+    hint.textContent = text;
+    hintShown = 0;
+  }
+  hintShown += dt;
+  hint.classList.toggle('hidden', !text || hintShown > 12);
 }
 
 // ---------- keep the display on ----------
@@ -153,7 +159,6 @@ let beats = 0;
 let clock = 0;
 let warmed = false;
 let fadeTimer = 0;
-let titleTimer = 0;
 
 function show(i) {
   const old = visualizations[current];
@@ -163,11 +168,7 @@ function show(i) {
   warmed = false;
   // clears residual frame state and hands the quality governor this
   // visualization's remembered render scale
-  stage.setKey(i);
-  $('viz-title').textContent = visualizations[i].name;
-  $('viz-title').classList.add('show');
-  clearTimeout(titleTimer);
-  titleTimer = setTimeout(() => $('viz-title').classList.remove('show'), 2200);
+  stage.setKey(visualizations[i].constructor.name);
 }
 
 /** Dip through black to wherever `pos` points; repeated skips coalesce. */
@@ -230,23 +231,52 @@ function setGain(v) {
 setGain(gain);
 $('sensitivity').addEventListener('input', (e) => setGain(Number(e.target.value)));
 
+// ---------- presentation ----------
+// The first click or key takes the whole screen (browsers allow it only
+// then). Leaving with Esc is respected: after that only F brings it back.
 const root = document.documentElement;
+let presented = false;
+const isFullscreen = () => !!document.fullscreenElement
+  || matchMedia('(display-mode: fullscreen)').matches;
+function goFullscreen() {
+  presented = true;
+  root.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+}
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen();
-  else root.requestFullscreen?.().catch(() => {});
+  else goFullscreen();
+}
+/** True if this gesture was spent on entering the presentation. */
+function present() {
+  if (presented || isFullscreen() || !root.requestFullscreen) return false;
+  goFullscreen();
+  return true;
 }
 if (!root.requestFullscreen) $('fullscreen-btn').classList.add('hidden'); // iPhone
 
+// The control bar and the cursor stay out of the picture. They appear only
+// when the pointer goes to the bottom edge of the screen, or a finger touches
+// it there, and leave again by themselves.
 let idleTimer = 0;
-function wake() {
+function wake(e) {
+  const y = e.touches ? e.touches[0].clientY : e.clientY;
+  if (y < window.innerHeight - 110) {
+    // on its way elsewhere: a cursor is useful in a window, never on a stage
+    if (!isFullscreen()) showCursor();
+    return;
+  }
   $('controls').classList.remove('faded');
+  showCursor();
+}
+function showCursor() {
   canvas.style.cursor = 'default';
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
     $('controls').classList.add('faded');
     canvas.style.cursor = 'none';
-  }, 2500);
+  }, 2000);
 }
+canvas.style.cursor = 'none';
 
 // ---------- input ----------
 $('prev-viz').addEventListener('click', previous);
@@ -259,6 +289,7 @@ $('sensitivity').addEventListener('change', (e) => e.target.blur());
 document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   unlock();
+  if (!['Escape', 'f', 'F'].includes(e.key)) present();
   switch (e.key) {
     case 'ArrowRight': case 'PageDown': case ' ': case 'Enter':
       if (!e.repeat) next();
@@ -266,8 +297,8 @@ document.addEventListener('keydown', (e) => {
     case 'ArrowLeft': case 'PageUp': case 'Backspace':
       if (!e.repeat) previous();
       break;
-    case 'ArrowUp': setGain(gain + 0.1); wake(); break;
-    case 'ArrowDown': setGain(gain - 0.1); wake(); break;
+    case 'ArrowUp': setGain(gain + 0.1); break;
+    case 'ArrowDown': setGain(gain - 0.1); break;
     case 'f': case 'F': toggleFullscreen(); break;
     case 'b': case 'B': toggleBpm(); break;
     case 'i': case 'I': toggleInfo(); break;
@@ -277,7 +308,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Click or tap the picture for the next scene, swipe for either direction.
-// The first one, if the browser is still holding sound back, only unlocks it.
+// The first one only opens the presentation (and lets the sound in).
 let down = null;
 canvas.addEventListener('pointerdown', (e) => {
   down = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, unlocks: connecting || (!!mic && !mic.live) } : null;
@@ -290,18 +321,43 @@ canvas.addEventListener('pointerup', (e) => {
   const { unlocks } = down;
   down = null;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) dx > 0 ? previous() : next();
-  else if (Math.hypot(dx, dy) < 12 && !unlocks) next();
+  else if (Math.hypot(dx, dy) < 12) {
+    if (!present() && !unlocks) next();
+  }
 });
 document.addEventListener('click', unlock);
 document.addEventListener('touchend', unlock);
 for (const ev of ['mousemove', 'touchstart']) document.addEventListener(ev, wake, { passive: true });
-wake();
 
 // ---------- render loop ----------
+// Screens that refresh faster than about 80 times a second get every second
+// (or third) refresh: an even 60 looks smoother than a wandering 60 to 120,
+// and leaves twice the time per frame to spend on fidelity.
+const pace = { last: 0, prev: 0, refresh: 1 / 60, seen: [], base: 1 / 60 };
+const FASTEST = 1 / 80;
+function paced(ts) {
+  const gap = ts - pace.prev;
+  pace.prev = ts;
+  if (gap > 0.002 && gap < 0.1) pace.seen.push(gap);
+  if (pace.seen.length >= 60) {
+    // the display's interval is the shortest one commonly seen
+    const r = pace.seen.sort((a, b) => a - b)[6];
+    pace.seen = [];
+    pace.refresh = Math.min(1 / 59, r);
+    pace.base = pace.refresh * Math.max(1, Math.ceil((FASTEST / pace.refresh) - 0.05));
+  }
+  if (ts - pace.last < FASTEST - pace.refresh * 0.05) return false;
+  pace.last = ts;
+  return true;
+}
+
 let lastT = performance.now() / 1000;
-function frame() {
+function frame(ts) {
   requestAnimationFrame(frame);
+  if (!paced(ts / 1000)) return;
   const now = performance.now() / 1000;
+  const raw = Math.max(0.001, ts / 1000 - (frame.ts || ts / 1000 - 1 / 60));
+  frame.ts = ts / 1000;
   const dt = Math.min(0.1, Math.max(0.001, now - lastT));
   lastT = now;
 
@@ -336,8 +392,8 @@ function frame() {
     $('bpm-display').style.opacity = String(0.55 + Math.min(0.45, audio.bpmConfidence));
   }
 
-  stage.tick(dt);
-  setRenderScale(stage.renderScale);
+  stage.tick(raw, pace.base, qualityUsed().full);
+  setQuality(stage.quality);
   const viz = visualizations[current];
   const ctx = stage.ctx;
   ctx.save();
@@ -370,7 +426,9 @@ function frame() {
   stage.present(viz.fx, now);
   if (infoVisible) {
     const i = stage.info();
-    $('info-display').textContent = `${i.display} · render ${Math.round(i.scale * 100)}% · ${i.fps} fps`;
+    const q = qualityUsed();
+    $('info-display').textContent =
+      `screen ${i.display} · drawn ${q.W ? `${q.W}x${q.H}` : i.scene} · quality ${i.level}/${i.levels} · ${i.fps} fps`;
   }
 }
 requestAnimationFrame(frame);

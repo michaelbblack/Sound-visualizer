@@ -15,14 +15,24 @@
  * outwards and bass drives the polar jets. The sky (Milky Way, dust, nebulae)
  * is baked once as densities and coloured live; stars are drawn per pixel so
  * they stay sharp however much they are lensed. Dust streaks past the lens.
+ *
+ * kit.detail sets the length of an integration step, the finest structure in
+ * the disc and how much dust there is. From tier 2 on, larger sky and disc
+ * maps are baked a slice per frame and take over when they are complete.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit } from '../lib/glhost.js?v=6';
 
 const WAVES = 5;
-const DUST = 300;
-const SKY = 2048;      // octahedral sky map
-const STRIPS = 16;     // baked in slices, one per frame
-const TILE = 1024;
+const BUDGET = 1.9e6;  // standard pixel budget
+// Maps are baked in slices, one per frame. `extra`: octaves added
+const SKY = { size: 2048, strips: 16, extra: 0 };      // octahedral sky map
+const SKY_HI = { size: 4096, strips: 128, extra: 1 };
+const TILE = { size: 1024, strips: 1, extra: 0 };      // disc turbulence
+const TILE_HI = { size: 2048, strips: 32, extra: 2 };
+// by kit.detail: integration step (radians), dust motes
+const TIERS = [{ step: 0.135, dust: 300 }, { step: 0.115, dust: 300 }, { step: 0.090, dust: 390 }, { step: 0.066, dust: 480 }];
+const SWEEP = 8.74;    // how far round a ray is followed
+const MAX_STEPS = 136;
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -46,6 +56,7 @@ vec3 hash3(ivec3 p) { return vec3(pcg(uvec3(p + 32768))) / 4294967295.0; }
 // tileable turbulence for the disc. x runs along the orbit, y across it.
 // r = broad streaks, g = clouds, b = fine threads, a = knots
 const TILE_FRAG = `${HEAD}${HASH}
+uniform int uExtra;
 float vn(vec2 p, ivec2 per, int seed) {
   vec2 f = fract(p);
   ivec2 i = ivec2(floor(p));
@@ -58,6 +69,12 @@ float fbm(vec2 uv, ivec2 per, int seed) {
   float s = 0.0, a = 0.5;
   for (int i = 0; i < 5; i++) {
     s += a * vn(uv * vec2(per), per, seed + i);
+    per *= 2; a *= 0.5;
+  }
+  // finer still, about a mean of zero so nothing coarser changes
+  for (int i = 5; i < 7; i++) {
+    if (i >= 5 + uExtra) break;
+    s += a * (vn(uv * vec2(per), per, seed + i) - 0.5);
     per *= 2; a *= 0.5;
   }
   return s / 0.96875;
@@ -75,6 +92,7 @@ void main() {
 
 // the sky as densities: r = Milky Way glow, g = dust, b / a = two nebulae
 const SKY_FRAG = `${HEAD}${HASH}
+uniform int uExtra;
 float vn(vec3 p) {
   vec3 f = fract(p);
   ivec3 i = ivec3(floor(p));
@@ -92,6 +110,7 @@ float fbm(vec3 p, int n) {
     s += a * vn(p); w += a;
     p = R * p * 2.03 + 7.1; a *= 0.63;
   }
+  if (uExtra > 0 && n > 4) s += a * (vn(p) - 0.5);
   return s / w;
 }
 float ridged(vec3 p, int n) {
@@ -101,6 +120,10 @@ float ridged(vec3 p, int n) {
     float v = 1.0 - abs(vn(p) * 2.0 - 1.0);
     s += a * v * v; w += a;
     p = R * p * 2.07 + 3.7; a *= 0.66;
+  }
+  if (uExtra > 0) {
+    float v = 1.0 - abs(vn(p) * 2.0 - 1.0);
+    s += a * (v * v - 0.42);
   }
   return s / w;
 }
@@ -135,6 +158,10 @@ uniform vec2 uRes;
 uniform sampler2D uSky, uTile, uAudio;
 uniform vec3 uCam, uRight, uUp, uFwd;
 uniform float uFocal, uSkyOn, uGain, uKick, uBass, uTreb, uTw;
+uniform float uStep;            // integration step
+uniform float uSkyN;            // texels of the sky map per radian
+uniform float uFine;            // 0..1, extra filaments in the disc
+uniform float uStdY;            // picture height at the standard tier, at most uRes.y
 uniform vec4 uSpin;             // rigid turn, shear phase 0..1, cycle ids of the two layers
 uniform vec2 uWave[${WAVES}];   // radius, strength
 uniform vec3 uHot, uMid, uCool, uNebA, uNebB, uMilk, uJetC;
@@ -143,7 +170,6 @@ uniform vec2 uJet;              // strength, knot phase
 const float TAU = 6.2831853;
 const float PI = 3.14159265;
 const float RIN = 2.55, ROUT = 15.5;
-const float DP = 0.115;
 
 float erfa(float x) {
   x = clamp(x, -3.5, 3.5);
@@ -171,7 +197,7 @@ vec3 ramp(float t) {
 }
 
 // one sheet of the disc: x = emission, y = density
-vec2 sheet(vec2 p, vec2 gx, vec2 gy, float lift) {
+vec2 sheet(vec2 p, vec2 gx, vec2 gy, float lift, bool fine) {
   float r = max(length(p), 0.5);
   vec2 er = p / r, et = vec2(-er.y, er.x);
   float th = atan(p.y, p.x) / TAU;
@@ -189,6 +215,23 @@ vec2 sheet(vec2 p, vec2 gx, vec2 gy, float lift) {
     float sh = om * 1.5 / r * (ph - 0.5) * N / V;
     s += w * textureGrad(uTile, q, dx + vec2(dx.y * sh, 0.0), dy + vec2(dy.y * sh, 0.0));
   }
+  if (uFine > 0.0 && fine) {
+    // filaments between the filaments, gone before they reach a pixel
+    float ph = fract(uSpin.y), w = 1.0 - abs(ph * 2.0 - 1.0), n = 0.0;
+    vec2 k = vec2(3.0, 5.0);
+    float fade = uFine * (1.0 - smoothstep(0.10, 0.45, length(vec2(dx.y, dy.y)) * k.y * 22.0));
+    if (fade > 0.0) {
+      for (int i = 0; i < 2; i++) {
+        float p2 = i == 0 ? ph : fract(ph + 0.5);
+        float id = i == 0 ? uSpin.z : uSpin.w;
+        float sh = om * 1.5 / r * (p2 - 0.5) * N / V;
+        vec2 q = vec2((th - uSpin.x - om * (p2 - 0.5)) * N + id * 0.381 + lift * 0.7, r * V + id * 0.237 + lift);
+        n += (i == 0 ? w : 1.0 - w) * (textureGrad(uTile, q * k + 0.37, (dx + vec2(dx.y * sh, 0.0)) * k, (dy + vec2(dy.y * sh, 0.0)) * k).r - 0.5);
+      }
+      s.r *= 1.0 + 0.55 * n * fade;
+      s.b *= 1.0 + 0.90 * n * fade;
+    }
+  }
   float fw = min(length(vec2(dot(gx, er), dot(gy, er))), 1.6);
   float edge = smoothstep(RIN - 0.05 - fw, RIN + 0.55 + fw, r) * (1.0 - smoothstep(8.0, ROUT, r + (s.g - 0.5) * 4.0));
   float den = (0.10 + 0.95 * s.r) * (0.25 + 1.05 * s.g);
@@ -205,10 +248,10 @@ vec4 disc(vec3 p, vec3 dir, vec3 gx, vec3 gy, float order) {
   float ny = max(abs(dir.y), 0.10);
   vec2 slope = dir.xz / ny;
   float H = 0.05 + 0.022 * r;
-  vec2 s = sheet(p.xz, gx.xz, gy.xz, 0.0);
+  vec2 s = sheet(p.xz, gx.xz, gy.xz, 0.0, order < 0.5);
   if (order < 0.5) {
-    vec2 a = sheet(p.xz - slope * H, gx.xz, gy.xz, 0.31);
-    vec2 b = sheet(p.xz + slope * H, gx.xz, gy.xz, 0.67);
+    vec2 a = sheet(p.xz - slope * H, gx.xz, gy.xz, 0.31, true);
+    vec2 b = sheet(p.xz + slope * H, gx.xz, gy.xz, 0.67, false);
     s = vec2(a.x * 0.62 + s.x * 0.62 * exp(-a.y * 0.7) + b.x * 0.62 * exp(-(a.y + s.y) * 0.7), (a.y + s.y + b.y) * 0.5);
   }
   // orbital speed, beaming and redshift
@@ -241,7 +284,7 @@ vec4 skyMap(vec3 d, float foot) {
   d /= abs(d.x) + abs(d.y) + abs(d.z);
   vec2 e = d.xy;
   if (d.z < 0.0) e = (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
-  vec4 s = textureLod(uSky, e * 0.5 + 0.5, clamp(log2(foot * ${(SKY / 2.6).toFixed(1)}), 0.0, 6.0));
+  vec4 s = textureLod(uSky, e * 0.5 + 0.5, clamp(log2(foot * uSkyN), 0.0, 6.0));
   return s * s;
 }
 
@@ -258,7 +301,7 @@ vec3 stars(vec3 d, float N, int seed, float size, float foot, float dens, float 
   vec3 h2 = hash3(ivec3(c.yx + 977, seed * 8 + face));
   if (h.z > dens) return vec3(0.0);
   float sz = max(size, foot * 0.75);
-  float mg = min(sz * N * 2.4, 0.45);
+  float mg = min(max(size, foot * 0.75 * uRes.y / uStdY) * N * 2.4, 0.45);   // the same place at every resolution
   vec2 s = vec2(c) + mg + (1.0 - 2.0 * mg) * h.xy;
   vec2 dl = (q - s) / N * m;
   float x = dot(dl, dl) / (sz * sz);
@@ -283,7 +326,7 @@ vec3 sky(vec3 d, float foot) {
   c += mix(uCool, uNebB, 0.4) * s.g * (s.r + s.a) * 0.10;
   c *= 0.85 + 0.35 * uBass;
   float dn = clamp(0.35 + 1.1 * s.r, 0.0, 1.0);
-  float px = 0.75 / (uRes.y * uFocal * 0.5);
+  float px = 0.75 / (uStdY * uFocal * 0.5);        // stars keep their size on a sharper picture
   float st = max(px, 0.00065);
   vec3 q = stars(d, 150.0, 1, st, foot, dn * 0.7, 0.30)
          + stars(d, 74.0, 2, st * 1.05, foot, dn * 0.55, 0.6)
@@ -315,7 +358,10 @@ void main() {
   float fEnd = 0.0, f = 0.0;
   vec3 p0 = uCam;
   float acc = -u + 1.5 * u * u;
-  for (int i = 0; i < 76; i++) {
+  float DP = uStep;
+  int steps = int(ceil(${SWEEP.toFixed(2)} / DP - 0.01));
+  for (int i = 0; i < ${MAX_STEPS}; i++) {
+    if (i >= steps) break;
     float u1 = u + v * DP + 0.5 * acc * DP * DP;
     float acc1 = -u1 + 1.5 * u1 * u1;
     float v1 = v + 0.5 * (acc + acc1) * DP;
@@ -428,7 +474,7 @@ precision highp float;
 precision highp int;
 uniform vec2 uRes;
 uniform vec3 uCam, uRight, uUp, uFwd, uVel, uDrift;
-uniform float uFocal;
+uniform float uFocal, uStdY, uDust;
 out vec2 vQ;
 out float vA;
 ${HASH}
@@ -450,10 +496,11 @@ void main() {
   vec2 d = sb - sa;
   float l = length(d);
   d = l > 1e-5 ? d / l : vec2(1.0, 0.0);
-  float wd = max((0.0010 + 0.0022 * h2.x * h2.x) / A.z * uFocal, 1.0 / uRes.y);
+  float wd = max((0.0010 + 0.0022 * h2.x * h2.x) / A.z * uFocal, 1.0 / uStdY);
   vec2 s = mix(sa - d * wd, sb + d * wd, q.x) + vec2(-d.y, d.x) * wd * q.y;
   float edge = 1.0 - smoothstep(0.30, 0.48, max(abs(p.x), max(abs(p.y), abs(p.z))) / BOX);
   vA = edge * smoothstep(0.35, 1.2, A.z) * (0.15 + 0.85 * h2.y * h2.y) / (1.0 + l / wd * 0.03);
+  vA *= clamp(uDust - float(id), 0.0, 1.0) * (id < ${TIERS[1].dust} ? 1.0 : 0.55);   // extra motes fade in one by one
   gl_Position = vec4(s.x / asp, s.y, 0.0, 1.0);
 }`;
 const DUST_FRAG = `#version 300 es
@@ -496,8 +543,10 @@ export class EventHorizon {
     this.drift = [0, 0, 0];
     this.cam = null;
     this.vel = [0, 0, 0];
-    this.strip = 0;
+    this.maps = {};
     this.skyOn = 0;
+    this.stepNow = this.dustNow = 0;
+    this.fine = 0;
   }
 
   warm() {
@@ -511,44 +560,52 @@ export class EventHorizon {
 
   release() {
     if (!this.gl?.ok) return;
-    this.gl.free(this.sky);
-    this.gl.free(this.tile);
-    this.sky = this.tile = null;
-    this.strip = 0;
+    for (const m of Object.values(this.maps)) this.gl.free(m.t);
+    this.maps = {};
     this.skyOn = 0;
+    this.stepNow = this.dustNow = this.fine = 0;
   }
 
-  _mips(target, wrapMode) {
+  _mips(target, aniso) {
     const gl = this.gl.gl;
     gl.bindTexture(gl.TEXTURE_2D, target.tex);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    if (wrapMode) {
+    if (aniso) {
       const an = gl.getExtension('EXT_texture_filter_anisotropic');
-      if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(aniso, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
     }
   }
 
-  _bake() {
+  // One slice of a map. True once the map is ready to use.
+  _slice(name, prog, def, wrapMode, aniso) {
     const k = this.gl;
     const gl = k.gl;
-    if (!this.tile) {
-      this.tile = k.target(TILE, TILE, { format: 'rgba8', wrap: 'repeat' });
-      k.pass(this.pTile, {}, this.tile);
-      this._mips(this.tile, true);
-    }
-    if (!this.sky) {
-      this.sky = k.target(SKY, SKY, { format: 'rgba8' });
-      this.strip = 0;
-    }
-    if (this.strip < STRIPS) {
-      const n = SKY / STRIPS;
-      gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(0, this.strip * n, SKY, n);
-      k.pass(this.pSky, {}, this.sky);
-      gl.disable(gl.SCISSOR_TEST);
-      if (++this.strip === STRIPS) this._mips(this.sky, false);
-    }
+    const m = (this.maps[name] ||= { t: k.target(def.size, def.size, { format: 'rgba8', wrap: wrapMode }), at: 0, texels: def.size });
+    if (m.at >= def.strips) return true;
+    const n = def.size / def.strips;
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, m.at * n, def.size, n);
+    k.pass(prog, { uExtra: def.extra }, m.t);
+    gl.disable(gl.SCISSOR_TEST);
+    if (++m.at < def.strips) return false;
+    this._mips(m.t, aniso);
+    return true;
+  }
+
+  // The finer maps hold the same picture: swapping is only a gain in
+  // sharpness. Once made they serve every tier, and the first ones are freed.
+  _bake() {
+    const k = this.gl;
+    const M = this.maps;
+    const finer = k.detail > 1 && k.gl.getParameter(k.gl.MAX_TEXTURE_SIZE) >= SKY_HI.size;
+    const take = (from, to) => { k.free(M[to].t); M[to] = M[from]; M[to].final = true; delete M[from]; };
+    if (!M.tile?.final) this._slice('tile', this.pTile, TILE, 'repeat', 8);
+    if (!M.sky?.final && !this._slice('sky', this.pSky, SKY, 'clamp', 0)) return;
+    if (!finer) return;
+    if (!M.tile.final) {
+      if (this._slice('tileHi', this.pTile, TILE_HI, 'repeat', 16)) take('tileHi', 'tile');
+    } else if (!M.sky.final && this._slice('skyHi', this.pSky, SKY_HI, 'clamp', 0)) take('skyHi', 'sky');
   }
 
   draw({ ctx, audio, w, h, dt }) {
@@ -563,17 +620,30 @@ export class EventHorizon {
       return;
     }
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
-    k.begin(w, h, 1.9e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
     this._bake();
-    if (this.strip >= STRIPS) this.skyOn = Math.min(1, this.skyOn + dt * 1.6);
+    if (this.maps.sky.final || this.maps.sky.at >= SKY.strips) this.skyOn = Math.min(1, this.skyOn + dt * 1.6);
     const U = this._simulate(audio, dt, k.spec);
+    // tiers glide into each other: a shorter step bends light a hair less
+    const q = TIERS[k.detail];
+    const m = this.stepNow ? 1 - Math.exp(-3 * dt) : 1;
+    this.stepNow += (q.step - this.stepNow) * m;
+    this.dustNow += (q.dust - this.dustNow) * m;
+    this.fine += ((k.detail > 1 ? (k.detail > 2 ? 1 : 0.6) : 0) - this.fine) * m;
+    if (this.fine < 0.004) this.fine = 0;
+    if (Math.abs(q.step - this.stepNow) < 1e-4) this.stepNow = q.step;
+    U.uStep = this.stepNow;
+    U.uDust = this.dustNow;
+    U.uFine = this.fine;
+    U.uSkyN = this.maps.sky.texels / 2.6;
+    U.uStdY = Math.min(k.H, Math.sqrt(Math.min(w * h, BUDGET) * k.H / k.W));
     k.pass(this.pScene, U, null);
     const gl = k.gl;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
     k.use(this.pDust, U, null);
-    gl.drawArrays(gl.TRIANGLES, 0, DUST * 6);
+    gl.drawArrays(gl.TRIANGLES, 0, Math.ceil(this.dustNow) * 6);
     gl.blendFunc(gl.ONE, gl.ZERO);
     gl.disable(gl.BLEND);
     k.blit(ctx, w, h);
@@ -657,7 +727,7 @@ export class EventHorizon {
     const c = RIGS[n].map((a, j) => blend(a, RIGS[(n + 1) % RIGS.length][j], m));
 
     return {
-      uSky: this.sky, uTile: this.tile, uSkyOn: smooth(this.skyOn),
+      uSky: this.maps.sky.t, uTile: this.maps.tile.t, uSkyOn: smooth(this.skyOn),
       uCam: cam, uRight: right, uUp: up, uFwd: f, uFocal: 1.55 + 0.02 * this.kick,
       uGain: 1 / this.gain, uKick: this.kick, uBass: this.bass, uTreb: this.treb, uTw: P.tw,
       uSpin: [P.spin, P.shear, this.cyc[0], this.cyc[1] + 0.5], uWave: this.uWave,

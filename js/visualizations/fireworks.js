@@ -14,8 +14,11 @@
  * the lights strung along the bridge. The bursts light the smoke they leave
  * behind, the clouds and the city, and the lot is mirrored in the water: a
  * facet per wave plus a fan of taps for the ripples too small to see.
+ *
+ * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
+ * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;
@@ -30,7 +33,14 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 `;
+const BUDGET = 1.7e6; // pixels drawn as standard
+const FINE = 1024;    // noise tile for the high tiers (512 as standard)
+const STARS = [0.75, 1, 1.25, 1.6];   // stars per shell, by tier
+const FOUNTAIN = [0.75, 1, 1.3, 1.6]; // and in the fountains
+
 const FRAG = `${HEAD}in vec2 vUv;
+uniform float uQ;         // fidelity: 0 reduced, 1 standard, 2 high, 3 ultra; any value between
+float tier(float n) { return clamp(uQ - n + 1.0, 0.0, 1.0); }   // 1 once tier n is reached
 out vec4 o;
 const float HOR = ${HOR.toFixed(3)};
 `;
@@ -94,9 +104,13 @@ void main() {
   q1 += warp * 0.10;
   vec2 q2 = p * vec2(1.13, 1.41) + vec2(uDrift.y, 0.77) + warp * 0.16;
   float n1 = nz(q1), n2 = textureLod(uNoise, q2, 0.0).g;
-  float n = n1 * 0.62 + n2 * 0.38;
+  float n = n1 * 0.62 + n2 * 0.38, nf = n;
+  if (uQ > 1.0) {                                      // wisps
+    nf += tier(2.0) * 0.085 * (textureLod(uNoise, p * vec2(3.3, 3.9) + vec2(uDrift.y, 0.13) + warp * 0.5, 0.0).g - 0.5);
+    nf += tier(3.0) * 0.045 * (textureLod(uNoise, p.yx * vec2(8.1, 7.3) + vec2(0.4, uDrift.y) + n * 0.4, 0.0).g - 0.5);
+  }
   // a bank that builds up low over the water, thinning with height
-  float bank = smoothstep(0.46, 0.78, n) * uBank * (0.30 + 0.9 * exp(-p.y * 3.2));
+  float bank = smoothstep(0.46, 0.78, nf) * uBank * (0.30 + 0.9 * exp(-p.y * 3.2));
   float d = bank;
   for (int i = 0; i < ${PUFFS}; i++) {
     vec4 u = uPuff[i];
@@ -107,7 +121,7 @@ void main() {
     float r = sqrt(r2 + 1e-4);
     // spent stars leave legs of smoke pointing away from the burst
     float leg = textureLod(uNoise, vec2(atan(v.y, v.x + 1e-5) * 0.6366198 + uPuffS[i], r * 0.10 + uPuffS[i] * 1.7), 0.0).g;
-    float body = (1.0 - smoothstep(0.15, 1.5, r)) * smoothstep(0.30, 0.66, n * 0.62 + leg * 0.42 + 0.05);
+    float body = (1.0 - smoothstep(0.15, 1.5, r)) * smoothstep(0.30, 0.66, nf * 0.62 + leg * 0.42 + 0.05);
     d += u.w * body;
   }
   d *= smoothstep(-0.015, 0.05, p.y);
@@ -115,6 +129,8 @@ void main() {
   for (int i = 0; i < ${LIGHTS}; i++) {
     vec4 u = uLit[i];
     if (u.w < 0.5) continue;
+    float dim = i < 8 ? 1.0 : tier(1.0);               // sorted: these are the faintest
+    if (dim <= 0.0) break;
     vec2 v = u.xy - p;
     float r2 = dot(v, v) / (u.z * u.z);
     float fall = 1.0 / (1.0 + 3.0 * r2 + 4.0 * r2 * r2);
@@ -122,7 +138,12 @@ void main() {
     // cheap self shadowing: is it thicker towards the light?
     vec2 st = v / (sqrt(dot(v, v)) + 0.03) * 0.030;
     float t = nz(q1 + st * vec2(0.42, 0.62) * 1.6) * 0.62 + textureLod(uNoise, q2 + st * vec2(1.13, 1.41), 0.0).g * 0.38;
-    L += uLitC[i] * fall * clamp(1.0 + (n - t) * 14.0, 0.08, 2.8);
+    if (uQ > 2.0 && fall > 0.03) {                     // and thicker further in?
+      vec2 s2 = st * 2.4;
+      float t2 = nz(q1 + s2 * vec2(0.42, 0.62) * 1.6) * 0.62 + textureLod(uNoise, q2 + s2 * vec2(1.13, 1.41), 0.0).g * 0.38;
+      t = mix(t, t * 0.65 + t2 * 0.35, tier(3.0));
+    }
+    L += uLitC[i] * dim * fall * clamp(1.0 + (n - t) * 14.0, 0.08, 2.8);
   }
   float a = 1.0 - exp(-d * 1.1);
   o = vec4(L * a, a * 0.55);
@@ -134,7 +155,9 @@ uniform vec2 uRes;
 uniform sampler2D uNoise, uSmoke, uAudio;
 uniform vec4 uDrift;
 uniform vec3 uAmb, uAmbL, uAmbR, uC0, uC1;
-uniform float uPan, uTw, uKick, uLive;
+uniform float uPan, uTw, uKick, uLive, uNl;
+uniform float uPt;        // the size of a standard pixel: points of light keep it at any resolution
+uniform float uDim;       // drawn smaller than standard they come out larger, so dimmer
 float h1(float n) {
   uint x = uint(int(n) + 40000) * 747796405u + 2891336453u;
   x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
@@ -159,13 +182,24 @@ vec4 city(vec2 p, float w, float seed, float hmax, vec3 amb, float aa, float x0,
   // aerials with a red lamp
   float spire = step(0.82, r) * env;
   float ah = h * 1.32;
-  float ant = spire * line(abs(x - wd * 0.5), aa * 0.35, aa) * line(p.y - ah, 0.0, aa) * step(h * 0.5, p.y);
+  float ant = spire * line(abs(x - wd * 0.5), uPt * 0.35, aa) * line(p.y - ah, 0.0, aa) * step(h * 0.5, p.y);
   vec3 c = amb * (0.06 + 0.16 * smoothstep(0.0, hmax, p.y)) * (x < wd * 0.4 ? 1.35 : 0.8) + vec3(0.003, 0.0035, 0.010);
   // windows
   vec2 g = vec2(max(wd / max(floor(wd / 0.0042), 1.0), 1e-4), 0.0056);
   vec2 k = floor(vec2(x, p.y) / g), f = fract(vec2(x, p.y) / g);
   float lit = h21(k + vec2(id * 31.0 + seed, 0.0));
-  float on = step(0.60 + 0.25 * r3, lit) * step(0.2, f.x) * step(f.x, 0.8) * step(0.25, f.y) * step(f.y, 0.72);
+  float on = step(0.60 + 0.25 * r3, lit);
+  float glass = step(0.2, f.x) * step(f.x, 0.8) * step(0.25, f.y) * step(f.y, 0.72);
+  if (uQ > 1.0) {
+    // clean edges, and once a window is several pixels wide, a room behind it
+    vec2 px = aa / g;
+    vec2 e = clamp((vec2(0.30, 0.235) - abs(f - vec2(0.5, 0.485))) / px + 0.5, 0.0, 1.0);
+    float see = 1.0 - smoothstep(0.10, 0.20, max(px.x, px.y));
+    float hr = fract(lit * 517.3);
+    float room = (0.72 + 0.62 * smoothstep(0.25, 0.72, f.y)) * (1.0 - 0.5 * step(0.5, hr) * clamp((0.03 - abs(f.x - 0.5)) / px.x + 0.5, 0.0, 1.0));
+    glass = mix(glass, e.x * e.y * mix(1.0, room, see), tier(2.0));
+  }
+  on *= glass;
   on *= step(p.y, top - 0.004) * step(0.0, x) * step(x, wd);
   vec3 wc = mix(vec3(1.0, 0.58, 0.24), vec3(0.62, 0.78, 1.0), step(0.75, h21(k.yx + id)));
   c += wc * on * (0.14 + 0.95 * lit * lit * r2);
@@ -173,8 +207,8 @@ vec4 city(vec2 p, float w, float seed, float hmax, vec3 amb, float aa, float x0,
   c += mix(uC0, uC1, r2) * step(0.6, r3) * step(0.1, hmax) * exp(-max(top - p.y, 0.0) * 55.0) * (0.22 + 0.35 * uKick);
   float cov = max(m, ant);
   c = mix(vec3(0.01, 0.01, 0.02) + amb * 0.1, c, m);
-  float lamp = spire * exp(-dot(vec2(x - wd * 0.5, p.y - ah), vec2(x - wd * 0.5, p.y - ah)) / (aa * aa * 1.6));
-  c += vec3(1.4, 0.08, 0.04) * lamp;
+  float lamp = spire * exp(-dot(vec2(x - wd * 0.5, p.y - ah), vec2(x - wd * 0.5, p.y - ah)) / (uPt * uPt * 1.6));
+  c += vec3(1.4, 0.08, 0.04) * lamp * uDim;
   return vec4(max(cov, lamp), c);
 }
 
@@ -191,8 +225,10 @@ void main() {
   sky += vec3(0.21, 0.058, 0.075) * exp(-y * 10.0) * (0.35 + 0.65 * west);
   sky += vec3(0.048, 0.016, 0.085) * exp(-y * 4.2) * (0.4 + 0.6 * west);
   // stars
-  for (int i = 0; i < 2; i++) {
-    float s = i == 0 ? 46.0 : 88.0;
+  for (int i = 0; i < 3; i++) {
+    float dust = i < 2 ? 1.0 : 0.5 * tier(2.0);        // a third, fainter layer
+    if (dust <= 0.0) break;
+    float s = i == 0 ? 46.0 : i == 1 ? 88.0 : 151.0;
     vec2 q = p * s + float(i) * 17.3, c = floor(q);
     float r = h21(c + 200.0);
     if (r > 0.90) {
@@ -200,14 +236,15 @@ void main() {
       float dd = length(q - c - at) / s;
       float tw = 0.72 + 0.28 * sin(uTw * (1.0 + floor(r * 40.0 - 36.0)) + r * 900.0);
       float m = (r - 0.90) * 10.0;
-      sky += mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.85, 0.7), h21(c + 5.0)) * exp(-dd * dd / (aa * aa * (0.45 + 0.5 * m * m))) * (0.03 + 0.6 * m * m * m * m) * tw * smoothstep(0.04, 0.30, y);
+      sky += mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.85, 0.7), h21(c + 5.0)) * dust * uDim * exp(-dd * dd / (uPt * uPt * (0.45 + 0.5 * m * m))) * (0.03 + 0.6 * m * m * m * m) * tw * smoothstep(0.04, 0.30, y);
     }
   }
   // thin high cloud, stretched towards the horizon
   vec2 cp = vec2(p.x * 0.55, 0.16 / (y + 0.16)) ;
   float c1 = textureLod(uNoise, cp * vec2(0.55, 1.05) + vec2(uDrift.z, 0.2), 0.0).r;
-  float c2 = textureLod(uNoise, cp * vec2(1.5, 3.4) + vec2(uDrift.x, 0.6), 1.0).g;
-  float cl = smoothstep(0.42, 0.78, c1 * 0.68 + c2 * 0.32) * smoothstep(0.02, 0.12, y);
+  float c2 = textureLod(uNoise, cp * vec2(1.5, 3.4) + vec2(uDrift.x, 0.6), 1.0 + uNl).g;
+  float cf = uQ > 1.0 ? tier(2.0) * 0.07 * (textureLod(uNoise, cp * vec2(4.3, 8.9) + vec2(uDrift.y, 0.3), 1.0 + uNl).g - 0.5) * smoothstep(0.05, 0.25, y) : 0.0;
+  float cl = smoothstep(0.42, 0.78, c1 * 0.68 + c2 * 0.32 + cf) * smoothstep(0.02, 0.12, y);
   vec3 cloudC = mix(vec3(0.012, 0.011, 0.040), vec3(0.15, 0.048, 0.080), exp(-y * 5.5) * (0.4 + 0.6 * west)) + amb * 0.07;
   sky = mix(sky, cloudC, cl * 0.72);
   vec3 col = sky;
@@ -270,18 +307,18 @@ void main() {
   // road lamps, cable lamps, tower beacons
   float lampx = abs(fract(bx / 0.021) - 0.5) * 0.021;
   float la = lampx * lampx + (y - deck - 0.004) * (y - deck - 0.004);
-  col += vec3(1.0, 0.62, 0.28) * bridge * (exp(-la / (aa * aa * 0.9)) * 1.2 + exp(-la * 60000.0) * 0.12);
+  col += vec3(1.0, 0.62, 0.28) * bridge * (exp(-la / (uPt * uPt * 0.9)) * 1.2 * uDim + exp(-la * 60000.0) * 0.12);
   float cb = abs(fract(bx / 0.0125) - 0.5) * 0.0125;
-  col += mix(vec3(1.0, 0.8, 0.55), uC0, 0.35) * bridge * step(ax, span + 0.24) * exp(-(cb * cb + dc * dc) / (aa * aa * 0.7)) * 0.8;
+  col += mix(vec3(1.0, 0.8, 0.55), uC0, 0.35) * bridge * step(ax, span + 0.24) * exp(-(cb * cb + dc * dc) / (uPt * uPt * 0.7)) * 0.8 * uDim;
   float tb = dt * dt + (y - tw - 0.003) * (y - tw - 0.003);
-  col += vec3(1.6, 0.10, 0.05) * (exp(-tb / (aa * aa * 1.6)) + 0.25 * exp(-tb * 9000.0)) * (0.55 + 0.45 * sin(uTw * 3.0));
+  col += vec3(1.6, 0.10, 0.05) * (exp(-tb / (uPt * uPt * 1.6)) * uDim + 0.25 * exp(-tb * 9000.0)) * (0.55 + 0.45 * sin(uTw * 3.0));
 
   // quayside lamps and the haze that glows above them
   float qx = p.x + uPan * 0.52;
   float qd = abs(fract(qx / 0.019) - 0.5) * 0.019;
   float ql = qd * qd + (y - 0.0045) * (y - 0.0045);
   float qr = h1(floor(qx / 0.019) + 900.0);
-  col += mix(vec3(1.0, 0.56, 0.2), vec3(0.6, 0.85, 1.0), step(0.8, qr)) * exp(-ql / (aa * aa * 1.1 + 1e-7)) * (0.4 + qr);
+  col += mix(vec3(1.0, 0.56, 0.2), vec3(0.6, 0.85, 1.0), step(0.8, qr)) * exp(-ql / (uPt * uPt * 1.1 + 1e-7)) * uDim * (0.4 + qr);
   col += (vec3(0.13, 0.050, 0.035) * (0.5 + 0.5 * smoothstep(-0.2, 0.5, p.x)) + amb * 0.10) * exp(-y * 26.0);
   }
 
@@ -296,6 +333,10 @@ void main() {
 const STAR_VERT = `${HEAD}
 uniform vec2 uRes;
 uniform int uType, uSegs, uCount;
+uniform float uPt;                   // the size of a standard pixel
+uniform float uStd;                  // height of the standard size in pixels
+uniform float uKnots;                // brightness is linear between these, however many segments
+uniform vec2 uExtra;                 // instances from x on are faded by y
 uniform uint uSeed;
 uniform vec3 uPos, uEnd, uCam;       // uCam: x, y, focal length
 uniform vec3 uA, uB, uC;
@@ -304,7 +345,9 @@ uniform float uLv[${BARGES}];
 uniform vec3 uFC[2];
 out vec3 vC;
 out vec4 vP;                         // across, cap, shed time, lag
+out float vS;                        // distance between sparks over the width of the trail
 flat out vec4 vR;
+uniform float uQ;
 const float TAU = 6.2831853;
 
 vec3 rnd(uint i, uint s) {
@@ -490,21 +533,48 @@ void main() {
   col = mix(col, vec3(1.0, 0.24, 0.05) * dot(col, vec3(0.3)), smoothstep(0.75, 1.0, t) * (uType == 9 ? 0.0 : 0.6));
   // stars gutter before they die
   float gut = 1.0 - smoothstep(0.55, 0.9, t) * 0.75 * step(0.5, fract(age * (7.0 + 5.0 * r2.x) + r2.y)) * (uType == 9 ? 0.0 : 1.0);
-  float along = 1.0 - fr;
-  float shape = glit > 0.5 ? along * (0.10 + 0.90 * along * along) : along * along;
-  shape *= 1.0 + 1.8 * exp(-fr * 14.0);   // a burning head
+  float kn = floor(fr * uKnots + 1e-3);
+  vec2 kf = min(vec2(kn, kn + 1.0) / uKnots, 1.0), along = 1.0 - kf;
+  vec2 sh = glit > 0.5 ? along * (0.10 + 0.90 * along * along) : along * along;
+  sh *= 1.0 + 1.8 * exp(-kf * 14.0);      // a burning head
+  float shape = max(mix(sh.x, sh.y, clamp(fr * uKnots - kn, 0.0, 1.0)), 1e-4);
+  if (float(gl_InstanceID) >= uExtra.x) shape *= uExtra.y;
   gain *= uType < 8 ? 0.20 + 0.80 * smoothstep(0.05, 0.75, age) : 1.0;
   vC = col * gain * env * gut * shape * (0.75 + 0.5 * r2.z);
 
-  float px = uW > 0.0 ? wide * uCam.z / w0.z * uRes.y : 1.0;
-  float sig = max(px, 0.62);
-  vC *= mix(1.0, px / sig, 0.65);
+  float px = uW > 0.0 ? wide * uCam.z / w0.z * uRes.y : uPt * uRes.y;
+  float sig = max(px, 0.62 * max(uPt * uRes.y, 1.0));
+  // how much of the light a thin trail keeps is settled at the standard size;
+  // drawn smaller than that its strip is wider on screen, so it is dimmed
+  float ps = px * uStd / uRes.y, ss = max(ps, 0.62);
+  vC *= mix(1.0, ps / ss, 0.65) * pow(min(ss / uStd * uRes.y / sig, 1.0), 1.5);
   sig *= mix(1.0, 0.72, fr);
   float hw = sig * 2.6 + 0.5;
   vec2 P = p0 * uRes.y;
-  if (row == 0) P += tg * hw;
+  float cp = row == 0 ? 1.0 : 0.0;
+  if (uQ > 1.0 && uType != 9) {
+    // a star flying at the camera has no visible tail: draw it as a round dot,
+    // not as a strip folded over itself
+    float s1 = max(s0 - tail, 0.0);
+    vec3 h3 = path(s0, dead);
+    vec2 hd = proj(h3) * uRes.y, ch = hd - proj(path(s1, age - s1)) * uRes.y;
+    float sg = max(wide * uCam.z / h3.z * uRes.y, 0.62 * max(uPt * uRes.y, 1.0)), h0 = sg * 2.6 + 0.5;
+    float cl = length(ch), dt = clamp(uQ - 1.0, 0.0, 1.0) * (1.0 - smoothstep(0.3, 1.5, cl / h0));
+    if (dt > 0.0) {
+      float st = min(dt * 4.0, 1.0);      // first straighten the strip, then draw it in
+      vec2 to = mix(tg, cl > 1e-3 ? ch / cl : vec2(0.0, 1.0), st);
+      tg = dot(to, to) > 1e-4 ? normalize(to) : tg;
+      P = mix(P, hd - ch * fr * (1.0 - dt), st);
+      sig = mix(sig, sg, st);
+      hw = mix(hw, h0, st);
+      vC *= mix(1.0, 1.1 / shape, dt);
+      if (row == int(uSegs) + 1) cp = -dt;
+    }
+  }
+  P += tg * hw * cp;
+  vS = tl / 0.012 * uRes.y / 46.0 / sig;
   P += vec2(-tg.y, tg.x) * sd * hw;
-  vP = vec4(sd * hw / sig, row == 0 ? hw / sig : 0.0, s, lag);
+  vP = vec4(sd * hw / sig, cp * hw / sig, s, lag);
   vR = vec4(r2.y * 64.0, glit, cap, 1.0 / max(life, 0.1));
   vec2 ndc = vec2(P.x / uRes.x, P.y / uRes.y + ${HOR.toFixed(3)} - 0.5) * 2.0;
   if (dead > 1.6 || env < 0.004 || w0.z < 2.0) ndc = vec2(3.0);
@@ -514,12 +584,23 @@ void main() {
 const STAR_FRAG = `${HEAD}
 in vec3 vC;
 in vec4 vP;
+in float vS;
 flat in vec4 vR;
+uniform float uQ;
 out vec4 o;
 float h1(uint x) {
   x = x * 747796405u + 2891336453u;
   x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
   return float((x >> 22u) ^ x) / 4294967295.0;
+}
+// one round spark per slot, off the centre line; R = slot length in trail widths
+float spark(float rate, float R) {
+  float u = max(vP.z, 0.0) * rate + vR.x, k = floor(u);
+  float h = h1(uint(k) + uint(vR.x * 1000.0) * 64u), h2 = fract(h * 57.31), h3 = fract(h * 913.7);
+  float tw = 0.45 + 0.55 * sin(vP.w * (22.0 + 26.0 * h) + h2 * 40.0);
+  vec2 d = vec2(vP.x - (h3 - 0.5) * 1.7, (u - k - 0.5) * R / max(0.9, 0.22 * R));
+  float edge = (1.0 - smoothstep(0.36, 0.5, abs(u - k - 0.5)));
+  return 6.5 * h * h * h * max(tw, 0.0) * exp(-d.x * d.x * 1.5 - d.y * d.y * 1.2) * edge;
 }
 void main() {
   float r2 = vP.x * vP.x + vP.y * vP.y;
@@ -535,7 +616,16 @@ void main() {
     float tw = 0.45 + 0.55 * sin(vP.w * (22.0 + 26.0 * h) + h2 * 40.0);
     float dotp = smoothstep(0.0, 0.25, f) * (1.0 - smoothstep(0.55, 1.0, f));
     float lone = 0.25 + 0.75 * smoothstep(0.02, 0.30, vP.w);
-    c *= mix(1.0, 2.7 * h * h * h * dotp * max(tw, 0.0) * 1.7, lone) * burn;
+    float sp = 2.7 * h * h * h * dotp * max(tw, 0.0) * 1.7;
+    if (uQ > 1.0) {
+      // where the star was slow its sparks crowd into bars: use fewer slots
+      float R = vS;
+      float g = R > 2.4 ? 0.0 : spark(46.0 / 3.0, R * 3.0);
+      if (R < 0.8) g = mix(spark(46.0 / 9.0, R * 9.0), g, smoothstep(0.3, 0.8, R));
+      if (R > 0.9) g = mix(g, spark(46.0, R), smoothstep(0.9, 2.4, R));
+      sp = mix(sp, g * exp(-vP.y * vP.y * 0.72) / max(a, 0.02), min(uQ - 1.0, 1.0));
+    }
+    c *= mix(1.0, sp, lone) * burn;
     c = mix(c, c * vec3(1.05, 0.52, 0.26), min(vP.w * 1.7, 0.85));
   }
   o = vec4(max(c * a, 0.0), 0.0);
@@ -547,7 +637,9 @@ uniform vec2 uRes;
 uniform sampler2D uScene, uNoise;
 uniform vec4 uWave, uWave2;
 uniform vec3 uAmb, uAmbL, uAmbR, uCam;
-uniform float uBargeX, uFlow;
+uniform float uBargeX, uLod, uNl, uTaps;   // uLod: log2 of the size drawn over the standard size
+uniform float uPt;        // the size of a standard pixel: points of light keep it at any resolution
+uniform float uDim;       // drawn smaller than standard they come out larger, so dimmer
 vec3 tone(vec3 c) {
   c = max(c, 0.0) * 1.7;
   float m = max(c.r, max(c.g, c.b));
@@ -571,11 +663,18 @@ void main() {
     float dd = d + 0.0012;
     float Z = uCam.y * uCam.z / dd;
     vec2 w = vec2(x * Z / uCam.z + uCam.x, Z);
-    float lod = log2(max(Z * aa / dd * 17.4, 1.0)) - 0.4;   // mip by footprint on the water
+    float lod = log2(max(Z * aa / dd * 17.4, 1.0)) - 0.4 + uNl + 0.7 * uLod;   // no finer than the eye can follow   // mip by footprint on the water
     vec2 s1 = textureLod(uNoise, w * vec2(0.021, 0.034) + uWave.xy, max(lod, 0.0)).ba - 0.5;
     vec2 s2 = textureLod(uNoise, w * vec2(0.067, 0.094) + uWave.zw, max(lod + 1.47, 0.0)).ba - 0.5;
     vec2 s3 = textureLod(uNoise, w.yx * vec2(0.171, 0.23) + uWave2.xy, max(lod + 2.5, 0.0)).ab - 0.5;
     vec2 s = s1 * 0.60 + s2 * 0.52 + s3 * 0.40;
+    if (uQ > 1.0) {                                    // capillary ripples near the camera
+      float near = 1.0 - smoothstep(18.0, 70.0, Z);
+      if (near > 0.0) {
+        s += tier(2.0) * near * 0.24 * (textureLod(uNoise, w * vec2(0.43, 0.52) + uWave2.yx, max(lod + 3.7, 0.0)).ba - 0.5);
+        s += tier(3.0) * near * 0.16 * (textureLod(uNoise, w.yx * vec2(1.07, 0.93) - uWave.wz, max(lod + 4.8, 0.0)).ab - 0.5);
+      }
+    }
     // a wave only shows its near face at a grazing angle
     float far = smoothstep(14.0, 120.0, Z);
     float dy = s.y * mix(0.62, 0.34, far);
@@ -584,13 +683,14 @@ void main() {
     float spread = 0.010 + 0.050 * smoothstep(0.0, 0.10, d);
     vec3 r = vec3(0.0);
     float ws = 0.0;
-    for (int i = 0; i < 6; i++) {
-      float f = float(i) - 2.0;
+    for (int i = 0; i < 18; i++) {
+      if (float(i) >= uTaps) break;
+      float f = (float(i) + 0.5) / uTaps * 6.0 - 2.5;
       float e = abs(e0 + dy + f * spread) + 0.002;
       float wt = exp(-f * f * 0.16);
       vec2 u = vec2(vUv.x + dx * (1.0 + 0.25 * f) / asp, HOR + min(e, 0.725));
       u.x = u.x < 0.0 ? -u.x : (u.x > 1.0 ? 2.0 - u.x : u.x);
-      r += min(textureLod(uScene, u, 1.2).rgb, vec3(9.0)) * wt;
+      r += min(textureLod(uScene, u, 1.2 + uLod).rgb, vec3(9.0)) * wt;
       ws += wt;
     }
     r /= ws;
@@ -607,19 +707,32 @@ void main() {
     float id = clamp(floor(bx + 0.5), ${(-(BARGES - 1) / 2).toFixed(1)}, ${((BARGES - 1) / 2).toFixed(1)});
     vec2 b = vec2((bx - id) * uBargeX, (yb - d) * ${BARGE_Z.toFixed(1)} / uCam.z);
     float ba = aa * ${BARGE_Z.toFixed(1)} / uCam.z;
+    float bp = uPt * ${BARGE_Z.toFixed(1)} / uCam.z;
     float hull = clamp((3.6 + b.y * 0.5 - abs(b.x)) / ba + 0.5, 0.0, 1.0) * clamp((0.62 - b.y) / ba + 0.5, 0.0, 1.0) * clamp(b.y / ba + 0.5, 0.0, 1.0);
     float rack = clamp((0.30 - abs(abs(b.x) - 1.6)) / ba + 0.5, 0.0, 1.0) * clamp((1.05 - b.y) / ba + 0.5, 0.0, 1.0) * step(0.0, b.y);
     float shade = exp(-max(-b.y, 0.0) * 0.8) * clamp((3.6 - abs(b.x)) / 1.0, 0.0, 1.0) * step(b.y, 0.0);
     wat *= 1.0 - 0.6 * shade;
     wat = mix(wat, vec3(0.006, 0.006, 0.012) + amb * 0.10 * smoothstep(0.2, 0.7, b.y), max(hull, rack));
     vec2 l = vec2(abs(b.x) - 3.3, b.y - 0.85);
-    wat += vec3(1.0, 0.55, 0.22) * exp(-dot(l, l) / (ba * ba * 0.8)) * 0.9;
+    wat += vec3(1.0, 0.55, 0.22) * exp(-dot(l, l) / (bp * bp * 0.8)) * uDim * 0.9;
     col = wat + col;
   }
   // wide halation around the brightest breaks
-  vec3 g = textureLod(uScene, vUv, 4.0).rgb;
+  vec3 g = textureLod(uScene, vUv, 4.0 + uLod).rgb;
+  if (uQ > 1.0 && d <= 0.0) {
+    // so coarse a mip shows its texels as boxes: a ring of taps rounds them off
+    vec2 e = exp2(3.5 + uLod) / uRes;
+    vec3 b = textureLod(uScene, vUv, 3.5 + uLod).rgb * 2.0;
+    for (int i = 0; i < 8; i++) {
+      float an = float(i) * 0.7853982 + 0.39;
+      b += textureLod(uScene, vUv + e * (i % 2 == 0 ? 0.75 : 1.4) * vec2(cos(an), sin(an)), 3.5 + uLod).rgb;
+    }
+    g = mix(g, b * 0.1, tier(2.0));
+  }
   col += (d > 0.0 ? 0.0 : 1.0) * max(g - 0.10, 0.0) * 0.05;
-  o = vec4(tone(col), 1.0);
+  // the night is all slow gradients: dither away the 8-bit steps
+  float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  o = vec4(tone(col) + n * tier(2.0) / 255.0, 1.0);
 }`;
 
 // Colour programmes: [stars, second colour, pistil], linear. Real chemistry:
@@ -696,7 +809,9 @@ export class HarborFireworks {
 
   release() {
     if (!this.gl?.ok) return;
-    for (const n of ['noise', 'smoke', 'scene']) {
+    this.q = undefined;
+    this.strip = 0;
+    for (const n of ['noise', 'bake', 'smoke', 'scene']) {
       this.gl.free(this[n]);
       this[n] = null;
     }
@@ -717,13 +832,17 @@ export class HarborFireworks {
     }
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     const gl = k.gl;
-    k.begin(w, h, 1.7e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
     if (!this.noise) {
       this.noise = k.target(512, 512, { wrap: 'repeat' });
       k.pass(this.pNoise, {}, this.noise);
       this._mip(this.noise);
     }
+    // a new tier fades in over about a second
+    const d = k.detail;
+    this.q = this.q === undefined ? d : this.q + Math.max(-dt * 1.6, Math.min(dt * 1.6, d - this.q));
+    if (d >= 2 && this.noise.W < FINE) this._refine(k, gl);
     if (!this.scene || this.scene.W !== k.W || this.scene.H !== k.H) {
       k.free(this.scene);
       k.free(this.smoke);
@@ -733,6 +852,16 @@ export class HarborFireworks {
     }
     this.asp = k.W / k.H;
     const U = this._simulate(audio, dt, k.spec);
+    // the standard size on this display; w and h shrink with the lowest tiers
+    const full = h / Math.min(1, qualityUsed().scale || 1);
+    const std = full * Math.sqrt(Math.min(1, BUDGET / (w / h * full * full)));
+    U.uQ = this.q;
+    U.uStd = std;
+    U.uPt = 1 / Math.min(k.H, std);
+    U.uDim = Math.min(1, k.H / std) ** 1.7;
+    U.uLod = Math.max(0, Math.log2(k.H / std));
+    U.uNl = Math.log2(this.noise.W / 512);
+    U.uTaps = this.q < 1 ? Math.round(4 + 2 * this.q) : Math.round(6 * this.q);
 
     k.pass(this.pSmoke, U, this.smoke);
     U.uSmoke = this.smoke;
@@ -744,6 +873,25 @@ export class HarborFireworks {
     k.blit(ctx, w, h);
   }
 
+  /** Bake the finer noise tile a strip per frame, then swap it in. */
+  _refine(k, gl) {
+    const N = 16, y = this.strip || 0;
+    this.bake ||= k.target(FINE, FINE, { wrap: 'repeat' });
+    if (y < N) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, (y * FINE) / N, FINE, FINE / N);
+      k.pass(this.pNoise, {}, this.bake);
+      gl.disable(gl.SCISSOR_TEST);
+      this.strip = y + 1;
+      return;
+    }
+    this._mip(this.bake);
+    k.free(this.noise);
+    this.noise = this.bake;
+    this.bake = null;
+    this.strip = 0;
+  }
+
   _mip(t) {
     const gl = this.gl.gl;
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
@@ -753,7 +901,7 @@ export class HarborFireworks {
 
   _stars(k, gl, U) {
     const p = this.pStar;
-    k.use(p, { uCam: U.uCam, uLv: this.lv, uFC: U.uFC, uWind: 0.55 }, this.scene);
+    k.use(p, { uCam: U.uCam, uLv: this.lv, uFC: U.uFC, uWind: 0.55, uPt: U.uPt, uStd: U.uStd, uQ: this.q }, this.scene);
     gl.bindVertexArray(k.h.vao);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
@@ -763,17 +911,28 @@ export class HarborFireworks {
     const v3 = (n, v) => u[n] && gl.uniform3fv(u[n].loc, v);
     const one = (s) => {
       const K = KIND[s.type];
-      const n = s.n || K.n;
+      let n = s.n || K.n, gain = (s.gain || 1) * K.gain, from = 1e9, fade = 1;
+      if (s.type === 9) {
+        // the fountains never stop, so theirs come and go gradually
+        const lo = Math.max(0, Math.min(2, Math.ceil(this.q) - 1));
+        from = Math.round(K.n * FOUNTAIN[lo]);
+        n = Math.round(K.n * FOUNTAIN[lo + 1]);
+        fade = Math.max(0, this.q - lo);
+        gain /= Math.sqrt((from + (n - from) * fade) / K.n);
+      }
+      const seg = K.seg * (k.detail >= 3 ? 2 : 1);
       gl.uniform1i(u.uType.loc, s.type);
-      gl.uniform1i(u.uSegs.loc, K.seg);
+      gl.uniform1i(u.uSegs.loc, seg);
+      f('uKnots', K.seg);
+      gl.uniform2f(u.uExtra.loc, from, fade);
       gl.uniform1i(u.uCount.loc, n);
       gl.uniform1ui(u.uSeed.loc, s.seed);
       v3('uPos', s.pos); v3('uEnd', s.end || [0, 0, 0]);
       v3('uA', s.a); v3('uB', s.b); v3('uC', s.c);
       f('uAge', s.age); f('uR', s.R || 0); f('uK', K.k); f('uG', K.g);
-      f('uLife', s.life); f('uTail', s.tail || K.tail); f('uW', s.w || K.w); f('uGain', (s.gain || 1) * K.gain);
+      f('uLife', s.life); f('uTail', s.tail || K.tail); f('uW', s.w || K.w); f('uGain', gain);
       f('uGlit', s.glit ?? K.glit); f('uSink', K.sink);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (K.seg + 2) * 2, n);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (seg + 2) * 2, n);
     };
     one({ type: 9, seed: 5, pos: [0, 0, BARGE_Z], end: [this.bargeX, 0, 0], a: [1.0, 0.52, 0.18], b: GOLD, c: GOLD, age: this.ph.fountain, life: 1 });
     for (const s of this.live) one(s);
@@ -804,10 +963,11 @@ export class HarborFireworks {
     const K = KIND[type];
     const gold = type === 2 || type === 4;
     const size = Math.sqrt(R / 24);
+    const more = type === 3 ? 1 : STARS[this.gl.detail];   // a crossette is a counted pattern
     const shell = {
-      type, seed: this.serial++, pos: r.end, R, age: 0, gain,
+      type, seed: this.serial++, pos: r.end, R, age: 0, gain: gain / Math.sqrt(more),
       life: K.life * mix(0.9, 1.12, Math.random()) * mix(0.85, 1.1, clamp01(size - 0.4)),
-      n: Math.round(K.n * Math.min(1.7, Math.max(0.6, size * size)) / 4) * 4,
+      n: Math.round(K.n * Math.min(1.7, Math.max(0.6, size * size)) * more / 4) * 4,
       w: K.w * mix(1, size, 0.6) * r.end[2] / 120,
       a: gold ? [1.0, 0.34, 0.055] : type === 1 ? mix3(s[0], GOLD, 0.35) : s[0], b: s[1], c: s[2],
       end: [type === 7 ? this.interval || 0.5 : 0.62, 0, 0],
