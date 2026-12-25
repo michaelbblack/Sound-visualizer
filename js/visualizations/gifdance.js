@@ -1,6 +1,6 @@
-import { loadGif } from '../lib/gif.js?v=6';
-import { FramePack } from '../lib/framepack.js?v=6';
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
+import { loadGif } from '../lib/gif.js?v=7';
+import { FramePack } from '../lib/framepack.js?v=7';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
 
 /**
  * Meme Cycle: one visualizer that rotates through a playlist of memes

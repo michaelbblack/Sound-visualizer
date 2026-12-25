@@ -22,7 +22,7 @@
  * pixel footprint. High and ultra also bake the same volume at twice the
  * resolution, a few slices a frame, and fade over to it once it is complete.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
 
 const TAU = Math.PI * 2;
 const VOL = 96;        // noise volume edge

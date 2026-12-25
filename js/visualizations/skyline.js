@@ -19,7 +19,7 @@
  * more octaves in the clouds, haze and ripples, more taps in the reflection,
  * and rooms behind the nearer windows.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 const PITCH = 1.5;                    // one lot
 const COLS = 96;

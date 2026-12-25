@@ -1,3 +1,5 @@
+import { Hearing } from './lib/hearing.js?v=7';
+
 /**
  * AudioEngine: captures the microphone, runs an
  * AnalyserNode, and derives per-frame features the visualizations consume:
@@ -13,6 +15,10 @@
  *   bpm           number       tempo estimate (0 until confident)
  *   bpmConfidence number 0..1  strength of the tempo estimate
  *   musicActive   boolean      false when the sound has stopped
+ *   hear          Hearing      kick, snare, hi-hat, bass line and melody, told
+ *                              apart (see lib/hearing.js): what scenes should
+ *                              react to. `beat` is a PREDICTED grid, good for
+ *                              timing cuts and loops; `hear` is what was played.
  *
  * Tempo strategy: rather than relying on catching individual beat events
  * (fragile with real microphones, where room acoustics smear transients),
@@ -31,6 +37,9 @@ export class AudioEngine {
     this.input = null; // gain stage in front of the analyser (AGC lives here)
     this.freq = new Uint8Array(1024);
     this.wave = new Uint8Array(2048);
+    this.hear = new Hearing();
+    this.ears = null; // second analyser: unsmoothed, ahead of the AGC
+    this._db = null;
     this.sensitivity = 1;
     this.autoGain = 1;
     this.rms = 0;
@@ -80,6 +89,7 @@ export class AudioEngine {
     this._createContext();
     const source = this.ctx.createMediaStreamSource(stream);
     source.connect(this.input);
+    source.connect(this.ears);
     this._source = source; // keep a reference: some browsers collect it
     this.track = stream.getAudioTracks()[0];
   }
@@ -107,6 +117,11 @@ export class AudioEngine {
     this.analyser.smoothingTimeConstant = 0.65; // low enough that attacks stay sharp
     this.input = this.ctx.createGain();
     this.input.connect(this.analyser);
+    // The AGC's moving gain would look like rising and falling sounds
+    this.ears = this.ctx.createAnalyser();
+    this.ears.fftSize = 2048;
+    this.ears.smoothingTimeConstant = 0;
+    this._db = new Float32Array(this.ears.frequencyBinCount);
     this.freq = new Uint8Array(this.analyser.frequencyBinCount);
     this.wave = new Uint8Array(this.analyser.fftSize);
   }
@@ -132,6 +147,9 @@ export class AudioEngine {
     this._fluxAvg += (flux.full - this._fluxAvg) * Math.min(1, 2 * dt);
     this._fluxDev += (Math.abs(flux.full - this._fluxAvg) - this._fluxDev) * Math.min(1, 2 * dt);
     this._autoGain(dt, now);
+
+    this.ears.getFloatFrequencyData(this._db);
+    this.hear.update(this._db, this.ctx.sampleRate, dt, this.presence, Math.sqrt(this.sensitivity));
 
     // Noise gate: near the learned noise floor the output is squelched, so
     // an amplified quiet room renders as the near-silence it actually is

@@ -18,7 +18,7 @@
  * a smooth spectrum in place of three-colour dispersion, polished facet joints
  * seen through the stones and a finer engraving under the enamel.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
 
 const N_GEM = 11, N_SHARD = 3, N_BEAD = 4, N_SHOT = 6;
 const PIECES = N_GEM + N_SHARD + N_BEAD + N_SHOT;

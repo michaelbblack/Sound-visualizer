@@ -20,7 +20,7 @@
  * the disc and how much dust there is. From tier 2 on, larger sky and disc
  * maps are baked a slice per frame and take over when they are complete.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 const WAVES = 5;
 const BUDGET = 1.9e6;  // standard pixel budget

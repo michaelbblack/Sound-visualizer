@@ -18,7 +18,7 @@
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;

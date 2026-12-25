@@ -16,7 +16,7 @@
  * narrow the reflection blur to the real pixel, and add fine ripples; those
  * ease in with `fine`, so a change of tier never pops.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 const SPIKES = 72;
 const BLOBS = 5;

@@ -21,7 +21,7 @@
  * smoke volume, more haze steps and a denser floor reflection. All of it is
  * uniforms and draw counts, so a change of tier costs nothing.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 const COLS = 384;          // points along a trace, at the standard tier
 const BUDGET = 1.6e6;      // standard pixel budget

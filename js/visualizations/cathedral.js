@@ -16,7 +16,7 @@
  * and marble. Inlay, leading and seams keep the width they have at the standard
  * size (uWide) while their edges sharpen with the resolution.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 const BAY = 4;
 const LOOP = 256;                     // everything repeats after 64 bays
