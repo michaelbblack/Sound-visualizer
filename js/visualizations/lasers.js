@@ -4,18 +4,31 @@
  *
  * Laser light is only visible where it crosses smoke, so everything here is
  * thin geometry with analytic in-scatter instead of a raymarched volume:
- *  - a sheet is a surface swept from a projector to the live waveform. A ray
+ *  - a sheet is a surface swept from a projector to a standing wave. A ray
  *    crosses 1/|n.v| of it, so every fold glows along its edge. Rows closer
- *    to the projector replay slightly older waveforms, so the sound ripples
- *    back up the light;
+ *    to the projector replay slightly older waves, so a change of note
+ *    travels up the light;
  *  - a beam is a camera-facing ribbon, brighter when it points at the viewer;
  *  - a flat scanning sheet also draws its crisp contour on the architecture.
  * All of it is cut by the same drifting 3D smoke. The hall (ribs, louvres,
  * trusses) is real multisampled geometry lit by where the light lands, and is
  * drawn twice: once mirrored, for the polished floor.
  *
+ * Who plays what (audio.hear, never plain loudness):
+ *  - kick: a heavy fold slams down the sheets towards the viewer and springs
+ *    back; closed figures (tunnel, Lissajous) swell instead. See uPunch;
+ *  - bass line: bends the sheets into one big standing wave for as long as a
+ *    note is held, broad for a low note, several tight waves for a high one;
+ *  - snare: the single beams crack over to their next position, flare and
+ *    splay for a moment;
+ *  - hi-hats: pinpricks of light scatter over the walls and the roof;
+ *  - melody: a line across the architecture climbs and falls with the pitch,
+ *    and each new note leaves the old line behind as a fading echo;
+ *  - drop: a cut to the next look with every beam on one point, fanning open.
+ * In silence the waves idle and the fixtures step now and then.
+ *
  * Five looks (sky, tunnel, fans, crossing waves, Lissajous) change every 16
- * beats, and the fixtures snap to a new position on each beat.
+ * beats. The predicted beat is used for nothing else.
  *
  * kit.detail picks a row of TIERS: finer sheets, smoother traces, a finer
  * smoke volume, more haze steps and a denser floor reflection. All of it is
@@ -28,15 +41,17 @@ const BUDGET = 1.6e6;      // standard pixel budget
 // by kit.detail. cols x rows: mesh of a sheet; refl, haze: size of those
 // buffers as a fraction of the picture; march: haze steps
 const TIERS = [
-  { cols: 288, rows: 18, refl: 3, haze: 5, march: 10 },
-  { cols: COLS, rows: 18, refl: 2, haze: 4, march: 16 },
-  { cols: 576, rows: 36, refl: 2, haze: 4, march: 20 },
-  { cols: 960, rows: 36, refl: 2, haze: 4, march: 32 },
+  { cols: 288, rows: 40, refl: 3, haze: 5, march: 10 },
+  { cols: COLS, rows: 40, refl: 2, haze: 4, march: 16 },
+  { cols: 576, rows: 48, refl: 2, haze: 4, march: 20 },
+  { cols: 960, rows: 48, refl: 2, haze: 4, march: 32 },
 ];
 const HIST = 64;           // stored waveforms, one per 1/60 s
 const WAVE_N = 256;
 const MAX_BEAMS = 260;
-const MAX_SPR = 420;
+const MAX_SPR = 640;
+const PUNCH = 4;           // folds travelling at once
+const GLINTS = 3;          // sets of hi-hat glints alive at once
 const LIGHTS = 10;
 const W = 12, H = 16, Z0 = -14, Z1 = 62;   // the inside of the hall
 const TAU = Math.PI * 2;
@@ -103,7 +118,7 @@ flat in float vM;
 out vec4 o;
 uniform vec4 uLPos[${LIGHTS}];
 uniform vec3 uLCol[${LIGHTS}];
-uniform vec4 uPlane[2];       // scanning sheets: plane
+uniform vec4 uPlane[2];       // scanning sheets: normal, extra width of the line
 uniform vec4 uPlaneO[2];      // origin, cos of the half angle
 uniform vec4 uPlaneD[2];      // direction, brightness
 uniform vec3 uPlaneC[2];
@@ -175,7 +190,7 @@ void main() {
   for (int i = 0; i < 2; i++) {
     vec3 d = vP - uPlaneO[i].xyz;
     float a = abs(dot(d, uPlane[i].xyz));
-    float w = fwidth(dot(d, uPlane[i].xyz)) * 1.1 * uLw + 0.018;
+    float w = fwidth(dot(d, uPlane[i].xyz)) * 1.1 * uLw + 0.018 + uPlane[i].w;
     float ca = dot(d, uPlaneD[i].xyz) / max(length(d), 1e-3);
     float in1 = smoothstep(uPlaneO[i].w, uPlaneO[i].w + 0.05, ca);
     col += uPlaneC[i] * uPlaneD[i].w * in1 * (1.2 * exp(-a * a / (w * w)) + 0.05 * alb * 4.0 / (0.12 + a * a * 1.6));
@@ -218,9 +233,12 @@ uniform vec4 uPar;      // wave amount, history depth, frequencies a, b
 uniform float uPh, uHead, uFlip, uLine, uPx;
 uniform int uMode;      // 0 line, 1 ring / Lissajous, 2 flat scanner
 uniform float uCols, uRows;
+uniform vec2 uPunch[${PUNCH}];   // kick folds: where along the light, how deep
+uniform float uSwell;     // depth of a fold, or how far a closed figure swells
 out vec3 vP;
 out vec3 vN;
 out vec2 vS;
+out float vK;            // the kick's fold passing here
 const float TAU = 6.2831853;
 float wave(float u, float s) {
   float age = (1.0 - s) * uPar.y;
@@ -235,24 +253,34 @@ float wave(float u, float s) {
   float c = texture(uWave, vec2((i + 1.5) / ${WAVE_N}.0, h)).r, d = texture(uWave, vec2((i + 2.5) / ${WAVE_N}.0, h)).r;
   return b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
 }
+float fold(float s) {
+  float k = 0.0;
+  for (int i = 0; i < ${PUNCH}; i++) { float d = (s - uPunch[i].x) / 0.17; k += uPunch[i].y * exp(-d * d); }
+  return k;
+}
 vec3 P(float u, float s) {
   if (uMode == 2) {
     float a = (u * 2.0 - 1.0) * uPar.x;
     return uApex + s * uPar.y * (uR * cos(a) + uU * sin(a));
   }
-  float w = wave(u, s);
+  float w = wave(u, s), k = fold(s);
   vec3 T;
   if (uMode == 0) {
     float x = u * 2.0 - 1.0;
-    T = uCen + uR * x + uU * w * uPar.x;
+    T = mix(uApex, uCen + uR * x + uU * w * uPar.x, s);
+    T.y -= 8.0 * uSwell * k * (1.0 - 0.35 * x * x);
+    float d = T.y - 0.35;                  // the floor stops it, softly
+    T.y = 0.35 + 0.5 * (d + sqrt(d * d + 0.12));
+    return T;
   } else {
     float f = TAU * u;
-    T = uCen + (uR * sin(uPar.z * f + uPh) + uU * sin(uPar.w * f)) * (1.0 + uPar.x * w);
+    T = uCen + (uR * sin(uPar.z * f + uPh) + uU * sin(uPar.w * f)) * (1.0 + uPar.x * w) * max(1.0 + uSwell * k, 0.3);
   }
   return mix(uApex, T, s);
 }
 void main() {
   int c = gl_VertexID / 2, e = gl_VertexID % 2;
+  vK = 0.0;
   float u = float(c) / (uCols - 1.0);
   const float du = 1.0 / ${COLS - 1}.0;       // reach of a tangent, not the mesh
   if (uLine > 0.5) {
@@ -273,6 +301,7 @@ void main() {
   float s0 = float(gl_InstanceID + e) / uRows;
   float s = mix(0.012, 1.0, s0);
   vP = P(u, s);
+  if (uMode != 2) vK = clamp(fold(s), 0.0, 1.4);
   vec3 tu = P(min(u + du * 1.5, 1.0), s) - P(max(u - du * 1.5, 0.0), s);
   vec3 ts = P(u, min(s + 0.03, 1.0)) - P(u, max(s - 0.03, 0.006));
   vec3 n = cross(tu, ts);
@@ -284,6 +313,7 @@ const SHEET_FS = HEAD + SMOKE + `
 in vec3 vP;
 in vec3 vN;
 in vec2 vS;
+in float vK;
 out vec4 o;
 uniform vec3 uCol, uCol2, uApex;
 uniform vec4 uPar;
@@ -320,7 +350,7 @@ void main() {
   float I = 0.0;
   if (uMode == 2) I = path * 0.5 * exp(-ra * 0.03) / (0.4 + ra * 0.10);
   else I = path * (0.20 + 0.9 / (1.0 + ra * 0.16)) * (0.7 + 0.6 * smoothstep(0.75, 1.0, vS.y));
-  I *= (0.30 + 1.0 * gr) * (0.45 + 2.2 * ray) * d * ph * ends * fog;
+  I *= (0.30 + 1.0 * gr) * (0.45 + 2.2 * ray) * d * ph * ends * fog * (1.0 + 1.6 * vK);
   I *= smoothstep(0.3, 2.5, dist);
   o = vec4(c * I * uGain * 0.42, 0.0);
 }`;
@@ -485,6 +515,7 @@ const PALETTES = [
 const lerp = (a, b, m) => a + (b - a) * m;
 const norm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const MEET = [0, 5.4, 13];        // where the beams meet on a drop
 const RING = { x: 0, y: 8.2, z: 30, r: 6 };
 
 function buildHall() {
@@ -624,14 +655,25 @@ export class LaserHall {
     this.name = 'Laser Hall';
     this.fx = { bloom: 0.55, threshold: 0.42, knee: 0.3, vignette: 0.18, grain: 0, sharpen: 0.1 };
     this.time = Math.random() * 200;
-    this.bass = this.mid = this.treb = this.level = this.kick = this.on = 0;
+    this.bass = this.tone = this.snare = this.wide = this.stage = 0;
+    this.bassN = 1.6;                      // waves across a sheet
+    this.slope = this.echoSlope = -0.12;   // of the melody's line
+    this.pitch = 0.4;
+    this.echo = this.scan = 0;
+    this.punch = Array.from({ length: PUNCH }, () => ({ t: 9, a: 0 }));
+    this.uPunch = new Float32Array(PUNCH * 2);
+    this.punchAt = 0;
+    this.glints = Array.from({ length: GLINTS }, () => ({ t: 9, a: 0, n: 0, seed: 0 }));
+    this.glintAt = 0;
+    this.open = this.opening = 1;          // 0: all beams on one point
     this.look = 0;
     this.pal = Math.floor(Math.random() * PALETTES.length);
     this.cols = PALETTES[this.pal].map(c => [...c]);
-    this.beats = this.step = this.snap = 0;
+    this.beats = this.step = this.snap = this.figure = this.hold = 0;
+    this.snapRate = 1.6;
     this.since = this.sinceLook = 0;
     this.fade = 0;
-    this.spin = this.sweep = this.phase = 0;
+    this.spin = this.sweep = this.phase = this.roll = 0;
     this.head = 0;
     this.peak = 0.3;
     this.cur = new Float32Array(WAVE_N);
@@ -767,37 +809,72 @@ export class LaserHall {
 
   // ---- music ---------------------------------------------------------------
   _advance(audio, dt) {
-    const ease = (p, v, up, dn) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 5);
-    this.mid = ease(this.mid, audio.mid || 0, 10, 4);
-    this.treb = ease(this.treb, audio.treb || 0, 14, 6);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    this.kick = ease(this.kick, audio.beatPulse || 0, 24, 6);
-    this.on = ease(this.on, (audio.level || 0) > 0.02 ? 1 : 0, 3, 0.8);
+    const h = audio.hear;
+    const ease = (p, v, up, dn = up) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
     this.time = (this.time + dt) % 8000;
-    this.spin = (this.spin + dt * (0.25 + 0.9 * this.level)) % (TAU * 60);
-    this.phase = (this.phase + dt * (0.16 + 0.35 * this.level)) % (TAU * 60);
-    this.sweep = (this.sweep + dt * (0.22 + 0.55 * this.mid)) % (TAU * 60);
+    this.spin = (this.spin + dt * 0.45) % (TAU * 60);
+    this.phase = (this.phase + dt * 0.3) % (TAU * 60);
+    this.sweep = (this.sweep + dt * 0.4) % (TAU * 60);
+    this.roll = (this.roll + dt * 0.5) % TAU;
     this.since += dt;
     this.sinceLook += dt;
-    let hit = false;
-    if (audio.beat && this.since > 0.2) hit = true;
-    else if (this.since > 2.6) hit = true;           // a quiet room still moves
-    if (hit) {
-      this.since = 0;
-      this.step++;
-      this.beats++;
-      if ((this.beats >= 16 && this.sinceLook > 5) || this.sinceLook > 30) {
-        this.beats = 0;
-        this.sinceLook = 0;
-        this.look = (this.look + 1) % 5;
-        this.pal = (this.pal + 1) % PALETTES.length;
-        this.cols = PALETTES[this.pal].map(c => [...c]);
-        this.fade = 0;
-      }
+    this.hold -= dt;
+
+    // kick: a fold runs down the light, lands at the front edge and springs back
+    if (h.kick) this.punch[this.punchAt++ % PUNCH] = { t: 0, a: 0.45 + 0.65 * h.kick };
+    this.punch.forEach((q, i) => {
+      const run = Math.min(1, q.t / 0.085), t = Math.max(0, q.t - 0.10);
+      this.uPunch[i * 2] = 0.46 + 0.52 * run;
+      this.uPunch[i * 2 + 1] = q.a * Math.min(1, 0.6 + q.t * 8) * Math.exp(-9 * t) * Math.cos(13 * t);
+      q.t = Math.min(9, q.t + dt);
+    });
+    this.stage = ease(this.stage, h.kickEnv, 14);
+
+    // bass line: how much the sheets bend, and into how many waves
+    // (drums stir the low end too, so only what lasts counts)
+    const b = Math.min(1, Math.max(0, (h.bass - 0.22) / 0.38)) * (1 - 0.7 * Math.max(h.snareEnv, h.kickEnv));
+    this.bass = ease(this.bass, b * b * (3 - 2 * b), 11, 3.5);
+    this.bassN = ease(this.bassN, lerp(0.9, 3.6, h.bassPitch), 9);
+
+    // snare: every fixture cracks over to its next position
+    this.snare = Math.max(h.snare, this.snare * Math.exp(-9 * dt));
+    this.wide = Math.max(h.snare, this.wide * Math.exp(-11 * dt));
+    if (h.snare && this.since > 0.2) { this.since = 0; this.step++; this.snapRate = 22; }
+    else if (this.since > 2.6) { this.since = 0; this.step++; this.snapRate = 1.6; }   // a quiet room still moves
+
+    // hi-hats: a new handful of glints
+    if (h.hat) this.glints[this.glintAt % GLINTS] = { t: 0, a: 0.5 + 0.5 * h.hat, n: Math.round(34 + 46 * h.high), seed: ++this.glintAt };
+    for (const g of this.glints) g.t = Math.min(9, g.t + dt);
+
+    // melody: the line stands where the note is; without one it drifts
+    this.tone = ease(this.tone, Math.max(0, h.tone - 0.22) / 0.78, 14, 5);
+    if (h.note && this.tone > 0.12) { this.echo = 0.4 + 0.6 * h.note; this.echoSlope = this.slope; this.scan = 0; }
+    this.echo = this.echo > 0.02 ? this.echo * Math.exp(-4 * dt) : 0;
+    this.scan = this.echo ? 0 : ease(this.scan, 1, 0.8);
+    this.pitch = ease(this.pitch, h.pitch, 12);
+    const lead = Math.min(1, this.tone * 3);
+    this.slope = ease(this.slope, lerp(-0.12 + 0.13 * Math.sin(this.sweep), lerp(-0.26, 0.07, h.pitch), lead), 0.8 + 11.2 * lead);
+
+    // the scenery changes with the bars, or at once when the low end returns
+    if (audio.beat && ++this.beats % 8 === 0) this.figure++;
+    if (h.drop || (this.hold <= 0 && ((this.beats >= 16 && this.sinceLook > 5) || this.sinceLook > 30))) {
+      this.beats = 0;
+      this.sinceLook = 0;
+      this.look = (this.look + 1) % 5;
+      this.pal = (this.pal + 1) % PALETTES.length;
+      this.cols = PALETTES[this.pal].map(c => [...c]);
+      this.fade = 0;
     }
+    if (h.drop) {
+      this.fade = 0.5;
+      this.hold = 8;
+      this.opening = 0;
+      this.punch[this.punchAt++ % PUNCH] = { t: 0, a: 1.4 };
+    }
+    this.opening = Math.min(1, this.opening + dt / 0.8);
+    this.open = this.opening * this.opening * (3 - 2 * this.opening);
     if (this.step > 4800) { this.step -= 4800; this.snap -= 4800; }
-    this.snap += (this.step - this.snap) * (1 - Math.exp(-lerp(1.6, 13, this.on) * dt));
+    this.snap += (this.step - this.snap) * (1 - Math.exp(-this.snapRate * dt));
     this.fade = Math.min(1, this.fade + dt / 0.35);
     this._wave(audio, dt);
   }
@@ -825,12 +902,16 @@ export class LaserHall {
     }
     this.peak += (Math.max(peak, 0.12) - this.peak) * (1 - Math.exp(-(peak > this.peak ? 40 : 1.2) * dt));
     const gain = 0.9 / Math.max(this.peak, 0.12);
-    const t = this.time;
+    const t = this.time, n0 = this.bassN, ph = this.roll, bass = this.bass;
+    // a closed figure needs whole waves: blend between two neighbours
+    const ring = this.look === 1 || this.look === 4, m0 = Math.floor(n0 * 1.5 + 0.5), m1 = n0 * 1.5 + 0.5 - m0, mm = m1 * m1 * (3 - 2 * m1);
     for (let i = 0; i < WAVE_N; i++) {
-      const x = i / (WAVE_N - 1), win = Math.min(1, Math.min(x, 1 - x) * 12);
+      const x = i / (WAVE_N - 1), e = Math.min(1, Math.min(x, 1 - x) * 12), win = e * e * (3 - 2 * e);
       const idle = 0.34 * Math.sin(x * 11 + t * 0.9) * Math.sin(x * 5 - t * 0.53) + 0.12 * Math.sin(x * 27 - t * 1.3);
-      const v = 1.15 * Math.tanh(cur[i] * gain) * (0.45 + 0.75 * Math.min(1, this.level * 2 + this.kick * 0.4));
-      cur[i] = (v + idle * (1 - 0.8 * this.on)) * win * win * (3 - 2 * win);
+      const fine = 0.18 * this.tone * Math.tanh(cur[i] * gain);         // the sound itself, as a texture
+      const big = ring ? 0.9 * (Math.sin(TAU * m0 * x + ph) * (1 - mm) + Math.sin(TAU * (m0 + 1) * x + ph) * mm)
+        : 1.25 * win * Math.sin(TAU * n0 * (x - 0.5) + ph);
+      cur[i] = bass * big + (fine + idle * (1 - 0.8 * bass)) * win;
     }
     // write every 1/60 s row passed since the last frame
     const gl = this.k.gl, st = this.st;
@@ -850,7 +931,12 @@ export class LaserHall {
   // ---- choreography --------------------------------------------------------
   _beam(o, d, c, I, w = 0.035) {
     if (this.nb >= MAX_BEAMS || I < 0.004) return;
+    if (this.open < 1) {                                   // a drop: all of them meet, then fan out
+      const q = norm([MEET[0] - o[0], MEET[1] - o[1], MEET[2] - o[2]]);
+      d = norm(d).map((v, i) => lerp(q[i], v, this.open));
+    }
     d = norm(d);
+    I *= this.beamGain;
     let t = 200, wall = 0;
     const lim = [[-W, W], [0, H - 0.6], [Z0, Z1]];
     for (let a = 0; a < 3; a++) {
@@ -859,7 +945,7 @@ export class LaserHall {
       if (s > 0 && s < t) { t = s; wall = a * 2 + (d[a] > 0 ? 1 : 0); }
     }
     const e = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
-    this.beams.set([...o, I, ...e, w, ...c, 0], this.nb++ * 12);
+    this.beams.set([...o, I, ...e, w * (1 + (this.look === 2 ? 0.5 : 1.8) * this.snare), ...c, 0], this.nb++ * 12);
     if (e[2] > -4) this._sprite(e, 0.055 / Math.max(1, e[2] * 0.05), c, I * 0.5, 1);
     if (wall < 4) {
       const b = this.hits[wall];
@@ -873,38 +959,40 @@ export class LaserHall {
     this.spr.set([...p, size, c[0] * I, c[1] * I, c[2] * I, kind], this.ns++ * 8);
   }
 
-  _lens(p, c, I) { this._sprite([p[0], p[1], p[2] - 0.05], 2.6 / Math.max(8, p[2]), c, I, 0); }
+  _lens(p, c, I) { this._sprite([p[0], p[1], p[2] - 0.05], 2.6 / Math.max(8, p[2]), c, I * (0.85 + 0.3 * this.snare), 0); }
 
   _choreo() {
-    const { snap, spin, phase, sweep, kick, level, bass, treb } = this;
+    const { snap, spin, phase, sweep } = this;
     const [A, B, C] = this.cols;
     this.nb = this.ns = 0;
     this.hits = Array.from({ length: 4 }, () => new Float32Array(7));
-    const f = this.fade * (0.80 + 0.28 * kick), sheets = [], step = Math.round(this.step);
-    const S = (o) => sheets.push({ mode: 0, amp: 1, age: 26, a: 1, b: 1, ph: 0, gain: 1, rays: 40, flip: 0, c2: o.col, line: 1, ...o });
+    this.beamGain = 0.55 + (this.look === 2 ? 0.35 : 1) * this.snare;      // that look has twice the beams
+    const f = this.fade * 0.94, wide = 0.20 * this.wide, sheets = [], step = Math.round(this.step);
+    const S = (o) => sheets.push({ mode: 0, amp: 1, age: 26, a: 1, b: 1, ph: 0, gain: 1, rays: 40, flip: 0, swell: 0.4, c2: o.col, line: 1, ...o });
     const main = [0, 8.2, 40];
-    const swing = Math.sin(snap * Math.PI / 2 + 0.6);      // four-beat pendulum, snapped
-    const flip = Math.cos(snap * Math.PI);                 // changes side every beat
+    const swing = Math.sin(snap * Math.PI / 2 + 0.6);      // four-step pendulum, snapped by the snare
+    const flip = Math.cos(snap * Math.PI);                 // changes side every step
+    const sway = Math.sin(phase * 0.5);                    // the sheets never snap
     const look = this.look;
 
     if (look === 0) {                                      // liquid sky
-      S({ apex: main, cen: [0, 4.3 + 0.3 * swing, 8.2], R: [10.8, 0.8 * swing, 0], U: [0, 2.2, 0], col: A, c2: A, gain: 1.25 * f, rays: 46 });
-      S({ apex: main, cen: [0, 8.6, 10.5], R: [11.6, -1.0 * swing, 0], U: [0, 1.7, 0], col: B, c2: C, gain: 1.0 * f, rays: 38, flip: 1 });
+      S({ apex: main, cen: [0, 4.3 + 0.3 * sway, 8.2], R: [10.8, 0.8 * sway, 0], U: [0, 2.2, 0], col: A, c2: A, gain: 1.25 * f, rays: 46 });
+      S({ apex: main, cen: [0, 8.6, 10.5], R: [11.6, -1.0 * sway, 0], U: [0, 1.7, 0], col: B, c2: C, gain: 1.0 * f, rays: 38, flip: 1 });
       for (const s of [-1, 1]) {
         const o = [s * 8.6, 1.4, 39.6];
         for (let i = 0; i < 11; i++) {
-          const a = (i - 5) * 0.085 + 0.18 * flip * s;
+          const a = (i - 5) * (0.085 + wide * 0.2) + 0.26 * flip * s;
           this._beam(o, [-s * 0.42 + a, 0.20 + 0.10 * swing + 0.022 * Math.abs(i - 5), -1], B, 0.42 * f);
         }
         // and a low rake that skims the floor towards the viewer
-        for (let i = 0; i < 7; i++) this._beam(o, [-s * (0.02 + i * 0.075) + 0.06 * flip, -0.045 - 0.006 * i, -1], i % 2 ? C : B, 0.40 * f);
+        for (let i = 0; i < 7; i++) this._beam(o, [-s * (0.02 + i * (0.075 + wide * 0.16)) + 0.10 * flip, -0.045 - 0.006 * i, -1], i % 2 ? C : B, 0.40 * f);
         this._lens(o, B, 0.8);
       }
       this._lens(main, A, 1.6);
     } else if (look === 1) {                               // tunnel
       const cx = 1.2 * Math.sin(phase), cy = 5.0 + 0.6 * Math.cos(phase * 0.8);
-      S({ mode: 1, apex: main, cen: [cx, cy, 9], R: [5.4, 0, 0], U: [0, 4.0, 0], amp: 0.26, ph: Math.PI / 2, col: A, c2: C, gain: 1.15 * f, rays: 36 });
-      S({ mode: 1, apex: main, cen: [-cx * 0.6, cy + 0.6, 15], R: [2.9 + 0.5 * kick, 0, 0], U: [0, 2.9 + 0.5 * kick, 0], amp: 0.30, ph: Math.PI / 2, col: B, c2: B, gain: 1.0 * f, rays: 24, flip: 1 });
+      S({ mode: 1, apex: main, cen: [cx, cy, 9], R: [5.4, 0, 0], U: [0, 4.0, 0], amp: 0.26 + 0.29 * this.bass, ph: Math.PI / 2, col: A, c2: C, gain: 1.15 * f, rays: 36 });
+      S({ mode: 1, apex: main, cen: [-cx * 0.6, cy + 0.6, 15], R: [2.9, 0, 0], U: [0, 2.9, 0], amp: 0.30 + 0.25 * this.bass, ph: Math.PI / 2, col: B, c2: B, gain: 1.0 * f, rays: 24, flip: 1 });
       const tw = 0.9 + 0.55 * swing;
       for (let i = 0; i < 24; i++) {                       // hyperboloid from the ring
         const a = (i / 24) * TAU + 0.0, b = a + tw;
@@ -916,12 +1004,12 @@ export class LaserHall {
       }
       this._lens(main, A, 1.6);
     } else if (look === 2) {                               // fan array and curtain
-      S({ apex: [0, 12.0, 21], cen: [0, 3.9, 12.5], R: [9.2, 0, 0], U: [0, 1.9, 0], col: A, c2: A, gain: 1.25 * f, rays: 52 });
+      S({ apex: [0, 12.0, 21], cen: [0, 5.0, 7.0], R: [10.8, 0.5 * sway, 0], U: [0, 3.0, 0], swell: 0.62, col: A, c2: A, gain: 1.9 * f, rays: 52 });
       for (let i = 0; i < 7; i++) {
         const o = [(i - 3) * 2.6, 11.75, 19.6], x = i - 3;
         const odd = (i + step) % 2, c = i % 2 ? C : B;
-        const til = 0.16 + 0.30 * Math.sin(snap * Math.PI / 2 + i * 0.9), spread = 0.085 + 0.035 * swing;
-        const I = (0.30 + 0.75 * this.bands[i]) * f * (odd ? 1 : 0.72);
+        const til = 0.20 + 0.20 * Math.sin(snap * Math.PI / 2 + i * 0.9), spread = 0.085 + 0.035 * swing + wide * 0.25;
+        const I = 0.48 * f * (odd ? 1 : 0.72);
         for (let j = 0; j < 9; j++) {
           const a = (j - 4) * spread + x * 0.05 * flip;
           this._beam(o, [Math.sin(a), -0.30 - til, -0.95 * Math.cos(a)], c, I * 0.8);
@@ -930,12 +1018,12 @@ export class LaserHall {
       }
       for (const s of [-1, 1]) {
         const o = [s * 8.6, 1.4, 39.6];
-        for (let j = 0; j < 7; j++) this._beam(o, [-s * (0.05 + j * 0.10), 0.30 + 0.12 * swing * s, -0.8], A, 0.4 * f);
+        for (let j = 0; j < 7; j++) this._beam(o, [-s * (0.05 + j * (0.10 + wide * 0.16)), 0.30 + 0.12 * swing * s, -0.8], A, 0.4 * f);
         this._lens(o, A, 0.7);
       }
     } else if (look === 3) {                               // crossing waves
       const l = [-8.4, 11.2, 33.6], r = [8.4, 11.2, 33.6];
-      const ty = 1.5 * swing;
+      const ty = 1.5 * sway;
       S({ apex: l, cen: [1.2, 4.6 + ty * 0.4, 8.6], R: [9.4, 1.6 + ty, 0.8], U: [-0.2, 2.0, 0], col: A, c2: A, gain: 1.15 * f, rays: 42 });
       S({ apex: r, cen: [-1.2, 5.8 - ty * 0.4, 10], R: [9.8, -1.6 - ty, -0.8], U: [0.2, 2.0, 0], col: B, c2: B, gain: 1.25 * f, rays: 42, flip: 1 });
       this._lens(l, A, 1.3);
@@ -943,34 +1031,50 @@ export class LaserHall {
       for (let i = 0; i < 9; i++) for (const s of [-1, 1]) {   // zigzag lattice low over the floor
         const z = 9 + i * 4, o = [s * 7.9, 0.24, z];
         const c = (i + step) % 2 ? C : (s > 0 ? A : B);
-        this._beam(o, [-s * (0.75 + 0.3 * flip), 1.0, 0.10 * swing], c, (0.34 + 0.8 * this.bands[i]) * f);
+        this._beam(o, [-s * (0.75 + 0.3 * flip + 2 * wide), 1.0, 0.10 * swing], c, 0.62 * f);
         this._lens([o[0], o[1], z], c, 0.30);
       }
     } else {                                               // Lissajous
-      const k = Math.floor(step / 4) % 3, ab = [[2, 3], [3, 4], [1, 2]][k];
-      S({ mode: 1, apex: main, cen: [0, 6.4, 11], R: [7.4, 0, 0], U: [0, 4.2, 0], amp: 0.22, a: ab[0], b: ab[1], ph: spin * 1.1, col: A, c2: B, gain: 1.0 * f, rays: 60 });
+      const k = this.figure % 3, ab = [[2, 3], [3, 4], [1, 2]][k];
+      S({ mode: 1, apex: main, cen: [0, 6.4, 11], R: [7.4, 0, 0], U: [0, 4.2, 0], amp: 0.22 + 0.2 * this.bass, swell: 0.55, a: ab[0], b: ab[1], ph: spin * 1.1, col: A, c2: B, gain: 1.0 * f, rays: 60 });
       for (let i = 0; i < 9; i++) for (const s of [-1, 1]) {   // colonnade of light, one band per pair
         const z = 9 + i * 4, o = [s * 7.9, 0.24, z], b = this.bands[i];
-        for (const q of [-1, 0, 1]) this._beam(o, [q * (0.05 + 0.09 * b) - s * 0.10 * swing, 1, 0.06 * flip], q ? B : C, (0.22 + 1.0 * b) * f * (q ? 0.7 : 1));
-        this._lens(o, B, 0.25 + 0.4 * b);
+        for (const q of [-1, 0, 1]) this._beam(o, [q * (0.05 + 0.13 * b + 0.5 * wide) - s * 0.10 * swing, 1, 0.06 * flip], q ? B : C, 0.55 * f * (q ? 0.7 : 1));
+        this._lens(o, B, 0.4);
       }
       this._lens(main, A, 1.6);
     }
 
-    // two flat scanners sweep the whole hall, one from each end
-    const a0 = Math.sin(sweep) * 0.42, a1 = Math.sin(sweep * 0.7 + 1.9 + 0.35 * flip);
-    const n0 = norm([0, 1, a0 - 0.05]), n1 = norm([1, 0.35 * a1, 0.55 * a1]);
-    const planes = [
-      { n: n0, o: [0, 11.0, 37.5], d: norm([0, n0[2], -n0[1]]), half: 1.15, col: C, g: 0.55 },
-      { n: n1, o: [0, 13.6, 37.5], d: norm(cross(n1, norm(cross([0, -0.65, -1], n1)))), half: 0.55, col: B, g: 0.55 },
-    ];
-    planes[1].d = planes[1].d.map(v => (planes[1].d[2] > 0 ? -v : v));
+    // the melody's line on the building; behind it the echo of the last note,
+    // or in a pause a second scanner that sweeps the walls
+    const a1 = Math.sin(sweep * 0.7 + 1.9), top = [0, 11.0, 37.5], p01 = Math.min(1, this.pitch * 1.2);
+    const flat = (z) => { const n = norm([0, 1, z]); return { n, o: top, d: norm([0, n[2], -n[1]]), half: 1.15 }; };
+    const lead = Math.min(1, this.tone * 1.4), n1 = norm([1, 0.35 * a1, 0.55 * a1]);
+    const planes = [{ ...flat(this.slope), col: C.map((v, i) => lerp(v, A[i], p01)), g: 0.22 + 1.45 * lead, w: 0.05 * lead }];
+    if (this.echo) planes.push({ ...flat(this.echoSlope), col: C, g: 0.9 * this.echo, w: 0.02 });
+    else {
+      let d = norm(cross(n1, norm(cross([0, -0.65, -1], n1))));
+      if (d[2] > 0) d = d.map(v => -v);
+      planes.push({ n: n1, o: [0, 13.6, 37.5], d, half: 0.55, col: B, g: 0.5 * this.scan, w: 0 });
+    }
     for (const p of planes) {
       const side = cross(p.n, p.d);
-      S({ mode: 2, apex: p.o, cen: p.o, R: p.d, U: side, amp: p.half, age: 60, col: p.col, c2: p.col, gain: 2.2 * p.g * f * (0.6 + 0.6 * treb + 0.3 * bass), rays: 30, line: 0 });
+      S({ mode: 2, apex: p.o, cen: p.o, R: p.d, U: side, amp: p.half, age: 60, col: p.col, c2: p.col, gain: 0.5 * f * Math.min(1, 0.4 + p.g), rays: 30, line: 0 });
     }
     this.planes = planes;
-    this.planeGain = f * (0.55 + 0.5 * level + 0.5 * kick);
+    this.planeFade = f;
+
+    // hi-hats: pinpricks on walls and roof, the same few pixels at any distance
+    for (const g of this.glints) {
+      const I = 1.9 * g.a * f * Math.min(1, Math.max(0, 1 - g.t / 0.17) * 1.6);
+      if (I <= 0) continue;
+      for (let i = 0; i < g.n; i++) {
+        const h = (k) => { const x = Math.sin(g.seed * 12.9898 + i * 78.233 + k * 37.719) * 43758.5453; return x - Math.floor(x); };
+        const z = 8 + 22 * h(1), s = h(2) < 0.5 ? -1 : 1, e = h(3);
+        const p = h(4) < 0.62 ? [s * 10.4, 2 + 8.5 * e, z] : [s * 6 * e, 14.4, z];
+        this._sprite(p, 0.06 * z * (0.6 + 0.7 * h(5)), C.map(v => 0.45 * v + 0.55), I, 1);
+      }
+    }
     return sheets;
   }
 
@@ -994,7 +1098,7 @@ export class LaserHall {
     const s0 = tr[0];
     L.push([[s0.apex[0], s0.apex[1], s0.apex[2] - 1], 2, s0.col.map(v => v * 22 * s0.gain), true]);
     const [, B, C] = this.cols;
-    L.push([[0, 3.5, 57], 9, B.map((v, i) => (v * 0.75 + C[i] * 0.25) * (60 + 50 * this.kick + 40 * this.bass)), true]);
+    L.push([[0, 3.5, 57], 9, B.map((v, i) => (v * 0.75 + C[i] * 0.25) * (66 + 34 * this.stage)), true]);
     // light moves quickly but never jumps, except on a cut
     const m = this.fade < 0.1 || this.sinceLook === 0 ? 1 : 1 - Math.exp(-12 * dt);
     L.forEach(([p, r, c, live], i) => {
@@ -1023,7 +1127,7 @@ export class LaserHall {
     const roll = 0.025 * Math.sin(t * 0.17);
     let R = norm(cross([Math.sin(roll), Math.cos(roll), 0], F));
     const U = cross(F, R);
-    const fy = 0.62 - 0.018 * this.kick, fx = fy * asp, n = 0.2, f = 140;
+    const fy = 0.62, fx = fy * asp, n = 0.2, f = 140;
     const dot = (q) => -(q[0] * p[0] + q[1] * p[1] + q[2] * p[2]);
     // clip = projection * view, forward along +F
     const z0 = (f + n) / (f - n), z1 = -2 * f * n / (f - n);
@@ -1075,7 +1179,7 @@ export class LaserHall {
       if (!k.detail && (mirror || s.mode === 2)) rows /= 2;
       const su = {
         ...u, uMode: s.mode, uApex: s.apex, uCen: s.cen, uR: s.R, uU: s.U, uPar: [s.amp, s.age, s.a, s.b], uPh: s.ph % TAU,
-        uHead: this.head % HIST, uFlip: s.flip, uCol: s.col, uCol2: s.c2, uGain: s.gain, uRays: s.rays, uSpin: this.spin % TAU, uWave: st.wave, uLine: 0, uCols: cols, uRows: rows,
+        uHead: this.head % HIST, uFlip: s.flip, uCol: s.col, uCol2: s.c2, uGain: s.gain, uRays: s.rays, uSpin: this.spin % TAU, uWave: st.wave, uPunch: this.uPunch, uSwell: s.swell, uLine: 0, uCols: cols, uRows: rows,
       };
       this._use(p.sheet, su, target);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, cols * 2, rows);
@@ -1118,12 +1222,11 @@ export class LaserHall {
     const gl = k.gl, p = this.p;
     k.begin(w, h, BUDGET);
     const q = TIERS[k.detail];
-    k.audio(audio, dt);
     this._static();
     this._advance(audio, dt);
     for (let i = 0; i < 9; i++) {
-      const v = k.spec[4 + i * 11] || 0;
-      this.bands[i] += (v * v * 1.3 - this.bands[i]) * (1 - Math.exp(-14 * dt));
+      const v = audio.hear.bands[Math.round(i * 2.8)];
+      this.bands[i] += (v - this.bands[i]) * (1 - Math.exp(-14 * dt));
     }
     const st = this.st, tg = this._targets(k.W, k.H, q);
     if (k.detail > 1) this._fineNoise();
@@ -1140,8 +1243,8 @@ export class LaserHall {
     const u = {
       uDetail: k.detail, uMarch: q.march, uLw: Math.max(1, k.H / Math.sqrt(Math.min(w * h, BUDGET) * k.H / k.W)),
       uTime: this.time, uTick: (this.snap * TAU / 4) % TAU, uLPos: this.lp, uLCol: this.lc, uColA: A, uColB: B, uRefl: tg.refl,
-      uPlane: P.flatMap(q => [...q.n, 0]), uPlaneO: P.flatMap(q => [...q.o, Math.cos(q.half)]),
-      uPlaneD: P.flatMap(q => [...q.d, this.planeGain]), uPlaneC: P.flatMap(q => q.col),
+      uPlane: P.flatMap(q => [...q.n, q.w]), uPlaneO: P.flatMap(q => [...q.o, Math.cos(q.half)]),
+      uPlaneD: P.flatMap(q => [...q.d, q.g * this.planeFade]), uPlaneC: P.flatMap(q => q.col),
     };
     this._scene(tg.refl, u, sheets, cam, true);
     gl.bindTexture(gl.TEXTURE_2D, tg.refl.tex);
@@ -1159,7 +1262,7 @@ export class LaserHall {
     gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_3D, null);
     gl.activeTexture(gl.TEXTURE0);
-    k.pass(p.final, { ...u, uTex: tg.main, uHaze: tg.haze, uExp: 1 / (1 + 0.35 * this.level) }, null);
+    k.pass(p.final, { ...u, uTex: tg.main, uHaze: tg.haze, uExp: 0.9 }, null);
     k.blit(ctx, w, h);
   }
 }

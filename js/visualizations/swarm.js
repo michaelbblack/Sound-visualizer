@@ -5,12 +5,18 @@
  * row is one orbit through a chaotic attractor (or one fibre of a knot, a Hopf
  * fibration, a spherical harmonic), traced on the CPU a few rows per frame so a
  * new form is ready long before it is needed. The vertex shader mixes the
- * current form into the next, then moves it with the music:
- *   - each beat sends a shell of light out from the core
- *   - each downbeat loosens the fibres outward, and they condense again
- *   - the waveform plucks the fibres like strings, the spectrum lights them
- *     from the core (bass) to the rim (treble)
- *   - every 16 beats the whole swarm rethreads itself into another form
+ * current form into the next, then moves it with the music (audio.hear):
+ *   kick    a blow from inside: the body is squashed flat and wide, and a
+ *           front throws the fibres outward as it passes
+ *   bass    a bulge in the body, like a swallowed stone. It stays for as long
+ *           as the note does, and its height is the pitch
+ *   snare   the body is cut in two along a slanting line and the halves slip
+ *   hats    a few dozen of the glints flare up, others every time
+ *   melody  the pitch picks a bundle of fibres, which swings like a string
+ *   drop    a great burst, straight into the next form. During the break
+ *           before it the body condenses
+ * Every 16 beats the whole swarm rethreads itself into another form.
+ *
  * Fibres, glints, bokeh and dust are added up in an HDR buffer with a little
  * persistence and sub-pixel jitter (which antialiases the one-pixel lines),
  * and the summed density is mapped to colour so that cores stay saturated.
@@ -216,10 +222,15 @@ uniform vec2 uRes;
 uniform sampler2D uAudio, uA, uB;
 uniform mat3 uRot;            // model + orbit
 uniform float uDist, uFocal, uFocus, uMorph, uShA, uShB;
-uniform float uFlow, uSway, uBurst, uShock, uShockAmt, uBass, uMid, uGain;
+uniform float uFlow, uSway, uBurst, uMid, uGain, uCond;
+uniform float uKick;            // squash, may overshoot below 0
+uniform vec2 uK[3];             // fronts of the last blows: radius, strength
+uniform vec3 uBass;             // bulge: strength, height, half its width
+uniform vec4 uCut;              // across the cut (x, y), slip, distance from the centre
+uniform vec3 uTone;             // pitch, amplitude, phase of the swinging bundle
 uniform vec4 uHarm;
 uniform vec2 uJit;
-uniform vec3 uP0, uP1, uP2;
+uniform vec3 uP0, uP1, uP2, uHot;
 out vec4 vCol;
 
 float ribbon(int row) { return float(row / 16) * 7.31 + 11.0; }
@@ -249,8 +260,25 @@ vec4 formAt(int i, int row, float m) {
   return mix(a, b, m);
 }
 
+float bulge(float y) { float x = (y - uBass.y) / uBass.z; return exp(-x * x) * uBass.x; }
+// which bundles of fibres sing: bundles are spread evenly over the pitches
+float sings(int row) {
+  float x = fract(float(row / 16) * 0.6180340 + 0.31);
+  return smoothstep(0.13, 0.06, abs(x - uTone.x)) * uTone.y;
+}
+// the snare: the picture is cut along a line and the halves slip
+vec3 crack(vec3 v, out float gap) {
+  gap = 1.0;
+  if (uCut.z < 0.002) return v;
+  float d = dot(v.xy, uCut.xy) - uCut.w * (1.0 + v.z / uDist); // straight on screen
+  float side = tanh(clamp(d * 90.0, -9.0, 9.0));
+  v.xy += side * uCut.z * (vec2(-uCut.y, uCut.x) + 0.40 * uCut.xy);
+  gap = 1.0 - min(1.0, uCut.z * 12.0) * smoothstep(0.045, 0.015, abs(d));
+  return v;
+}
+
 // everything the music does to a particle, in model space
-vec3 stir(vec3 p, vec3 tan_, float s, float h, float hr, float m) {
+vec3 stir(vec3 p, vec3 tan_, float s, float h, float hr, float m, float sing) {
   float r = length(p);
   vec3 d = safeN(p + vec3(1e-4, 2e-4, 0.0));
   vec3 q = p * 2.3;
@@ -260,12 +288,22 @@ vec3 stir(vec3 p, vec3 tan_, float s, float h, float hr, float m) {
   float loose = 0.2 * h * h * h + 0.8 * hr * hr * hr;
   p += w * (0.018 + 0.03 * uMid + 0.12 * uBurst * (0.5 + loose) + 0.22 * sin(3.14159 * m));
   p += d * uBurst * (0.05 + 0.55 * loose) * (0.4 + r);
-  p *= 1.0 + 0.07 * uBass;
-  // plucked strings
-  float wx = 0.02 + 0.96 * abs(fract(s * 0.75 + hr) * 2.0 - 1.0); // folded, so it never jumps
-  float wav = (textureLod(uAudio, vec2(wx - 0.012, 0.75), 0.0).r + textureLod(uAudio, vec2(wx, 0.75), 0.0).r +
-               textureLod(uAudio, vec2(wx + 0.012, 0.75), 0.0).r) / 3.0 - 0.502;
-  p += safeN(cross(tan_, d) + vec3(1e-4)) * wav * 0.2 * (0.25 + hr);
+  p *= uCond;
+  // the bass bulge, then the fronts of the blows; together they stay in bounds
+  vec3 p0 = p;
+  float g = bulge(p.y), up = (p.y - uBass.y) / uBass.z;
+  p.xz += (p.xz * 0.75 + d.xz * 0.22) * g;
+  p.y += 0.20 * up * g;
+  for (int i = 0; i < 3; i++) {
+    float x = (r - uK[i].x) * 3.2;
+    p += d * 0.42 * uK[i].y * exp(-x * x);
+  }
+  vec3 by = p - p0;
+  float far = length(by) + 1e-4;
+  p = p0 + by * (0.5 * tanh(far / 0.5) / far);
+  p *= vec3(1.0 + 0.30 * uKick, 1.0 - 0.46 * uKick, 1.0 + 0.30 * uKick);
+  // the bundle that has the melody swings between its fixed ends
+  p += safeN(cross(tan_, d) + vec3(1e-4)) * 0.20 * sing * sin(s * 18.849556) * sin(uTone.z);
   return p;
 }
 
@@ -283,8 +321,8 @@ vec3 tint(float w, float r, float h) {
   return mix(c, uP2, smoothstep(0.55, 1.25, r + (h - 0.5) * 0.5) * 0.85);
 }
 float shell(float r) {
-  float x = (r - uShock) * 4.5;
-  return exp(-x * x) * uShockAmt;
+  float x = (r - uK[0].x) * 4.5, y = (r - uK[1].x) * 4.5, z = (r - uK[2].x) * 4.5;
+  return exp(-x * x) * uK[0].y + exp(-y * y) * uK[1].y + exp(-z * z) * uK[2].y;
 }
 `;
 
@@ -311,11 +349,13 @@ void main() {
   vec3 aj = fibre(j, row, m).xyz;
   vec3 T = (aj - a.xyz) * (last ? -1.0 : 1.0);
   T = safeN(T + vec3(1e-6));
-  vec3 p = stir(a.xyz, T, s, h2, hr, m);
+  float sing = sings(row), gap = 1.0;
+  vec3 p = stir(a.xyz, T, s, h2, hr, m, sing);
   float r = length(p);
   vec3 v = uRot * p;
   vec3 Tv = uRot * T;
   if (uVeil > 0.0) v = v * uVeil + vec3(0.0, 0.0, 1.6);
+  else v = crack(v, gap);
   v.z += uDist;
 
   // silk: a fibre glows where it runs square to the light
@@ -331,7 +371,8 @@ void main() {
   float band = textureLod(uAudio, vec2(clamp(r * 0.55, 0.0, 0.95), 0.25), 0.0).r;
 
   float I = 0.10 + 0.26 * dif + 0.75 * spec;
-  I *= 0.55 + 1.5 * band * band + 2.6 * run * (0.45 + band) + 2.4 * shell(r);
+  I *= 0.75 + 0.35 * band + 2.0 * run + 0.6 * shell(r);
+  I *= gap * (1.0 - 0.35 * uTone.y + 5.5 * sing); // the rest steps back for it
   I *= smoothstep(0.0, 0.07, s) * smoothstep(1.0, 0.93, s);
   I *= 0.28 + 0.5 * hr + 3.2 * pow(h2, 9.0); // a few fibres carry the light
   float c = coc(v.z);
@@ -339,7 +380,8 @@ void main() {
   I *= smoothstep(0.08, 0.5, v.z) * mix(1.0, exp(-(v.z - uDist + 1.0) * 0.75) * 1.35, 0.8);
   if (uVeil > 0.0) { I *= 2.4; }
   I *= 1.0 + 1.1 * mix(uShA, uShB, m); // its fibres never bundle, so lift them
-  vec3 col = tint(a.w, r, h);
+  vec3 col = mix(tint(a.w, r, h), uP0, 0.35 * bulge(a.y));
+  col = mix(col, uHot, 0.8 * sing);
   col = mix(col, uP2, uVeil > 0.0 ? 0.6 : 0.0);
   col = mix(col, vec3(1.0, 0.93, 0.85), clamp(spec * 0.12 + run * 0.2, 0.0, 0.3));
   vec2 off = disc(h2) * c * 0.5;
@@ -352,8 +394,9 @@ void main() {
   if (uWide == 1) {
     // a ribbon across the screen direction of the stirred fibre, holding the
     // light that a one-pixel line has at the standard size
-    vec3 vj = uRot * stir(aj, T, s + (last ? -1.0 : 1.0) * float(uStep) / ${N - 1}.0, h2, hr, m);
+    vec3 vj = uRot * stir(aj, T, s + (last ? -1.0 : 1.0) * float(uStep) / ${N - 1}.0, h2, hr, m, sing);
     if (uVeil > 0.0) vj = vj * uVeil + vec3(0.0, 0.0, 1.6);
+    else vj = crack(vj, gap);
     vj.z += uDist;
     vec2 dir = (vj.xy * v.z - v.xy * vj.z) * (last ? -1.0 : 1.0);
     dir /= max(length(dir), 1e-7);
@@ -377,11 +420,12 @@ void main() { float p = 1.0 - vOff * vOff; o = vCol * p * p; }`;
 const DOT_VS = `${COMMON}
 uniform int uDust, uStep;
 uniform float uPanD, uMore;
+uniform vec4 uHat;  // flash, seed, share of the glints that flare, brightness of the highs
 out float vSoft;
 void main() {
   vec3 v;
   vec3 col;
-  float I, size;
+  float I, size, flare = 0.0;
   int id = gl_VertexID * uStep;
   // the extra ones at high detail are fainter
   float extra = id >= (uDust == 1 ? ${DUST} : ${GLINTS}) ? 0.4 * uMore : 1.0;
@@ -396,7 +440,7 @@ void main() {
     vec3 edge = smoothstep(vec3(0.5), vec3(0.42), abs(fract(h + drift) - 0.5));
     float tw = 0.6 + 0.4 * sin(uSway * 3.0 + h4 * 40.0);
     float b = textureLod(uAudio, vec2(h.y * 0.9, 0.25), 0.0).r;
-    I = edge.x * edge.y * edge.z * tw * (0.5 + 2.8 * b * b) * (0.2 + 2.0 * h4 * h4 * h4);
+    I = edge.x * edge.y * edge.z * tw * (0.9 + 0.9 * b * b) * (0.2 + 2.0 * h4 * h4 * h4);
     col = mix(uP2, mix(uP1, uP0, h.x), h4 * 0.8);
     size = uRes.y * 0.0021;
   } else {
@@ -415,22 +459,26 @@ void main() {
     float k2 = fract(k * 53.7);
     // some have slipped off their fibre
     p += (vec3(k, k2, fract(k * 91.3)) - 0.5) * (0.02 + 0.16 * k2 * k2 * k2 * k2 + 0.5 * uBurst * k2 * k2);
-    p = stir(p, T, s, h2, hr, m);
+    float sing = sings(row), gap;
+    p = stir(p, T, s, h2, hr, m, sing);
     float r = length(p);
-    v = uRot * p;
+    v = crack(uRot * p, gap);
     v.z += uDist;
-    float band = textureLod(uAudio, vec2(0.25 + 0.7 * k, 0.25), 0.0).r;
     float tw = 0.5 + 0.5 * sin(uSway * 4.0 + k * 90.0);
-    I = (0.5 + 2.5 * band * tw + 2.5 * shell(r)) * (0.25 + 1.6 * k2 * k2) * smoothstep(0.0, 0.05, s) * smoothstep(1.0, 0.95, s);
+    I = gap * (0.6 + (0.5 + 1.4 * uHat.w) * tw + 0.6 * shell(r)) * (0.25 + 1.6 * k2 * k2) * smoothstep(0.0, 0.05, s) * smoothstep(1.0, 0.95, s);
     I *= exp(-(v.z - uDist + 1.0) * 0.6);
     col = mix(tint(a.w, r, h), vec3(1.0, 0.95, 0.9), 0.3 * tw);
     size = uRes.y * 0.0016;
+    // hi-hats: every hit picks others
+    flare = uHat.x * step(fract(sin(k * 791.3 + float(row) * 3.17 + uHat.y) * 43758.5453), uHat.z);
   }
-  float c = coc(v.z) * 1.7;
-  float px = max(1.0, size * 2.2 / max(v.z, 0.2));
+  float c = coc(v.z) * 1.7 * (1.0 - flare);
+  float px = max(1.0, size * (1.0 + 2.6 * step(0.02, flare)) * 2.2 / max(v.z, 0.2));
   float full = clamp(px + c, 1.0, 48.0 * big());
   // energy is conserved as a dot opens into a disc, with a cap on the area drawn
   I *= px * px / (full * full) * (1.0 + 0.5 * min(c / big(), 12.0)) * extra * (1.0 + 0.5 * float(uStep - 1));
+  I = mix(I, 14.0 * flare, step(0.02, flare));
+  col = mix(col, vec3(1.0, 0.97, 0.92), 0.8 * step(0.02, flare));
   I *= smoothstep(0.15, 0.6, v.z);
   vSoft = clamp(c / big() / 6.0, 0.0, 1.0);
   vCol = vec4(col, 1.0) * I * uGain * (uDust == 1 ? 1.6 : 0.9);
@@ -457,7 +505,7 @@ in vec2 vUv;
 out vec4 o;
 uniform vec2 uRes;
 uniform sampler2D uAudio;
-uniform float uSway, uBass, uShock, uShockAmt, uBurst;
+uniform float uSway;
 uniform vec2 uPan;
 uniform vec3 uP0, uP1, uP2;
 float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -483,10 +531,8 @@ void main() {
   float spec = 0.0; // wide taps on a wandering radius: billows, not bars
   for (int i = 0; i < 5; i++) spec += texture(uAudio, vec2(clamp(r * 0.75 + 0.35 * (w.x - 0.5) + float(i) * 0.05, 0.0, 0.98), 0.25)).r * 0.2;
   vec3 c = uP2 * (0.075 + 0.4 * n * n * n) + uP0 * 0.42 * veins * w.x * w.x + uP1 * 0.2 * w.y * w.y * smoothstep(0.35, 0.7, n);
-  c *= 0.95 + 1.1 * spec * spec + 0.4 * uBass;
-  c += mix(uP0, uP2, 0.5) * exp(-r * r * 4.5) * (0.05 + 0.08 * uBass + 0.06 * uBurst);
-  float x = (r - uShock * 0.75) * 3.2;
-  c *= 1.0 + 0.9 * uShockAmt * exp(-x * x);
+  c *= 1.15 + 0.5 * spec * spec;
+  c += mix(uP0, uP2, 0.5) * exp(-r * r * 4.5) * 0.085;
   o = vec4(c, 1.0);
 }`;
 
@@ -527,6 +573,23 @@ const PALETTES = [
   [[0.68, 0.22, 1.0], [1.0, 0.36, 0.7], [0.02, 0.6, 0.66], [1.0, 0.8, 0.95]],
 ];
 
+const HEARD = ['kick', 'snare', 'hat', 'note', 'drop', 'kickEnv', 'snareEnv', 'bass', 'mid', 'high', 'low', 'tone'];
+
+/** Stretches the bass line over 0..1: it is a few notes in a narrow range. */
+class Register {
+  constructor() { this.lo = 0.1; this.hi = 0.35; this.x = 0.3; }
+  step(p, sounding, dt) {
+    if (sounding) {
+      const k = 1 - Math.exp(-dt * 6), back = 1 - Math.exp(-dt * 0.06);
+      this.lo += (p - this.lo) * (p < this.lo ? k : back);
+      this.hi += (p - this.hi) * (p > this.hi ? k : back);
+      const span = Math.max(0.16, this.hi - this.lo), mid = (this.lo + this.hi) / 2;
+      this.x = Math.min(1, Math.max(0, (p - mid) / span + 0.5));
+    }
+    return this.x;
+  }
+}
+
 export class ParticleSwarm {
   constructor() {
     this.name = 'Strange Attractors';
@@ -538,10 +601,23 @@ export class ParticleSwarm {
     this.held = 0;        // seconds in this form
     this.yaw = Math.random() * TAU;
     this.flow = this.sway = this.pan = 0;
-    this.since = 9;
-    this.shockAmt = 0;
     this.burst = this.burstGoal = 0;
-    this.bass = this.mid = this.treb = 0;
+    this.h = {};          // audio.hear, or nothing in a silent room
+    this.mid = this.high = 0;
+    this.quiet = 9;       // seconds without any music
+    this.squash = this.squashV = 0;
+    this.blows = [{ t: 9, s: 0 }, { t: 9, s: 0 }, { t: 9, s: 0 }];
+    this.blowI = 0;
+    this.register = new Register();
+    this.stone = { b: 0, y: 0, w: 0.34, idle: 1 };
+    this.cut = { t: 9, s: 0, a: 0.6, off: 0.15 };
+    this.hat = 0;
+    this.hatS = 0;
+    this.hatSeed = 0;
+    this.string = { x: 0.5, amp: 0, ph: 0, note: 0 };
+    this.cond = 1;
+    this.full = 0;        // seconds left in which a missing low end is a break
+    this.morphTime = 0;
     this.harm = [0.12, 0.1, 0.1, 0.05];
     this.pal = PALETTES[this.form % PALETTES.length].map((c) => [...c]);
     this.frame = 0;
@@ -598,46 +674,88 @@ export class ParticleSwarm {
 
   _advance(audio, dt) {
     const ease = (a, b, up, down) => a + (b - a) * (1 - Math.exp(-dt * (b > a ? up : down)));
-    this.bass = ease(this.bass, audio.bass || 0, 16, 5);
-    this.mid = ease(this.mid, audio.mid || 0, 10, 4);
-    this.treb = ease(this.treb, audio.treb || 0, 12, 5);
+    const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
+    const h = this.h, on = Math.min(1, 3 * (audio.presence ?? 1)); // hiss in a silent room is no music
+    for (const key of HEARD) h[key] = audio.hear[key] * on;
+    this.mid = ease(this.mid, h.mid, 6, 2);
+    this.high = ease(this.high, h.high, 10, 5);
     this.held += dt;
-    this.since += dt;
-    if (audio.beat) {
-      this.beats++;
-      this.since = 0;
-      this.shockAmt = 0.45 + 0.55 * Math.min(1, this.bass * 1.6);
-      if (this.beats % 4 === 0) this.burstGoal = 1;
+    if (audio.beat) this.beats++; // only counts towards the next form
+
+    // Kick: squashed at once, then back like a spring with a slight overshoot.
+    for (const b of this.blows) b.t += dt;
+    const blow = h.drop ? 1.2 : h.kick;
+    if (blow) {
+      Object.assign(this.blows[this.blowI = (this.blowI + 1) % 3], { t: 0, s: 0.35 + 0.65 * blow });
+      this.squash = Math.max(this.squash, 0.35 + 0.65 * blow);
+      this.squashV = 7 * blow;
     }
+    for (let left = dt; left > 0; left -= 0.008) {
+      const q = Math.min(left, 0.008);
+      this.squashV += (-150 * this.squash - 17.5 * this.squashV) * q;
+      this.squash += this.squashV * q;
+    }
+
+    // Bass: a stone that sits at the height of the note. Drums shake
+    // the bass bands too, so it holds still meanwhile.
+    const plain = h.kickEnv < 0.28 && h.snareEnv < 0.2;
+    const st = this.stone;
+    this.quiet = audio.musicActive || h.kick ? 0 : this.quiet + dt;
+    st.idle = ease(st.idle, this.quiet > 2 ? 1 : 0, 1, 4);
+    if (plain) st.b = ease(st.b, clamp((h.bass - 0.12) * 1.5), 14, 5);
+    const bp = this.register.step(audio.hear.bassPitch, h.bass > 0.2 && plain, dt);
+    const y = st.idle * 0.5 * Math.sin((this.tilt || 0) * 3) + (1 - st.idle) * (-0.65 + 1.3 * bp);
+    st.y += (y - st.y) * (1 - Math.exp(-dt * 11));
+    st.w += (0.31 - 0.09 * bp - st.w) * (1 - Math.exp(-dt * 8));
+
+    // Snare: cut, slip, and close again.
+    this.cut.t += dt;
+    if (h.snare) Object.assign(this.cut, { t: 0, s: 0.4 + 0.6 * h.snare, a: -Math.sign(this.cut.a) * (0.45 + 0.25 * Math.random()), off: 0.05 + 0.15 * Math.random() });
+
+    // Hi-hats
+    if (h.hat) { this.hatSeed = Math.random() * 100; this.hatS = h.hat; }
+    this.hat = Math.max(h.hat, this.hat * Math.exp(-dt * 13));
+
+    // Melody: the pitch picks the bundle, which swings for as long as it sounds.
+    const sg = this.string, clear = h.tone > 0.2;
+    if (clear) sg.x += (0.06 + 0.88 * clamp((audio.hear.pitch - 0.22) * 1.8) - sg.x) * (1 - Math.exp(-dt * 16));
+    sg.note = Math.max(clear ? h.note : 0, sg.note * Math.exp(-dt / 0.45));
+    sg.amp = ease(sg.amp, Math.min(1, Math.max(sg.note, 0.6 * h.tone)), 25, 6);
+    sg.ph = (sg.ph + dt * 5 * TAU) % TAU;
+
+    // A break condenses the body; the drop throws it open into the next form.
+    this.full = h.low > 0.4 ? 20 : Math.max(0, this.full - dt);
+    const away = audio.musicActive && this.full > 0 ? clamp(1 - 2.2 * h.low) : 0;
+    this.cond = ease(this.cond, 1 - 0.28 * away, h.drop ? 60 : 2, 0.8);
+    if (h.drop) this.burstGoal = 1.4;
     // the burst swells quickly, then condenses over most of a bar
     this.burstGoal *= Math.exp(-dt * 3.2);
     this.burst += (this.burstGoal - this.burst) * (1 - Math.exp(-dt * 13));
 
-    this.flow = (this.flow + dt * (0.022 + 0.05 * this.mid + 0.05 * this.bass)) % 1;
-    this.sway = (this.sway + dt * (0.28 + 0.6 * this.mid)) % TAU;
-    this.pan = (this.pan + dt * (0.012 + 0.03 * this.bass)) % 512;
-    this.yaw = (this.yaw + dt * (0.11 + 0.16 * this.bass)) % TAU;
+    this.flow = (this.flow + dt * (0.045 + 0.015 * this.mid)) % 1;
+    this.sway = (this.sway + dt * (0.42 + 0.1 * this.mid)) % TAU;
+    this.pan = (this.pan + dt * 0.022) % 512;
+    this.yaw = (this.yaw + dt * 0.16) % TAU;
     this.tilt = ((this.tilt || 0) + dt * 0.083) % TAU;
     this.dolly = ((this.dolly || 0) + dt * 0.061) % TAU;
 
-    const sp = this.k.spec;
     for (let b = 0; b < 4; b++) {
       let s = 0;
-      for (let i = 0; i < 16; i++) s += sp[2 + b * 22 + i];
-      this.harm[b] = ease(this.harm[b], 0.13 + 0.42 * s / 16, 9, 3.5);
+      for (let i = 0; i < 6; i++) s += audio.hear.bands[b * 6 + i] * on;
+      this.harm[b] = ease(this.harm[b], 0.17 + 0.09 * s / 6, 5, 3);
     }
 
     // every 16 beats (or, without a beat, every 20 seconds) the next form
-    const due = (this.beats >= 16 && this.held > 5) || this.held > 20;
+    const due = (this.beats >= 16 && this.held > 5) || this.held > 20 || h.drop;
     if (due && !this.morphing && this.B.tracer.row >= ROWS) {
       this.morphing = true;
       this.beats = 0;
       this.held = 0;
       this.burstGoal = Math.max(this.burstGoal, 0.7);
+      this.morphTime = h.drop ? 1.2 : 5 * Math.min(1, Math.max(0.3, audio.beatInterval || 0.5));
     }
     if (this.morphing) {
-      const bi = Math.min(1, Math.max(0.3, audio.beatInterval || 0.5));
-      this.morph += dt / (bi * 5);
+      this.morph += dt / this.morphTime;
       if (this.morph >= 1) {
         [this.A, this.B] = [this.B, this.A];
         this.form = (this.form + 1) % PROGRAMME.length;
@@ -696,9 +814,7 @@ export class ParticleSwarm {
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
     const tilt = 0.42 * Math.sin(this.tilt) + 0.12, ct = Math.cos(tilt), st = Math.sin(tilt);
     const rot = [cy, sy * st, -sy * ct, 0, ct, st, sy, -cy * st, cy * ct];
-    const dist = 2.35 + 0.4 * Math.sin(this.dolly) - 0.12 * this.bass;
-    const bi = Math.min(1, Math.max(0.3, audio.beatInterval || 0.5));
-    const sp = this.since / bi;
+    const dist = 2.35 + 0.4 * Math.sin(this.dolly) - 0.04;
     // the shared 8-bit fallback cannot hold HDR sums: scale into its range
     const unit = this.hdr.format === 'rgba8' ? 8 : 1;
     // a new buffer has nothing to persist: this frame carries all the light
@@ -711,10 +827,13 @@ export class ParticleSwarm {
     const U = {
       uA: this.A, uB: this.B, uShA: this.A.tracer.sh, uShB: this.B.tracer.sh, uMorph: this.morph,
       uRot: rot, uDist: dist, uFocal: 2.05, uFocus: dist - 0.35,
-      uFlow: this.flow, uSway: this.sway, uBurst: this.burst, uShock: 0.1 + sp * 1.35,
-      uShockAmt: this.shockAmt * Math.exp(-sp * 2.2),
-      uBass: this.bass, uMid: this.mid, uHarm: this.harm, uJit: tier.wide ? [0, 0] : [jx, jy],
-      uP0: p0, uP1: p1, uP2: p2,
+      uFlow: this.flow, uSway: this.sway, uBurst: this.burst, uCond: this.cond,
+      uKick: this.squash, uK: this.blows.flatMap((b) => [0.25 + 4.2 * b.t, b.t > 1.2 ? 0 : b.s * Math.exp(-b.t / 0.16)]),
+      uBass: [this.stone.b + 0.15 * this.stone.idle * (1 - this.stone.b), this.stone.y, this.stone.w],
+      uCut: [-Math.sin(this.cut.a), Math.cos(this.cut.a), 0.12 * this.cut.s * Math.exp(-Math.pow(this.cut.t / 0.13, 1.5)), this.cut.off],
+      uTone: [this.string.x, this.string.amp, this.string.ph],
+      uMid: 0.25 * this.mid, uHarm: this.harm, uJit: tier.wide ? [0, 0] : [jx, jy],
+      uP0: p0, uP1: p1, uP2: p2, uHot: hot,
     };
 
     // the haze noise does not tile, so its pan runs out and back rather than wrapping
@@ -749,7 +868,9 @@ export class ParticleSwarm {
     fibres(lineGain * (1 - 0.06 * this.more), 0, 0, rows);
     if (this.more > 0) fibres(lineGain, 0, 0.45 * this.more, rows - 1);
     const count = (n) => Math.round(n * (this.more > 0 ? 1.5 : 1) / uStep);
-    const dots = { ...U, uGain: gain, uStep, uMore: this.more };
+    // about sixty glints flare, however many are drawn
+    const share = (45 + 60 * this.hatS) / (count(GLINTS) * ROWS);
+    const dots = { ...U, uGain: gain, uStep, uMore: this.more, uHat: [this.hat, this.hatSeed, share, this.high] };
     k.use(this.pDot, { ...dots, uDust: 0 }, this.hdr);
     gl.drawArraysInstanced(gl.POINTS, 0, count(GLINTS), rows);
     k.use(this.pDot, { ...dots, uDust: 1, uPanD: (this.pan / 4) % 1 }, this.hdr);

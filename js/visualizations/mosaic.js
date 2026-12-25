@@ -7,10 +7,20 @@
  * gold and floating over molten light, and the camera glides across them
  * towards a huge low sun, now and then climbing to look straight down.
  *
- * The slabs work like a wave machine: each kick sends a circular swell out
- * from the point the camera looks at, each of the twelve orientations of the
- * tile rides its own band of the spectrum, and the bass opens the furnace
- * under the gaps. Palettes travel the same way, as a front rolling outward.
+ * Every instrument moves the floor in its own way (see lib/hearing.js):
+ *   kick    a punch from below: a block of slabs heaves up in front of the
+ *           camera, unevenly, showing lit flanks, and drops back
+ *   bass    the floor rolls in long ridges that stand as long as the note
+ *           does, one broad billow for a low note, many for a high one, with
+ *           the furnace showing in the troughs
+ *   snare   a fault line runs across further out, the far side up, white-hot
+ *           along the break, and slams shut
+ *   hats    sparks above the gaps flare white, others each time
+ *   melody  slabs light up in their glass colour, left for low notes and right
+ *           for high ones, leaving a fading trail; nothing moves
+ *   drop    a wall of slabs rolls in from the distance, and new colours with it
+ * Without music slow swells keep it breathing. Palettes travel as a front
+ * rolling outward.
  *
  * Per frame: tile heights and tilts on the CPU -> a top-down height map of
  * the slabs around the camera -> instanced meshes with 4x MSAA. The fragment
@@ -35,7 +45,8 @@ const BUDGET = 1.9e6;      // pixels drawn at the standard level
 const MAP_HALF = 42;
 const STRIDE = 12;        // floats per instance
 const EMBERS = 420;
-const DUST = 480;         // finer sparks added at full detail
+const DUST = 480;         // finer sparks added at full detail, and when a hi-hat lights them
+const FAULTS = 2, KICKS = 8;
 const SDF_O = -1.2, SDF_S = 5.4;
 
 const HEAD = `#version 300 es
@@ -73,7 +84,7 @@ const INST = `
 layout(location = 0) in vec4 aPos;   // local xy, z offset from the top (or -99 = foot), kind
 layout(location = 1) in vec3 aNor;
 layout(location = 2) in vec4 iA;     // origin xy, cos, sin
-layout(location = 3) in vec4 iB;     // height, tilt xy, material
+layout(location = 3) in vec4 iB;     // height, tilt xy, material + 0.45 * furnace
 layout(location = 4) in vec4 iC;     // palette mix, glow, tone, hash
 uniform vec3 uPA[7], uPB[7];         // lacquer 1, lacquer 2, enamel, glass, metal, molten, obsidian tint
 vec3 pal(int i) { return mix(uPA[i], uPB[i], iC.x); }
@@ -106,9 +117,8 @@ void main() { o = vC; }`;
 
 const SKY = `
 uniform vec3 uCam, uSunDir, uZen, uHor, uSun;
-uniform vec4 uAir;    // bass, kick, level, haze phase
+uniform vec2 uAir;    // resting heat, haze phase
 uniform vec4 uPh;     // strips, contour, water, idle
-uniform sampler2D uAudio;
 uniform float uFine;
 float h21(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -145,7 +155,8 @@ out vec3 vN;
 out vec2 vL;
 flat out vec4 vI;      // material, glow, hash, height
 flat out vec4 vR;      // cos sin tilt
-flat out vec3 vBase, vMetal, vMolten;
+flat out vec3 vBase, vMetal, vMolten, vGlass;
+flat out float vHeat;
 void main() {
   vec2 c = iA.zw;
   mat2 R = mat2(c.x, c.y, -c.y, c.x);
@@ -158,11 +169,13 @@ void main() {
   vN.xy -= iB.yz * aNor.z;
   vL = aPos.xy;
   int m = int(iB.w + 0.5);
-  vI = vec4(iB.w, iC.y, iC.w, iB.x);
+  vI = vec4(float(m), iC.y, iC.w, iB.x);
+  vHeat = (iB.w - float(m)) / 0.45;
   vR = vec4(c, iB.yz);
   vBase = base(m);
   vMetal = pal(4);
   vMolten = pal(5);
+  vGlass = pal(3);
   gl_Position = uVP * vec4(vP, 1.0);
 }`;
 
@@ -183,7 +196,10 @@ in vec3 vN;
 in vec2 vL;
 flat in vec4 vI;
 flat in vec4 vR;
-flat in vec3 vBase, vMetal, vMolten;
+flat in vec3 vBase, vMetal, vMolten, vGlass;
+flat in float vHeat;
+uniform vec4 uFault[${FAULTS}];   // a point on the line, its direction
+uniform vec3 uFaultT[${FAULTS}];  // age, strength, side it starts from
 out vec4 o;
 uniform sampler2D uMap, uSdf;
 uniform vec4 uMapC;
@@ -207,7 +223,7 @@ vec3 env(vec3 rd, float ro) {
     float a = abs(fract(q.x * 0.62 - uPh.x) - 0.5) * 2.0;
     float b = abs(fract(q.y * 0.42 + 0.25) - 0.5) * 2.0;
     float pn = (fall(0.17 - e, 0.17 + e, a) + 0.5 * fall(0.03 - e, 0.03 + e, abs(a - 0.42))) * fall(0.80 - e * 0.6, 0.80 + e * 0.6, b);
-    c += mix(uSun, vec3(0.85, 0.92, 1.0) * dot(uSun, vec3(0.33)), 0.12) * pn * up * (1.5 + 0.9 * uAir.z);
+    c += mix(uSun, vec3(0.85, 0.92, 1.0) * dot(uSun, vec3(0.33)), 0.12) * pn * up * 1.8;
     c += uHor * up * 0.12;
   }
   return c;
@@ -234,7 +250,7 @@ void main() {
   vec4 s = texture(uSdf, (vL - (${SDF_O.toFixed(1)})) / ${SDF_S.toFixed(1)});
   float d = s.r * 2.0;
   vec2 g = s.gb * 2.0 - 1.0;
-  bool top = gn.z > 0.97;
+  bool top = dot(gn, normalize(vec3(-vR.zw, 1.0))) > 0.97;   // whatever the slab's tilt
   bool wall = gn.z < 0.2;
 
   // surface: colour under the coat, metalness, roughness, light of its own
@@ -424,8 +440,8 @@ void main() {
   col += bounce * alb * 0.25 + emi;
 
   // the furnace: full in the crevice, dying up the exposed flank
-  float heat = 0.22 + 0.85 * uAir.x + 0.40 * uAir.y;
-  float flick = 0.7 + 0.6 * vn(vP.xy * 0.45 + vec2(uAir.w * 0.5, -uAir.w * 0.3));
+  float heat = 0.20 + 1.35 * vHeat;
+  float flick = 0.7 + 0.6 * vn(vP.xy * 0.45 + vec2(uAir.y * 0.5, -uAir.y * 0.3));
   heat *= flick;
   vec3 hot = vMolten * vMolten;
   if (wall) {
@@ -437,14 +453,24 @@ void main() {
   } else {
     col += hot * heat * (alb * met * 0.35 * exp(-max(d - 0.04, 0.0) * 12.0) + 0.5 * exp(-max(d - 0.05, 0.0) * 45.0));
   }
-  // the crest of a passing wave warms the trim
-  col += mix(vMetal, vMolten, 0.35) * mask * vI.y * vI.y * 0.85 * (1.0 - smoothstep(0.0, 0.17, 0.185 - d) * 0.6);
+  // the edge torn open along a fault: white-hot, only on faces that look out of it
+  if (wall) for (int i = 0; i < ${FAULTS}; i++) {
+    vec3 T = uFaultT[i];
+    if (T.x > 0.4) continue;
+    vec2 q = vP.xy - uFault[i].xy, t = uFault[i].zw;
+    float lt = T.x - (dot(q, t) * T.z + 17.0) / 260.0, d1 = dot(q, vec2(-t.y, t.x));
+    float e = step(0.0, lt) * T.y * exp(-max(lt - 0.05, 0.0) * 14.0) * exp(-d1 * d1 * 0.7) * exp(-abs(dot(q, t)) * 0.03);
+    float up = max(vP.z - nb, 0.0);
+    col += mix(vMolten, vec3(1.0, 0.93, 0.82), exp(-up * 1.1)) * e * 1.9 * exp(-up * 0.75);
+  }
+  // a slab touched by the melody: its inlay and its engraving light up
+  if (top) col += (vGlass * 0.75 + 0.05) * vI.y * (1.6 * mask + (0.22 + 1.1 * exp(-d * 5.0)) * (1.0 - mask)) * (1.0 - smoothstep(0.0, 0.17, 0.185 - d) * 0.6);
 
   // haze: distance, plus a low layer lying between the slabs
   float f = 1.0 - exp(-pow(dist / mix(47.0, 66.0, smoothstep(8.0, 18.0, uCam.z)), 2.4));
   f = max(f, smoothstep(70.0, ${(FAR - 6).toFixed(1)}, dist));
   float lowf = (1.0 - exp(-max(dist - 14.0, 0.0) * 0.012)) * (1.0 - smoothstep(9.0, 18.0, uCam.z) * 0.7) * exp(-max(vP.z + 0.6, 0.0) * 0.8);
-  f = clamp(f + (1.0 - f) * lowf * (0.15 + 0.35 * vn(vP.xy * 0.07 + uAir.w * 0.1)), 0.0, 1.0);
+  f = clamp(f + (1.0 - f) * lowf * (0.15 + 0.35 * vn(vP.xy * 0.07 + uAir.y * 0.1)), 0.0, 1.0);
   col = mix(col, haze(rd) + vMolten * 0.05 * uAir.x, f);
   o = vec4(tone(col) + grain(), 1.0);
 }`;
@@ -459,25 +485,23 @@ void main() {
   vec2 q = (vUv * 2.0 - 1.0) * uTan;
   vec3 rd = normalize(uFwd + uRight * q.x + uUp * q.y);
   vec3 c = sky(rd);
-  // the sun: a vast disc sunk in the haze, ringed by the spectrum
+  // the sun: a vast disc sunk in the haze
   vec3 r = normalize(cross(uSunDir, vec3(0, 0, 1)));
   vec3 u = cross(r, uSunDir);
   vec2 p = vec2(dot(rd, r), dot(rd, u) + 0.055) ;
   float R = 0.175;
   float d = length(p);
   float front = step(0.0, dot(rd, uSunDir));
-  float an = abs(atan(p.x, p.y + 1e-6)) / 3.14159;
-  float sp = textureLod(uAudio, vec2(0.02 + an * 1.1, 0.25), 0.0).r;
   float disc = fall(R - 0.0015 + 0.0008 * uFine, R + 0.0015 - 0.0008 * uFine, d);
   float limb = clamp(d / R, 0.0, 1.0);
   float sink = smoothstep(-0.02, 0.15, rd.z);
   vec3 sunc = uSun * mix(vec3(1.0), uSun, 0.5) * (0.60 + 0.75 * pow(limb, 6.0)) * mix(0.55, 1.0, sink);
   c = mix(c, sunc + c * 0.35, disc * front);
   float ex = max(d - R, 0.0);
-  c += uSun * front * (1.0 - disc) * (0.9 * exp(-ex / (0.005 + 0.075 * sp)) + 0.22 * uSun * exp(-ex * 7.0));
+  c += uSun * front * (1.0 - disc) * (0.9 * exp(-ex / 0.021) + 0.22 * uSun * exp(-ex * 7.0));
   // strata of thin cloud, lit from behind
   float el = rd.z * 26.0;
-  vec2 az = vec2(dot(rd.xy, normalize(vec2(-uSunDir.y, uSunDir.x))) * 3.5 + uAir.w * 0.05, el);
+  vec2 az = vec2(dot(rd.xy, normalize(vec2(-uSunDir.y, uSunDir.x))) * 3.5 + uAir.y * 0.05, el);
   float cl = vn(az * vec2(1.0, 1.5)) * 0.6 + vn(az * vec2(2.3, 3.6) + 7.0) * 0.4;
   if (uFine > 0.0) cl += uFine * ((vn(az * vec2(5.1, 8.3) + 19.0) - 0.5) * 0.14 + (vn(az * vec2(11.7, 18.9) + 31.0) - 0.5) * 0.07);
   cl = smoothstep(0.50, 0.80, cl) * smoothstep(0.0, 0.06, rd.z);
@@ -500,9 +524,9 @@ out vec4 o;
 uniform vec3 uMolten;
 ${SKY}${TONE}
 void main() {
-  float n = vn(vP.xy * 0.8 + uAir.w * 0.3) * 0.6 + vn(vP.xy * 2.1 - uAir.w * 0.4) * 0.4;
-  if (uFine > 0.0) n += (vn(vP.xy * 5.7 + uAir.w * 0.6) - 0.5) * 0.25 * uFine;
-  float heat = (0.5 + 1.5 * uAir.x + 0.5 * uAir.y) * (0.5 + 1.2 * n);
+  float n = vn(vP.xy * 0.8 + uAir.y * 0.3) * 0.6 + vn(vP.xy * 2.1 - uAir.y * 0.4) * 0.4;
+  if (uFine > 0.0) n += (vn(vP.xy * 5.7 + uAir.y * 0.6) - 0.5) * 0.25 * uFine;
+  float heat = (0.5 + 1.5 * uAir.x) * (0.5 + 1.2 * n);
   vec3 c = uMolten * heat * 1.6 + uMolten.r * vec3(0.4, 0.3, 0.15) * heat * n;
   vec3 v = vP - uCam;
   float d = length(v);
@@ -516,8 +540,10 @@ uniform mat4 uVP;
 uniform vec3 uCam;
 uniform vec4 uEm;     // rise, drift, brightness, pixel scale
 uniform vec2 uDot;    // smallest and largest size in pixels
+uniform vec3 uHat;    // flash, which sparks, how many
 uniform float uFine;
 out float vA;
+out float vW;
 float h(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
 void main() {
   float i = float(gl_VertexID) + 1.0;
@@ -532,17 +558,22 @@ void main() {
   float size = uEm.w * (0.030 + 0.045 * h(i * 7.7)) / max(d, 0.5);
   float dust = step(${EMBERS}.5, i);
   size *= 1.0 - 0.5 * dust;
-  gl_PointSize = clamp(size, uDot.x, uDot.y);
+  // a hi-hat: some of them flare
+  float pick = step(h(i * 9.1 + uHat.y), uHat.z) * min(uHat.x * 1.4, 1.0);
+  gl_PointSize = mix(clamp(size, uDot.x, uDot.y), clamp(size * 2.2, max(uDot.x * 3.2, uEm.w * 0.009), max(uDot.x * 4.0, uEm.w * 0.014)), pick);
   vA = uEm.z * smoothstep(0.0, 0.12, life) * (1.0 - life) * (1.0 - smoothstep(16.0, 30.0, d)) * smoothstep(1.5, 4.0, d) * min(1.0, size / uDot.x) * mix(1.0, 0.8 * uFine, dust);
+  vA += pick * 4.0 * smoothstep(0.0, 0.1, life) * (1.0 - smoothstep(24.0, 30.0, d)) * smoothstep(1.5, 4.0, d);
+  vW = pick;
 }`;
 const EMBER_FRAG = `${HEAD}
 in float vA;
+in float vW;
 out vec4 o;
 uniform vec3 uMolten;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float a = max(0.0, 1.0 - dot(q, q));
-  o = vec4((uMolten + 0.25) * a * a * vA, 0.0);
+  o = vec4(mix(uMolten + 0.25, vec3(1.0, 0.97, 0.92), vW) * a * a * vA, 0.0);
 }`;
 
 const POST_FRAG = `${HEAD}
@@ -677,13 +708,19 @@ export class SpectreMosaic {
   constructor() {
     this.name = 'Spectre Mosaic';
     this.fx = { bloom: 0.42, threshold: 0.55, knee: 0.25, vignette: 0.2, grain: 0, sharpen: 0 };
-    this.bands = new Float32Array(12);
-    this.rings = Array.from({ length: 6 }, () => ({ age: 99, s: 0, x: 0, y: 0 }));
-    this.ringAt = 0;
-    this.ph = { path: 0.6, a: 0, b: 2.0, c: 4.0, strip: 0, contour: 0, haze: 0, look: 0, lift: 0.0, ember: 0, drift: 0, idle: 0 };
-    this.bass = this.mid = this.treb = this.level = this.kick = this.kickT = 0;
-    this.sinceBeat = 9;
-    this.gain = 0.4;
+    this.kicks = Array.from({ length: KICKS }, () => ({ age: 99, s: 0, x: 0, y: 0, soft: false }));
+    this.kickAt = 0;
+    this.faults = Array.from({ length: FAULTS }, () => ({ age: 99, s: 0, x: 0, y: 0, tx: 1, ty: 0, side: 1 }));
+    this.faultAt = 0;
+    this.glows = Array.from({ length: 5 }, () => ({ v: 0, x: 0, y: 0, o: 0 })); // left by past notes
+    this.glowAt = 0;
+    this.crest = { age: 99, x: 0, y: 0, fx: 1, fy: 0 };
+    this.ph = { path: 0.6, a: 0, b: 2.0, c: 4.0, strip: 0, contour: 0, haze: 0, look: 0, lift: 0.0, ember: 0, drift: 0, idle: 0, roll: 0 };
+    this.bass = this.tone = this.high = 0;
+    this.note = 0.3;                   // height of the bass note
+    this.lead = 0.4;
+    this.hatSeed = 0;
+    this.lastKick = 0;                 // seconds since one was heard
     this.pal = 0;
     this.next = 1;
     this.palT = 0;
@@ -812,9 +849,8 @@ export class SpectreMosaic {
     const gl = k.gl;
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     k.begin(w, h, BUDGET);
-    k.audio(audio, dt);
     this._buffers();
-    const U = this._simulate(audio, dt, k.spec, w / h, k.H);
+    const U = this._simulate(audio, dt, w / h, k.H);
     const { scale } = qualityUsed();
     const dot = Math.max(1, k.H / Math.min(h / scale, Math.sqrt(BUDGET * h / w)));
     U.uDot = [1.5 * dot, 14 * dot];
@@ -852,7 +888,7 @@ export class SpectreMosaic {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.depthMask(false);
-    gl.drawArrays(gl.POINTS, 0, EMBERS + (U.uFine > 0 ? DUST : 0));
+    gl.drawArrays(gl.POINTS, 0, EMBERS + (U.uFine > 0 || U.uHat[0] > 0.02 ? DUST : 0));
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
@@ -887,26 +923,18 @@ export class SpectreMosaic {
     gl.depthRange(0, 1);
   }
 
-  _simulate(audio, dt, spec, aspect, H) {
-    const P = this.ph;
-    const F = this.F;
+  _simulate(audio, dt, aspect, H) {
+    const P = this.ph, hear = audio.hear;
     const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
-    this.mid = ease(this.mid, audio.mid || 0, 8, 3);
-    this.treb = ease(this.treb, audio.treb || 0, 10, 4);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    let peak = 0;
-    for (let i = 0; i < 110; i++) peak = Math.max(peak, spec[i]);
-    this.gain = ease(this.gain, Math.max(0.22, peak), 6, 0.35);
-    const live = clamp01(peak * 7);
-    for (let i = 0; i < 12; i++) {
-      let s = 0;
-      for (let j = 0; j < 8; j++) s += spec[2 + i * 8 + j];
-      this.bands[i] = ease(this.bands[i], clamp01(s / 8 / this.gain) ** 1.4 * live, 16, 5);
-    }
+    // the bass line. A kick fills the same register: hold still while it sounds
+    if (hear.kickEnv < 0.3) this.bass = ease(this.bass, clamp01(hear.bass * 1.25 - 0.15), 12, 5);
+    this.note = ease(this.note, hear.bassPitch, 8, 8);
+    this.tone = ease(this.tone, hear.tone, 12, 4);
+    this.lead = ease(this.lead, hear.pitch, 9, 9);
+    this.high = ease(this.high, hear.high, 10, 4);
 
     // camera: a slow circuit, rising now and then to look straight down
-    P.path = wrap(P.path + (dt * (2.6 + 4.5 * this.level)) / ORBIT);
+    P.path = wrap(P.path + (dt * 4) / ORBIT);
     P.lift = wrap(P.lift + dt * TAU / 50);
     P.look = wrap(P.look + dt * 0.11);
     const lift = sstep(0.35, 0.95, 0.5 - 0.5 * Math.cos(P.lift + 0.35 * Math.sin(P.lift)));
@@ -924,38 +952,53 @@ export class SpectreMosaic {
     const tx = ty * Math.max(0.6, aspect);
     this._viewProj(cam, right, up, fwd, tx, ty);
 
-    // each kick drops a stone where the camera is looking
-    const reach = Math.min(17, alt / Math.max(0.2, -fwd[2]));
-    this.sinceBeat += dt;
+    const [hx, hy] = [Math.cos(head), Math.sin(head)];
+    // a spot on the floor: metres ahead, metres to the right
+    const at = (f, r) => ({ x: cam[0] + hx * f + r0[0] * r, y: cam[1] + hy * f + r0[1] * r });
+    const seen = Math.min(20, alt / Math.max(0.2, Math.tan(-pitch))); // where the middle of the view lands
+    const reach = Math.min(12.5, seen);
+
+    // the kick. Without one for a while, music still nudges the floor in time
+    this.lastKick = hear.kick ? 0 : this.lastKick + dt;
     this.sinceIdle += dt;
-    const beat = audio.beat && this.sinceBeat > 0.2;
-    if (beat || (live < 0.1 && this.sinceIdle > 5)) {
-      const r = this.rings[this.ringAt++ % this.rings.length];
-      r.age = 0;
-      r.x = cam[0] + fwd[0] * reach;
-      r.y = cam[1] + fwd[1] * reach;
-      r.s = beat ? 0.55 + 0.6 * clamp01(this.bass * 1.6) : 0.4;
-      if (beat) { this.sinceBeat = 0; this.kickT = r.s; }
+    let hit = hear.drop ? 1 : hear.kick && 0.4 + 0.6 * hear.kick;
+    if (!hit && audio.beat && audio.musicActive && this.lastKick > 4) hit = 0.15;
+    if (hit || (!audio.musicActive && this.sinceIdle > 5)) {
+      Object.assign(this.kicks[this.kickAt++ % KICKS], at(reach, 0), { age: 0, s: hit || 0.35, soft: !hit });
       this.sinceIdle = 0;
     }
-    this.kickT *= Math.exp(-6.5 * dt);
-    this.kick = ease(this.kick, this.kickT, 45, 30);
 
-    const L = this.level;
-    P.a = wrap(P.a + dt * (0.35 + 0.9 * L));
-    P.b = wrap(P.b + dt * (0.27 + 0.6 * this.mid));
+    // the snare: a fault runs in from the left or the right, beyond the kicks
+    if (hear.snare) {
+      const f = this.faults[this.faultAt++ % FAULTS];
+      const a = head - Math.PI / 2 + (hash(this.faultAt * 3.7) - 0.5) * 0.6;
+      const far = Math.min(17, reach + 5) + (hash(this.faultAt * 1.3) - 0.5) * 4;
+      Object.assign(f, at(far, 0), { age: 0, s: 0.55 + 0.45 * hear.snare, tx: Math.cos(a), ty: Math.sin(a), side: this.faultAt % 2 ? 1 : -1 });
+    }
+
+    // the melody: a cursor of light on the floor, and what it leaves behind
+    const cursor = { ...at(reach + 1, (this.lead * 2 - 1) * 10.5), v: this.tone, o: Math.floor(this.lead * 12) };
+    for (const g of this.glows) g.v *= Math.exp(-dt / 0.35);
+    if (hear.note) Object.assign(this.glows[this.glowAt++ % this.glows.length], at(reach + 1, (hear.pitch * 2 - 1) * 10.5), { v: 0.5 + 0.5 * hear.note, o: Math.floor(hear.pitch * 12) });
+    if (hear.hat) this.hatSeed = (this.hatSeed + 0.381966) % 1;
+
+    if (hear.drop) Object.assign(this.crest, at(42, 0), { age: 0, fx: hx, fy: hy });
+
+    P.a = wrap(P.a + dt * 0.6);
+    P.b = wrap(P.b + dt * 0.45);
     P.c = wrap(P.c + dt * 0.5);
-    P.strip = (P.strip + dt * (0.035 + 0.10 * L)) % 1;
-    P.contour = (P.contour + dt * (0.12 + 0.9 * this.mid)) % 1;
-    P.haze = (P.haze + dt * (0.5 + 0.8 * L)) % 4096;
-    P.ember = (P.ember + dt * (0.10 + 0.25 * L)) % 4;
+    P.strip = (P.strip + dt * 0.065) % 1;
+    P.contour = (P.contour + dt * 0.35) % 1;
+    P.haze = (P.haze + dt * 0.75) % 4096;
+    P.ember = (P.ember + dt * 0.17) % 4;
     P.drift = wrap(P.drift + dt * 0.7);
+    P.roll = wrap(P.roll + dt * 0.9);
 
-    // palette front, launched on a beat
+    // palette front, launched on a kick, or early on a drop
     this.palT += dt;
-    if (this.front < 0 && this.palT > 24 && (beat || this.palT > 26)) {
+    if (this.front < 0 && (this.palT > 24 && (hit || this.palT > 26) || hear.drop && this.palT > 6)) {
       this.front = 0;
-      this.frontO = [cam[0] + fwd[0] * reach, cam[1] + fwd[1] * reach];
+      this.frontO = [cam[0] + hx * reach, cam[1] + hy * reach];
       this.next = (this.pal + 1) % PALETTES.length;
     }
     if (this.front >= 0) {
@@ -966,8 +1009,15 @@ export class SpectreMosaic {
     const skyMix = this.front < 0 ? 0 : sstep(10, 150, this.front);
     const mix = (i) => A[i].map((v, j) => v + (B[i][j] - v) * skyMix);
 
-    for (const r of this.rings) r.age += dt;
-    this._tiles(cam, fwd, right, up, tx, ty);
+    for (const e of [...this.kicks, ...this.faults, this.crest]) e.age += dt;
+    const mid = at(reach, 0);
+    this._tiles(cam, fwd, right, up, tx, ty, {
+      kicks: this.kicks.filter((r) => r.age < 4), faults: this.faults.filter((f) => f.age < 0.6),
+      glows: [cursor, ...this.glows].filter((g) => g.v > 0.02),
+      crest: this.crest.age < 1.6 ? this.crest : null,
+      // the bass ridges stand across the view, not the world
+      swell: { ox: mid.x, oy: mid.y, ax: r0[0] * 0.95 + hx * 0.3, ay: r0[1] * 0.95 + hy * 0.3, v: this.bass, k: TAU / (26 - 17 * this.note), h: 2.7 - 1.4 * this.note },
+    });
 
     // sun ahead of the camera, wandering
     const sa = P.path + Math.PI / 2 + 0.30 * Math.sin(P.look + 2.2);
@@ -976,26 +1026,27 @@ export class SpectreMosaic {
     // map window, snapped to its texels so it does not swim
     const tex = (2 * MAP_HALF) / MAP;
     const ahead = (1 - lift) * 27 + lift * 5;
-    const mc = [0, 1].map((i) => Math.round((cam[i] + [Math.cos(head), Math.sin(head)][i] * ahead) / tex / 8) * tex * 8);
+    const mc = [0, 1].map((i) => Math.round((cam[i] + [hx, hy][i] * ahead) / tex / 8) * tex * 8);
 
     return {
       uVP: this.vp, uCam: cam, uRight: right, uUp: up, uFwd: fwd, uTan: [tx, ty],
       uPA: new Float32Array(A.slice(0, 7).flat()), uPB: new Float32Array(B.slice(0, 7).flat()),
       uZen: mix(7), uHor: mix(8), uSun: mix(9), uMolten: mix(5), uSunDir: sun,
-      uAir: [clamp01(this.bass * 1.3), this.kick, L, P.haze],
+      uAir: [0.45, P.haze],
+      uFault: this.faults.flatMap((f) => [f.x, f.y, f.tx, f.ty]),
+      uFaultT: this.faults.flatMap((f) => [f.age, f.s, f.side]),
+      uHat: [hear.hatEnv, this.hatSeed, 0.2 + 0.2 * this.high],
       uPh: [P.strip, P.contour, 0, P.haze],
       uMapC: [mc[0], mc[1], 1 / MAP_HALF, (2 * ty) / H],
-      uEm: [P.ember, P.drift, 0.35 + 1.2 * this.treb + 0.5 * this.kick, H / (2 * ty)],
+      uEm: [P.ember, P.drift, 0.5, H / (2 * ty)],
     };
   }
 
   /** Heights, tilts, glow and palette of every slab in view, nearest first. */
-  _tiles(cam, fwd, right, up, tx, ty) {
+  _tiles(cam, fwd, right, up, tx, ty, { kicks, faults, glows, crest, swell }) {
     const F = this.F;
     const P = this.ph;
     const D = this.data;
-    const { bands, rings } = this;
-    const active = rings.filter((r) => r.age < 5);
     const kx = Math.hypot(1, tx), ky = Math.hypot(1, ty);
     const BINS = 32;
     this.binOf ||= new Uint8Array(F.n);
@@ -1020,6 +1071,7 @@ export class SpectreMosaic {
     for (let i = 0; i < BINS; i++) start[i + 1] += start[i];
     this.count = start[BINS];
 
+    const high = sstep(8, 18, cam[2]);
     const boost = 1 + 0.55 * sstep(8, 20, cam[2]); // relief reads weaker from above
     const sa = P.a, sb = P.b, sc = P.c;
     for (let i = 0; i < F.n; i++) {
@@ -1037,32 +1089,79 @@ export class SpectreMosaic {
       let gx = 0.42 * 0.13 * Math.cos(p1) - 0.36 * 0.07 * Math.cos(p2);
       let gy = 0.42 * 0.05 * Math.cos(p1) + 0.36 * 0.16 * Math.cos(p2);
       hh += (h1 - 0.5) * 0.55 + 0.10 * Math.sin(sa * 2 + h2 * TAU);
-      const b = bands[F.band[i]];
-      hh += b * (0.25 + 1.15 * h2 * h2);
-      let glow = b * (0.45 + 0.55 * h1);
-      for (const r of active) {
+      let furnace = 0.24, glow = 0, tx1 = 0, ty1 = 0;
+      hh *= boost;
+      // what the music lifts stays clear of the camera itself
+      const near = Math.max(high, sstep(4, 11, dist));
+      // bass: ridges across the view, embers in the troughs between them
+      if (swell.v > 0.01 && dist < 80) {
+        const a = swell.k * ((x - swell.ox) * swell.ax + (y - swell.oy) * swell.ay) + P.roll;
+        const v = swell.v * near * boost, sn = Math.sin(a), sl = swell.h * v * swell.k * Math.cos(a);
+        hh += swell.h * v * sn;
+        tx1 = Math.max(-0.22, Math.min(0.22, sl * swell.ax * 0.5));
+        ty1 = Math.max(-0.22, Math.min(0.22, sl * swell.ay * 0.5));
+        furnace += 0.6 * swell.v * Math.max(0, -sn) - 0.12 * swell.v * Math.max(0, sn);
+      }
+      // kick: a block of the floor punched up, every slab a little differently
+      let dome = 0, bx = 0, by = 0;
+      for (const r of kicks) {
         const dx = x - r.x, dy = y - r.y;
-        const q = Math.hypot(dx, dy);
-        const e = (q - r.age * 19) / 2.6;
+        const q2 = dx * dx + dy * dy;
+        if (!r.soft && r.age < 1 && q2 < 400) {
+          // the highest counts, not the sum: fast kicks stay separate punches
+          const wide = 40 + 45 * high;
+          const e = r.s * 4.8 * Math.exp(-q2 / wide) * (1 - Math.exp(-55 * r.age)) * Math.exp(-6 * r.age) * (0.7 + 0.6 * h1);
+          if (e > dome) { dome = e; bx = (-dx * e) / wide; by = (-dy * e) / wide; }
+        }
+        // and a low swell that runs away from it
+        const q = Math.sqrt(q2), e = (q - r.age * (r.soft ? 15 : 24)) / 2.6;
         if (e > 3 || e < -3) continue;
-        const a = r.s * Math.exp(-r.age * 0.9) * Math.exp(-e * e);
-        hh += a * 1.7;
-        glow += a * 1.0;
-        const sl = (-2 * e * a * 0.34) / Math.max(q, 0.5);
+        const a = r.s * Math.exp(-r.age * (r.soft ? 0.8 : 1.8)) * Math.exp(-e * e) * (r.soft ? 1.6 : 0.35);
+        hh += a * near;
+        const sl = (-2 * e * a * 0.2) / Math.max(q, 0.5);
         gx += dx * sl;
         gy += dy * sl;
       }
+      dome = Math.min(3.6 + 2.2 * high, dome * (boost + 0.4 * high)) * near;
+      hh += dome;
+      // height hardly shows from above: there the slabs lean away as well
+      tx1 += Math.max(-0.3, Math.min(0.3, bx * high));
+      ty1 += Math.max(-0.3, Math.min(0.3, by * high));
+      furnace += dome * (0.24 - 0.06 * high);
+      // snare: the far side of the line jumps up, the near side down
+      for (const f of faults) {
+        const dx = x - f.x, dy = y - f.y;
+        const al = dx * f.tx + dy * f.ty, d = dy * f.tx - dx * f.ty;
+        const t = f.age - (al * f.side + 17) / 260;
+        if (t < 0 || d > 20 || d < -20) continue;
+        const e = f.s * Math.exp(-Math.max(0, t - 0.05) * 14) * Math.exp(-Math.abs(d) / 5) * near * boost;
+        hh += (d > 0 ? 1.5 : -0.8) * e;
+        if (d > -3 && d < 3) { tx1 += f.ty * 0.2 * e; ty1 -= f.tx * 0.2 * e; }
+      }
+      // melody: light only
+      for (const g of glows) {
+        const dx = x - g.x, dy = y - g.y, q2 = (dx * dx + dy * dy) / 25;
+        if (q2 > 1) continue;
+        const o = Math.abs(((F.band[i] - g.o) % 12 + 18) % 12 - 6);
+        glow = Math.max(glow, g.v * (1 - q2) * (o <= 1 ? 1.2 : 0.55));
+      }
+      // drop: a wall rolling in
+      if (crest) {
+        const e = ((x - crest.x) * crest.fx + (y - crest.y) * crest.fy + crest.age * 38) / 3.4;
+        const a = Math.exp(-e * e) * near;
+        hh += 3.5 * boost * a * (0.8 + 0.4 * h1);
+        furnace += a * 0.7;
+      }
       // skyline: slabs far off stand up as towers and sink as they come near
-      hh += far * (3.4 * h2 ** 4 + 3.6 * Math.max(0, Math.sin(x * 0.09 + sb) * Math.sin(y * 0.08)));
-      hh *= boost;
+      hh += far * (3.4 * h2 ** 4 + 3.6 * Math.max(0, Math.sin(x * 0.09 + sb) * Math.sin(y * 0.08))) * boost;
       D[o] = F.st[s];
       D[o + 1] = F.st[s + 1];
       D[o + 2] = F.st[s + 2];
       D[o + 3] = F.st[s + 3];
       D[o + 4] = Math.max(-1.6, Math.min(8.5, hh));
-      D[o + 5] = Math.max(-0.12, Math.min(0.12, gx * 0.5 + (h1 - 0.5) * 0.045));
-      D[o + 6] = Math.max(-0.12, Math.min(0.12, gy * 0.5 + (h2 - 0.5) * 0.045));
-      D[o + 7] = F.st[s + 7];
+      D[o + 5] = Math.max(-0.12, Math.min(0.12, gx * 0.5 + (h1 - 0.5) * 0.045)) + tx1;
+      D[o + 6] = Math.max(-0.12, Math.min(0.12, gy * 0.5 + (h2 - 0.5) * 0.045)) + ty1;
+      D[o + 7] = F.st[s + 7] + 0.45 * clamp01(furnace);
       D[o + 8] = this.front < 0 ? 0
         : sstep(0, 5, this.front - Math.hypot(x - this.frontO[0], y - this.frontO[1]) - h2 * 9);
       D[o + 9] = Math.min(1.3, glow);

@@ -1,15 +1,26 @@
 /**
  * Solar Corona: a colossal living star, filmed like an extreme-UV telescope.
  *
+ * What each sound does (audio.hear):
+ *   kick    the whole star thumps outwards, and a shock front shoves the
+ *           plasma of the disc aside
+ *   bass    a tide in the forest of loops: a hill of them stands on the limb
+ *           while the note holds, broad and low down one side for low notes,
+ *           narrow and further round for high ones
+ *   snare   an arcade ignites on the disc: the filaments along two parting
+ *           fronts catch fire and go out
+ *   hats    nanoflares: a sprinkle of pinpricks on the disc and over the limb
+ *   melody  each note throws a flux rope off the limb beyond the tide; higher
+ *           notes stand further round, taller and hotter, and lean the streamers
+ *   drop    an eruption all round the limb, and the star turns the next colour
+ *
  * The photosphere is a ray-traced sphere textured from a small tiling 3D noise
  * volume (baked once on the GPU), so twice domain-warped convection, magnetic
  * network and granulation cost a handful of fetches per pixel. Bipolar active
  * regions carry sunspots on the surface and thousands of real 3D magnetic
  * loops above it: each is one instanced ribbon between two footpoints, placed
  * entirely in the vertex shader. A forest of them stands round the limb with
- * its height following the spectrum (bass where the limb faces the middle of
- * the frame, highs towards both ends). Beats throw a twisted flux rope off
- * the limb and send a shock front across the surface.
+ * its height faintly following the spectrum.
  *
  * Everything is accumulated as HDR emission. The colour of the star is a
  * make-believe black body of three hues, so faint plasma is deep and saturated,
@@ -120,18 +131,23 @@ vec3 ramp(float i) {
 
 const SCENE_FRAG = `${FRAG}
 uniform vec2 uRes;
-uniform sampler2D uAudio;
 uniform sampler3D uNoise, uNoiseHi;
 uniform vec3 uFrame;            // star centre, radius (half-heights)
 uniform mat3 uRot;
 uniform vec4 uPole[${POLES}];   // camera space, strength
 uniform vec4 uShock[${FLARES}]; // origin, age
 uniform vec2 uShockS[${FLARES}];
+uniform vec4 uSnap[2];          // ignited arcades: origin, strength
+uniform vec4 uSnapAx[2];        // axis along the ribbons, age
+uniform vec4 uHat;              // seed, strength, share of cells lit, 1 / size
+uniform vec3 uTide;             // limb angle, width, height
+uniform float uBand[18];
+uniform float uLean;
 uniform vec4 uPh;               // wrapped 0..1 volume offsets
 uniform vec2 uSpecMap;          // limb angle facing the frame, visible half range
 uniform vec3 uPlanet;           // q position, radius
 uniform vec3 uBgA, uBgB;
-uniform float uBass, uKick, uLevel, uTwinkle;
+uniform float uTwinkle;
 uniform float uHi, uStarPx, uStarDim, uBase, uFine;
 ${COMMON}
 float gLod;
@@ -145,6 +161,18 @@ vec4 N(vec3 p, float s) {
   return uHi >= 1.0 ? h : mix(N1(p, s), h, uHi);
 }
 
+float band(float x) {
+  x = clamp(x, 0.0, 0.999) * 17.0;
+  int i = int(x);
+  return mix(uBand[i], uBand[i + 1], fract(x));
+}
+vec3 hash3(vec3 p) {
+  uvec3 v = uvec3(ivec3(p) + 4096) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v >> 8u) / 16777215.0;
+}
 float hash(vec2 p) {
   uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
   uint n = (q.x ^ q.y) * 1597334673u;
@@ -170,18 +198,15 @@ vec3 stars(vec2 p, float px) {
 void surface(vec3 hit, float mu, float px, out float heat) {
   gLod = log2(${VOL}.0 * px / sqrt(max(mu, 0.06)));
   // shock fronts push the plasma aside as they pass
-  float front = 0.0, wake = 0.0;
   vec3 push = vec3(0.0);
   for (int i = 0; i < ${FLARES}; i++) {
     float s = uShockS[i].x;
     if (s < 0.004) continue;
     vec3 d = hit - uShock[i].xyz;
-    float a = length(d), r = uShock[i].w, x = (a - r) / (0.022 + 0.05 * r);
+    float a = length(d), r = uShock[i].w, wd = 0.03 + 0.11 * r, x = (a - r) / wd;
     float e = exp(-x * x) * s;
     float e2 = exp(-(x + 2.6) * (x + 2.6) * 0.8) * s;
-    front += e + 0.45 * e2;
-    wake += s * (1.0 - smoothstep(-5.0, 0.0, x)) * smoothstep(-14.0, -4.0, x);
-    push += d / max(a, 0.02) * (e - 0.6 * e2) * 0.035;
+    push += d / max(a, 0.05) * (e - 0.6 * e2) * min(0.13, 0.9 * wd); // more would fold it over
   }
   // spots: penumbral fibres are noise stretched along the radius
   float plage = 0.0, umbra = 0.0, pen = 0.0;
@@ -198,8 +223,17 @@ void surface(vec3 hit, float mu, float px, out float heat) {
     rad += d / sqrt(q + 1e-5) * f;
   }
   pen = min(pen, 1.0);
-  vec3 n = uRot * (hit - push);
+  vec3 n0 = uRot * hit, n = uRot * (hit - push);
   vec4 w1 = N1(n + vec3(uPh.x, 0.0, 0.0) * 3.0, 0.3333333);
+  // what is seen of the fronts: a ragged dark wake behind a faint edge
+  float front = 0.0, wake = 0.0;
+  for (int i = 0; i < ${FLARES}; i++) {
+    float s = uShockS[i].x;
+    if (s < 0.004) continue;
+    float r = uShock[i].w * (1.0 + 0.9 * (w1.r - 0.5)), x = (length(hit - uShock[i].xyz) - r) / (0.022 + 0.05 * r);
+    front += (exp(-x * x) + 0.45 * exp(-(x + 2.6) * (x + 2.6) * 0.8)) * s;
+    wake += s * (1.0 - smoothstep(-5.0, 0.0, x)) * smoothstep(-14.0, -4.0, x);
+  }
   vec3 p = n + (w1.rag - 0.5) * 0.62;
   vec4 w2 = N1(p + vec3(0.0, uPh.y, 0.0), 1.0);
   p += (w2.arg - 0.5) * 0.17;
@@ -238,12 +272,36 @@ void surface(vec3 hit, float mu, float px, out float heat) {
   h *= 1.0 - 0.72 * chan;
   h *= mix(1.0, 0.45 + 0.9 * f2.g * f3.g, pen);
   h *= 1.0 - 0.93 * min(umbra, 1.0);
-  h *= 1.0 + front * 2.2 - 0.28 * min(wake, 1.0);
-  h += front * 0.22 * f2.g;
+  h *= (1.0 + front * 0.5) * (1.0 - 0.72 * min(wake, 1.0));
+  // the snare: filaments along two parting fronts catch fire
+  for (int i = 0; i < 2; i++) {
+    float s = uSnap[i].w;
+    if (s < 0.004) continue;
+    vec3 d = hit - uSnap[i].xyz, ax = uSnapAx[i].xyz;
+    float k = clamp(1.5 / uFrame.z, 0.7, 1.9);
+    float y = dot(d, ax) / k, x = dot(d, cross(uSnap[i].xyz, ax)) / k;
+    if (abs(y) > 0.34 || abs(x) > 0.34) continue;
+    float off = 0.02 + 0.60 * uSnapAx[i].w;
+    float e = abs(x + (f2.r - 0.5) * 0.09 + (w2.g - 0.5) * 0.10) - off;
+    float ends = smoothstep(0.32, 0.14, abs(y) + (f1 - 0.4) * 0.12);
+    float lines = exp(-e * e * (e < 0.0 ? 800.0 : 2600.0)) * ends;
+    h += s * lines * (2.1 * smoothstep(0.30, 0.72, f2.g) + 1.0 * smoothstep(0.3, 0.7, f3.g)) * (0.35 + f2.g);
+  }
   // the corona above the edge is seen through a longer path
   h *= 0.78 + 0.55 * pow(1.0 - mu, 2.5);
   h += 0.30 * pow(1.0 - mu, 7.0);
-  h = max(h, 0.0) * (0.92 + 0.35 * uBass);
+  h = max(h, 0.0);
+  // the hats: pinpricks, a new sprinkle each time
+  if (uHat.y > 0.01) {
+    const float F = 15.0;
+    vec3 g = floor(n0 * F), j = hash3(g + uHat.x * 31.0);
+    if (j.x < uHat.z) {
+      vec3 c = normalize((g + 0.25 + 0.5 * j.yzx) / F), w = fract(c * F);
+      float in_ = floor(c * F) == g ? smoothstep(0.0, 0.2, min(min(min(w.x, w.y), w.z), 1.0 - max(max(w.x, w.y), w.z))) : 0.0;
+      float q = length(n0 - c) * uHat.w * (0.75 + 0.6 * fract(j.x * 977.0));
+      h += uHat.y * in_ * (4.0 * exp(-q * q) + 0.35 * exp(-q * 0.8));
+    }
+  }
   heat = h / (1.0 + 0.52 * h);            // keep the hottest plasma coloured
 }
 
@@ -265,11 +323,15 @@ void main() {
     float hs = h * pow(R, 0.55);               // close-ups keep a wide corona
     float ang = atan(dir.y, dir.x) - uSpecMap.x;
     ang = abs(ang - 6.2831853 * floor(ang / 6.2831853 + 0.5));
-    float sp = textureLod(uAudio, vec2(0.02 + 0.80 * min(ang / uSpecMap.y, 1.0), 0.25), 0.0).r;
+    float tide = atan(dir.y, dir.x) - uTide.x;
+    tide = (tide - 6.2831853 * floor(tide / 6.2831853 + 0.5)) / uTide.y;
+    tide = exp(-tide * tide) * uTide.z;
+    float sp = 0.45 * band(ang / uSpecMap.y) + 1.1 * tide;
 
     gLod = 0.0;
     vec4 a = N1(vec3(dir * 0.42, uPh.x + 0.10 * hs), 1.0);
     vec2 bend = (a.ra - 0.5) * (0.05 + 0.20 * hs);
+    bend.x -= uLean * hs / (0.4 + hs);
     vec2 dd = dir + vec2(-dir.y, dir.x) * bend.x;
     float str = N(vec3(dd * 0.55, uPh.y - 0.05 * hs), 1.0).r;              // helmet streamers
     float ray = N(vec3(dd * 1.3, uPh.z + 0.03 * hs), 1.0).g;
@@ -294,7 +356,14 @@ void main() {
     }
     I += exp(-hp * hp) * (0.16 + 0.80 * grass * grass);
     I = I / (1.0 + 0.5 * I);
-    I *= 0.80 + 0.45 * uLevel + 0.16 * uKick;
+    I *= 0.95;
+    if (uHat.y > 0.01 && h < 0.2) {
+      float c = (atan(dir.y, dir.x) + 4.0) * 60.0, id = floor(c), j = hash(vec2(id, uHat.x * 31.0));
+      if (j < uHat.z * 3.0) {
+        vec2 e = vec2((c - id - 0.5) / 60.0, h - 0.012 - 0.07 * fract(j * 613.0)) * uHat.w;
+        I += uHat.y * 1.6 * exp(-dot(e, e));
+      }
+    }
 
     // nebula and stars behind
     vec2 np = s * 0.13 + uFrame.xy * 0.018;
@@ -339,13 +408,15 @@ void main() {
 
 const LOOP_VERT = `${HEAD}
 uniform vec2 uRes;
-uniform sampler2D uAudio;
 uniform vec3 uFrame;
 uniform vec4 uPole[${POLES}];
 uniform vec4 uFlare[${FLARES}];  // limb angle, age, strength, seed
+uniform float uFlareP[${FLARES}]; // pitch
 uniform vec2 uSpecMap;
 uniform vec4 uLoopPh;            // sway, flow, life, -
-uniform float uBass, uKick, uLevel, uSegs, uSkirt, uRefH;
+uniform vec3 uTide;
+uniform float uBand[18];
+uniform float uDrop, uCalm, uRopeH, uSegs, uSkirt, uRefH;
 out vec4 vA;                     // q.xy, z, across
 out vec4 vB;                     // brightness, temperature, along, seed
 flat out float vHalf;
@@ -362,7 +433,9 @@ vec4 rnd(int a, int b, int c) { return vec4(pcg4(uvec4(ivec4(a, b, c, 77))) >> 8
 float specAt(float ang) {
   float d = ang - uSpecMap.x;
   d = abs(d - 6.2831853 * floor(d / 6.2831853 + 0.5));
-  return textureLod(uAudio, vec2(0.02 + 0.80 * min(d / uSpecMap.y, 1.0), 0.25), 0.0).r;
+  d = clamp(d / uSpecMap.y, 0.0, 0.999) * 17.0;
+  int i = int(d);
+  return 0.6 * mix(uBand[i], uBand[i + 1], fract(d));
 }
 
 vec3 A, B, Side;
@@ -401,9 +474,9 @@ void main() {
     B = normalize(b.xyz + rho * (-c * e1 + q * e2) * (0.8 + 0.4 * r2.x));
     Side = e2;
     float len = length(A - B);
-    H = len * (0.42 + 0.25 * r.z) * (0.85 + 0.55 * uBass * (0.5 + r2.z));
+    H = len * (0.42 + 0.25 * r.z) * (1.0 + 0.25 * r2.z);
     Lean = q * rho * 0.9; Sway = 0.006; Bulge = 0.22; TwP = r.w * 6.28;
-    bright = (0.16 + 0.55 * r2.w * r2.w) * a.w * (0.65 + 0.55 * uKick + 0.4 * uLevel);
+    bright = (0.16 + 0.55 * r2.w * r2.w) * a.w * 0.85;
     temp = 0.34 + 0.40 * r.z * r2.w;
     wid = 0.8 + 0.5 * r2.w;
   } else if (id < ${REGIONS * R_THREADS + ARCADES * A_THREADS}) {
@@ -429,11 +502,18 @@ void main() {
     A = normalize(c + e * half_ + e2 * 0.012 * (r2.x - 0.5));
     B = normalize(c - e * half_ * (0.8 + 0.4 * r2.y) + e2 * 0.012 * (r2.z - 0.5));
     Side = normalize(cross(c, e));
-    H = (half_ * 1.1 + (0.018 + 0.40 * sp * sp + 0.09 * sp) * (0.35 + 0.65 * g2.x) * nest) * (0.35 + 0.65 * env) * (1.0 + 0.12 * uKick);
-    Lean = (g2.y - 0.5) * 0.5 * H; Sway = 0.004 + 0.05 * H; Bulge = 0.45 * g2.z;
+    H = (half_ * 1.1 + (0.018 + 0.40 * sp * sp + 0.09 * sp) * (0.35 + 0.65 * g2.x) * nest) * (0.35 + 0.65 * env);
+    // the bass line: a hill of loops where its note stands
+    float T = th - uTide.x;
+    T = (T - 6.2831853 * floor(T / 6.2831853 + 0.5)) / uTide.y;
+    T = exp(-T * T);
+    H += uTide.z * T * (0.45 + 0.55 * g2.x) * nest * (0.35 + 0.65 * env);
+    H *= uCalm * (1.0 + 1.8 * uDrop);
+    H += uDrop * 0.12 * g2.x * nest;
+    Lean = (g2.y - 0.5) * 0.5 * H; Sway = 0.004 + 0.05 * H * (1.0 + T * uTide.z); Bulge = 0.45 * g2.z;
     Twist = 1.0 + floor(3.0 * g2.w); TwR = 0.10 * H * r2.x; TwP = r2.w * 6.28;
-    bright = env * (0.10 + 0.55 * r2.w * r2.w) * (0.35 + 1.25 * sp) * (0.8 + 0.4 * uKick);
-    temp = 0.22 + 0.48 * r.w * r.w + 0.18 * sp;
+    bright = env * (0.10 + 0.55 * r2.w * r2.w) * (0.50 + 0.5 * sp + 1.6 * T * uTide.z) * (1.0 - 0.4 * uDrop);
+    temp = 0.22 + 0.48 * r.w * r.w + 0.10 * sp + 0.25 * T * uTide.z;
     wid = 0.8 + 0.7 * r2.z * r2.z;
   } else {
     // flares: a twisted rope torn off the limb, cooling as it flies
@@ -451,11 +531,12 @@ void main() {
     A = normalize(c + e * half_ + (e1 * (r.x - 0.5) + e2 * (r.y - 0.5)) * 0.022);
     B = normalize(c - e * half_ + (e1 * (r.z - 0.5) + e2 * (r.w - 0.5)) * 0.022);
     Side = normalize(cross(c, e));
-    H = (0.03 + (0.34 + 0.20 * F.z) * grow) * (0.80 + 0.25 * r2.x * r2.x);
+    float tall = uFlareP[g];
+    H = (0.03 + mix(0.20, 0.66, tall) * uRopeH * grow) * (0.80 + 0.25 * r2.x * r2.x);
     Lean = (g0.w - 0.5) * 0.7 * H; Sway = 0.025 * grow; Bulge = 0.75;
     Twist = 2.0 + floor(g0.x * 2.0); TwR = (0.012 + 0.085 * grow) * sqrt(r2.y); TwP = r2.z * 6.28 + age * 0.8;
-    bright = F.z * (0.18 + 0.9 * r2.w * r2.w) * smoothstep(0.0, 0.12, age) * exp(-age * 0.62) * (1.0 - smoothstep(3.0, 4.0, age)) * 1.15;
-    temp = 0.24 + 0.50 * exp(-age * 0.8) * (0.4 + 0.6 * r2.x);
+    bright = F.z * (0.18 + 0.9 * r2.w * r2.w) * smoothstep(0.0, 0.12, age) * exp(-age * 0.62) * (1.0 - smoothstep(3.0, 4.0, age)) * 1.3 * (0.35 + 0.65 * grow) * (1.0 - 0.4 * uDrop);
+    temp = 0.14 + 0.24 * tall + (0.30 + 0.30 * tall) * exp(-age * 0.8) * (0.4 + 0.6 * r2.x);
     wid = 1.0 + 0.8 * r2.w;
   }
 
@@ -547,6 +628,7 @@ const SHOTS = [
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const smooth = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
 const mix = (a, b, m) => a + (b - a) * m;
+const SILENT = { bands: new Float32Array(24), kick: 0, snare: 0, hat: 0, note: 0, drop: 0, hatEnv: 0, bass: 0, high: 0, low: 0, bassPitch: 0.3, pitch: 0.4, tone: 0 };
 const angDiff = (a) => a - TAU * Math.round(a / TAU);
 
 export class SolarCorona {
@@ -554,10 +636,20 @@ export class SolarCorona {
     this.name = 'Solar Corona';
     this.fx = { bloom: 0.42, threshold: 0.5, knee: 0.3, vignette: 0.16, grain: 0, sharpen: 0.12 };
     this.ph = { a: 0.1, b: 0.4, c: 0.7, d: 0.2, sway: 0, flow: 0, life: 0, rot: 0.6, shot: 0, star: 0, drift: 0, planet: 0.30, tw: 0 };
-    this.bass = this.level = this.kick = this.kickT = this.mid = 0;
-    this.since = 9;
-    this.flares = Array.from({ length: FLARES }, () => ({ th: 0, age: 99, s: 0, seed: 0, o: [0, 0, 1] }));
-    this.flareAt = 0;
+    // the voices: ages in seconds, strengths and eased values
+    this.kick = this.kickS = this.bass = this.tone = this.brk = this.had = 0;
+    this.kickAge = this.dropAge = 9;
+    this.since = 0;            // seconds without a kick
+    this.quiet = 4;            // seconds without a rope
+    this.bassPitch = 0.3;
+    this.pitch = 0.4;
+    this.hatSeed = 1;
+    this.starTo = 0;
+    this.band = new Float32Array(18);
+    this.shocks = Array.from({ length: FLARES }, () => ({ age: 99, s: 0, o: [0, 0, 1] }));
+    this.ropes = Array.from({ length: FLARES }, () => ({ th: 0, age: 99, s: 0, seed: 0, pitch: 0, rate: 1 }));
+    this.snaps = Array.from({ length: 2 }, () => ({ age: 99, s: 0, o: [0, 0, 1], ax: [1, 0, 0] }));
+    this.shockAt = this.snapAt = 0;
     this.seed = 1;
     this.specMap = [1, 1.5];
     this.fine = this.base = -1; // eased towards the tier
@@ -581,6 +673,9 @@ export class SolarCorona {
     this.uFlare = new Float32Array(FLARES * 4);
     this.uShock = new Float32Array(FLARES * 4);
     this.uShockS = new Float32Array(FLARES * 2);
+    this.uFlareP = new Float32Array(FLARES);
+    this.uSnap = new Float32Array(8);
+    this.uSnapAx = new Float32Array(8);
   }
 
   warm() {
@@ -736,11 +831,11 @@ export class SolarCorona {
 
   _simulate(audio, dt, asp) {
     const P = this.ph;
-    const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
-    this.mid = ease(this.mid, audio.mid || 0, 8, 3);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    const L = this.level;
+    const H = audio.hear || SILENT;
+    const ease = (a, b, up, dn = up) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
+    const step = (a, b, x) => smooth((x - a) / (b - a));
+    // the low end has the tide to itself: the forest hears the rest
+    for (let i = 0; i < 18; i++) this.band[i] = ease(this.band[i], H.bands[i + 6], 7, 3);
 
     // framing: hold with a slow drift, then glide on
     P.shot = (P.shot + dt / 26) % SHOTS.length;
@@ -770,46 +865,112 @@ export class SolarCorona {
     S[0] = angDiff(S[0]);
     S[1] += (half - S[1]) * Math.min(1, dt * 0.8);
 
-    // flares on the beat; a rare quiet one when nothing plays
-    this.since += dt;
-    const beat = audio.beat && this.since > 0.2;
-    if (beat || this.since > 5.5) {
-      const s = beat ? 0.5 + 0.5 * clamp01(this.bass * 1.7) : 0.45;
-      this.since = 0;
-      if (beat) this.kickT = s;
-      const oldest = this.flares[this.flareAt % FLARES];
-      if (!beat || oldest.age > 4) {
-        this.flareAt++;
-        this.seed = (this.seed % 997) + 1;
-        const u = ((this.seed * 0.618034) % 1) * 2 - 1;
-        const th = S[0] + u * S[1] * 0.62;
-        const z = 0.42 + 0.3 * ((this.seed * 0.414) % 1);
-        const c = Math.sqrt(1 - z * z);
-        Object.assign(oldest, { th, age: 0, s, seed: this.seed, o: [Math.cos(th) * c, Math.sin(th) * c, z] });
-      }
+    // the drop, and the wait before it
+    if (H.low > 0.35) this.had = Math.min(8, this.had + dt);
+    else this.had = Math.max(0, this.had - dt * 0.25);
+    this.brk = ease(this.brk, audio.musicActive && H.low < 0.2 && this.had > 3 ? 1 : 0, 0.8, 6);
+    this.dropAge += dt;
+    if (H.drop) { this.dropAge = 0; this.starTo = Math.floor(P.star) + 1; }
+    const drop = smooth(this.dropAge / 0.18) * (1 - smooth((this.dropAge - 0.7) / 1.1));
+
+    // kick: the star swells in a few hundredths of a second and sinks back,
+    // a little too far. Close to, the limb never jumps out of the picture.
+    this.since = H.kick ? 0 : this.since + dt;
+    const kick = H.drop ? 1 : H.kick || (audio.beat && audio.musicActive && this.since > 4 ? 0.25 : 0);
+    this.kickAge += dt;
+    if (kick) {
+      this.kickS = Math.max(0.12 + 0.88 * kick ** 1.4, this.kick);
+      this.kickAge = 0;
+      const f = this.shocks[this.shockAt++ % FLARES];
+      f.age = 0;
+      f.s = H.drop ? 1.5 : this.kickS;
+      f.o = this._onDisc(cx, cy, R, asp, S[0] + S[1] * 0.3 * (2 * Math.random() - 1), 0.75);
     }
-    this.kickT *= Math.exp(-6 * dt);
-    this.kick = ease(this.kick, this.kickT, 40, 26);
-    this.flares.forEach((f, i) => {
+    const a0 = this.kickAge;
+    const body = Math.exp(-((a0 / 0.22) ** 2)) - 0.15 * Math.exp(-(((a0 - 0.45) / 0.12) ** 2));
+    this.kick = ease(this.kick, this.kickS * body, 45);
+    const Rk = R * (1 + Math.min(0.11, 0.14 / R) * this.kick) * (1 - 0.03 * this.brk);
+
+    // bass line: a kick's own weight and pitch are not mistaken for it
+    const hush = clamp01((this.since - 0.1) / 0.1);
+    const b0 = step(0.28, 0.7, H.bass) * (1 - 0.75 * step(0.5, 0.72, H.bassPitch));
+    this.bass = ease(this.bass, b0, 9 * hush, 3);
+    this.bassPitch = ease(this.bassPitch, clamp01((H.bassPitch - 0.02) / 0.42), 7 * hush);
+    const close = Math.min(1, (1.25 / R) ** 0.8), span = Math.min(1, Math.max(0.45, S[1] / 1.3));
+    const reach = Math.min(S[1], 1.5);
+    const tide = [S[0] + reach * 0.62 * (1 - 2 * this.bassPitch), mix(0.46, 0.19, this.bassPitch) * span, 0.62 * this.bass * close];
+
+    // snare: an arcade on the disc ignites
+    const snare = H.snare * (H.kick > H.snare ? 0.4 : 1);
+    if (snare > 0.2) {
+      const f = this.snaps[this.snapAt++ % 2];
+      const o = this._onDisc(cx, cy, R, asp, S[0] + (this.snapAt % 2 ? 0.7 : -0.7) * reach * (0.5 + 0.5 * Math.random()), 0.95);
+      const w = Math.random() * TAU;
+      let ax = [Math.cos(w), Math.sin(w), 0];
+      const d = ax[0] * o[0] + ax[1] * o[1];
+      ax = ax.map((v, i) => v - o[i] * d);
+      const l = Math.hypot(...ax) || 1;
+      Object.assign(f, { age: 0, s: 0.35 + 0.65 * snare, o, ax: ax.map((v) => v / l) });
+    }
+    this.snaps.forEach((f, i) => {
       f.age = Math.min(99, f.age + dt);
-      const on = f.age < 9 ? f.s : 0;
-      this.uFlare.set([f.th, f.age, on, f.seed], i * 4);
-      this.uShock.set([...f.o, 0.03 + 0.62 * f.age], i * 4);
-      this.uShockS.set([on * Math.exp(-f.age * 0.95), 0], i * 2);
+      this.uSnap.set([...f.o, f.s * Math.exp(-((f.age / 0.17) ** 2))], i * 4);
+      this.uSnapAx.set([...f.ax, f.age], i * 4);
+    });
+
+    if (H.hat) this.hatSeed = (this.hatSeed % 97) + 1;
+    const seen = Math.min(1, 0.55 / (R * R));  // how much of the disc is in shot
+
+    // melody: every note throws a rope, walking outwards from the tide as the
+    // tune rises; a rare quiet one when nothing plays
+    this.tone = ease(this.tone, step(0.2, 0.7, H.tone), 9, 3);
+    if (H.tone > 0.25) this.pitch = ease(this.pitch, clamp01((H.pitch - 0.12) / 0.7), 10);
+    this.quiet += dt;
+    const note = H.note && H.tone > 0.25;
+    const throwRope = (at, pitch, str, rate) => {
+      const old = this.ropes.reduce((a, b) => (a.age * a.rate > b.age * b.rate ? a : b));
+      if (old.age < 0.45 && old.rate > 1) return;
+      this.seed = (this.seed % 997) + 1;
+      this.quiet = 0;
+      Object.assign(old, { th: at, pitch, s: str, rate, age: 0, seed: this.seed });
+    };
+    if (H.drop) for (let i = 0; i < FLARES; i++) this.ropes[i].age = 99;
+    if (H.drop) for (let i = 0; i < FLARES; i++) throwRope(S[0] + reach * 0.42 * (i - 2), 1, 1, 1.9);
+    else if (note) {
+      const p = clamp01((H.pitch - 0.12) / 0.7), side = this.bassPitch < 0.5 ? -1 : 1;
+      const from = this.bass > 0.1 ? tide[0] + side * tide[1] * 1.5 : S[0] - side * reach * 0.3;
+      const to = S[0] + side * reach * 0.85;
+      throwRope(from + (to - from) * p, p, 0.55 + 0.45 * H.note, 3.4);
+    } else if (this.quiet > 5.5) {
+      this.seed++;
+      throwRope(S[0] + (((this.seed * 0.618034) % 1) * 2 - 1) * S[1] * 0.62, 0.45, 0.45, 1);
+    }
+    this.ropes.forEach((f, i) => {
+      f.age = Math.min(99, f.age + dt);
+      this.uFlare.set([f.th, f.age * f.rate, f.s, f.seed], i * 4);
+      this.uFlareP[i] = f.pitch;
+    });
+    this.shocks.forEach((f, i) => {
+      f.age = Math.min(99, f.age + dt);
+      this.uShock.set([...f.o, 0.03 + 1.5 * (1 - Math.exp(-2.2 * f.age))], i * 4);
+      this.uShockS.set([f.s * Math.exp(-f.age * 2.8) * (1 - smooth((f.age - 0.3) / 0.3)), 0], i * 2);
     });
 
     const adv = (key, v, mod = 1) => { P[key] = (P[key] + v * dt) % mod; };
     // integer multiples of 0..1 offsets land on the volume's period
-    adv('a', 0.0045 + 0.006 * L);
-    adv('b', 0.008 + 0.020 * this.mid);
-    adv('c', 0.006 + 0.012 * L);
-    adv('d', 0.007 + 0.022 * this.bass);
-    adv('sway', 0.7 + 1.2 * L, TAU);
-    adv('flow', 1.2 + 4 * this.mid + 3 * this.kick, TAU);
-    adv('life', 0.13 + 0.14 * L, 64 * 20);
-    adv('rot', 0.020 + 0.030 * L, TAU);
+    adv('a', 0.006);
+    adv('b', 0.014);
+    adv('c', 0.009);
+    adv('d', 0.013);
+    adv('sway', 1.1, TAU);
+    adv('flow', 2.4, TAU);
+    adv('life', 0.17, 64 * 20);
+    adv('rot', 0.028, TAU);
     adv('planet', 1 / 75);
-    adv('star', 1 / 48, STARS.length);
+    adv('star', 1 / 48, STARS.length * 100);
+    // a drop hurries on to the next colour
+    if (this.starTo > P.star) P.star = Math.min(this.starTo, Math.max(P.star, this.starTo - 0.4) + dt * 0.67);
+    else this.starTo = 0;
     adv('tw', 1.1, TAU);
 
     // the star turns on a tilted axis
@@ -826,20 +987,36 @@ export class SolarCorona {
     // colour: hold a star, then evolve into the next
     const q = Math.floor(P.star);
     const e = smooth((P.star - q - 0.6) / 0.4);
-    const [a, b] = [STARS[q], STARS[(q + 1) % STARS.length]];
+    const [a, b] = [STARS[q % STARS.length], STARS[(q + 1) % STARS.length]];
     const mx = (key) => a[key].map((v, i) => mix(v, b[key][i], e));
 
     // the planet crosses the part of the disc that is in shot
     const u = P.planet * 2 - 1;
-    const px = (u * 1.5 * asp - cx) / R;
-    const py = (0.10 + 0.30 * u + 0.18 * Math.sin(P.drift * 0.6) - cy) / R;
+    const px = (u * 1.5 * asp - cx) / Rk;
+    const py = (0.10 + 0.30 * u + 0.18 * Math.sin(P.drift * 0.6) - cy) / Rk;
 
     return {
-      uFrame: [cx, cy, R], uRot: rot, uPole: this.uPole, uShock: this.uShock, uShockS: this.uShockS,
+      uFrame: [cx, cy, Rk], uRot: rot, uPole: this.uPole, uShock: this.uShock, uShockS: this.uShockS,
       uFlare: this.uFlare, uPh: [P.a, P.b, P.c, P.d], uLoopPh: [P.sway, P.flow, P.life, 0],
-      uSpecMap: S, uPlanet: [px, py, 0.064 / R], uBgA: mx('a'), uBgB: mx('b'),
+      uSpecMap: S, uPlanet: [px, py, 0.064 / Rk], uBgA: mx('a'), uBgB: mx('b'),
       uC0: mx('c0'), uC1: mx('c1'), uC2: mx('c2'),
-      uBass: this.bass, uKick: this.kick, uLevel: L, uTwinkle: P.tw,
+      uSnap: this.uSnap, uSnapAx: this.uSnapAx, uTide: tide, uBand: this.band, uFlareP: this.uFlareP,
+      uHat: [this.hatSeed, H.hatEnv, (0.09 + 0.09 * H.high) / Math.max(0.35, Math.sqrt(seen)), 125 * R],
+      uLean: 0.24 * (this.pitch - 0.45) * this.tone,
+      uDrop: drop, uCalm: 1 - 0.5 * this.brk, uRopeH: close, uTwinkle: P.tw,
     };
+  }
+
+  /** A point of the disc towards limb angle `th`, up to `deep` of the way from
+   *  the limb to the middle, but inside the picture. */
+  _onDisc(cx, cy, R, asp, th, deep) {
+    let best = null;
+    for (let i = 0; i <= 12; i++) {
+      const z = 0.45 + 0.5 * deep * (i / 12), c = Math.sqrt(1 - z * z), k = DIST / (DIST - z);
+      const o = [Math.cos(th) * c, Math.sin(th) * c, z];
+      const x = cx + R * k * o[0], y = cy + R * k * o[1];
+      if (!best || (Math.abs(x) < asp * 0.85 && Math.abs(y) < 0.8)) best = o;
+    }
+    return best;
   }
 }

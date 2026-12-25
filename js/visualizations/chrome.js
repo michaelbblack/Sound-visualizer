@@ -1,15 +1,26 @@
 /**
  * Liquid Chrome: a mass of ferrofluid hanging over a wet black studio floor.
  *
+ * What each sound does (audio.hear):
+ *   kick    the mass drops and splats on the pool, a wave of spikes runs from
+ *           its crown to its base and a ring crosses the floor
+ *   bass    a magnet: low notes pull the lobes into a squat wide crown, high
+ *           ones stack them into a tall slim tower, for as long as they hold
+ *   snare   one side of the neon wall shears apart in panels, the droplets
+ *           are flung sideways and streak; left and right take turns
+ *   hats    single needles stab out of the metal and glint
+ *   melody  one neon ribbon is lit, its height the pitch; each note sends a
+ *           pulse of light along it and shifts the colour of the metal's film
+ *   drop    everything erupts, and the lighting moves on to the next rig
+ * With the low end away for a while the mass floats up and waits.
+ *
  * Merging metaballs are raymarched; their skin erupts into ferrofluid spikes.
- * Each spike is a damped spring on the CPU driven by the band its direction
- * maps to (bass at the crown, highs towards the base) plus a shockwave that
- * runs from pole to pole on every kick. The spikes are baked once per frame
+ * Each spike is a damped spring on the CPU. The spikes are baked once per frame
  * into a small octahedral map (gradient + height), so a march step costs one
  * texture fetch however many spikes there are, and normals are analytic.
  * Everything is a mirror: the ray bounces between metal, satellite droplets
  * (exact ellipsoids) and the rippling floor, and ends in a procedural studio
- * of softboxes, ring lights and a wall of spectrum-driven neon tubes.
+ * of softboxes, ring lights and a wall of neon tubes.
  *
  * kit.detail sets the spike map size, march length and precision, and the
  * number of bounces (TIERS). High and ultra also filter the map bicubically,
@@ -22,6 +33,7 @@ const SPIKES = 72;
 const BLOBS = 5;
 const SATS = 16;
 const RINGS = 4;
+const NEEDLES = 10;
 // by kit.detail. map: edge of the spike map; march: steps for camera rays and
 // for reflections, hit distance, step length in reflections
 const TIERS = [
@@ -83,6 +95,10 @@ uniform vec4 uRing[${RINGS}];   // radius, strength
 uniform vec3 uC0, uC1, uC2;
 uniform vec4 uPh;               // wrapped phases: film, boxes, ring lights, water
 uniform float uKick, uPuddle;
+uniform float uSquash;         // how much the kick flattens the lobes, 1 = round
+uniform vec4 uVoice;            // snare (sign = side of the picture), hat, pitch, tone
+uniform vec4 uCue;              // snare seed, bearing of the view, note's age, strength
+uniform vec4 uNeedle[${NEEDLES}]; // spikes the last hat struck: direction, strength
 uniform vec2 uMapUv;            // scale, offset of the map inside its border
 uniform vec4 uMarch;            // see TIERS
 uniform int uBounces;
@@ -155,6 +171,7 @@ float map(vec3 p) {
   float d = 1e3;
   for (int i = 0; i < ${BLOBS}; i++) {
     vec3 q = p - uBlob[i].xyz;
+    q.y *= uSquash;
     float R = uBlob[i].w, m = length(q) - R;
     float sc = uAmp[i];
     if (m < 0.8 * sc + 0.1 + KB) m -= spikeH(q) * sc;
@@ -170,6 +187,7 @@ vec3 normalAt(vec3 p, out float h) {
   float hb = 0.0;
   for (int i = 0; i < ${BLOBS}; i++) {
     vec3 q = p - uBlob[i].xyz;
+    q.y *= uSquash;
     float R = uBlob[i].w, l = max(length(q), 0.05);
     float sc = uAmp[i];
     vec4 s = spikes(q);
@@ -181,11 +199,28 @@ vec3 normalAt(vec3 p, out float h) {
   }
   // the height colours the film: blended, it shows no edge where lobes meet
   h = mix(h, hb, min(uFine * 1.7, 1.0));
+  d.y *= uSquash;
   vec4 pd = puddle(p);
   h *= smoothstep(-0.2, 0.2, pd.w - d.w);
   d = sminG(d, pd, KP);
   return d.xyz / max(length(d.xyz), 1e-5);
 }
+
+// 1 on the needles of the last hat, 0 on every other spike however tall
+float needle(vec3 p) {
+  float near = 1e3, lit = 0.0;
+  vec3 dir = vec3(0.0, 1.0, 0.0);
+  for (int i = 0; i < ${BLOBS}; i++) {
+    vec3 q = p - uBlob[i].xyz;
+    q.y *= uSquash;
+    float l = length(q), m = l - uBlob[i].w;
+    if (m < near) { near = m; dir = q / max(l, 0.05); }
+  }
+  for (int i = 0; i < ${NEEDLES}; i++) lit = max(lit, uNeedle[i].w * smoothstep(0.95, 0.985, dot(dir, uNeedle[i].xyz)));
+  return lit;
+}
+
+float hash1(float x) { return fract(sin(x * 127.1) * 43758.547); }
 
 // the studio: what a ray sees once it has left the metal. soft = blur of the
 // reflection, soft0 = the same at the standard size (lines keep the width that
@@ -219,7 +254,7 @@ vec3 studio(vec3 ro, vec3 rd, float soft, float soft0, float direct) {
       vec2 e = vec2(1.0, 3.6) - abs(q);
       float m = smoothstep(in_, in_ + fp, e.x) * smoothstep(in_, in_ + fp, e.y);
       float lv = 0.72 + 0.28 * smoothstep(0.03, 0.03 + fp, abs(fract(q.y * 1.1) - 0.5) - 0.02);
-      col += m * lv * mix(vec3(1.0), i == 0 ? uC0 : uC2, 0.35) * (3.0 + 1.8 * uKick);
+      col += m * lv * mix(vec3(1.0), i == 0 ? uC0 : uC2, 0.35) * 3.0;
     }
     col += mix(uC2, uC0, 0.5) * 0.10 * exp(-r * 0.2);
     return col;
@@ -232,13 +267,23 @@ vec3 studio(vec3 ro, vec3 rd, float soft, float soft0, float direct) {
   float sm = spec(fold);
   float foot = t * (0.0011 + soft0);
   float sharp = t * (0.0011 * uFoot + soft);   // the same at the drawn resolution
-  // neon ribbons stacked up the wall, each bent by the spectrum; a pulse of
-  // light climbs them with the music
-  float gain = 0.55 + 1.15 * sm;
-  float wob = 0.10 * sin(ph * TAU * 5.0 + uPh.y * 3.0);
-  float lift = (sm * 1.9 + wob) * smoothstep(0.0, 1.2, y);
-  float slope = (spec(fold + 0.02) - spec(fold - 0.02)) * 1.9 / 0.04 * 8.0 / (TAU * ROOM);
+  // neon ribbons stacked up the wall, gently bent by the spectrum
+  float gain = 0.9 + 0.3 * sm;
+  float wob = 0.10 * sin(ph * TAU * 5.0 + uPh.y * 3.0) + 0.16 * sin(ph * TAU * 3.0 - uPh.y * 2.0);
+  float lift = (sm * 0.25 + wob) * smoothstep(0.0, 1.2, y);
+  // the weight of the kick drags them all down behind the mass
+  float bow = fract(ph - uCue.y + 0.5) - 0.5;
+  lift -= uKick * 1.35 * exp(-bow * bow * 50.0) * smoothstep(0.0, 3.0, y);
+  float slope = (spec(fold + 0.02) - spec(fold - 0.02)) * 0.25 / 0.04 * 8.0 / (TAU * ROOM);
   float yy = (y - lift) / 0.8;
+  // the snare shears one side of it, panel by panel
+  float side = sin((ph - uCue.y) * TAU) * uVoice.x;
+  float shear = side > 0.0 ? abs(uVoice.x) : 0.0;
+  if (shear > 0.004) {
+    float j = hash1(floor(ph * 36.0) + uCue.x);
+    yy += shear * (j < 0.5 ? -1.0 : 1.0) * (0.30 + 0.15 * fract(j * 7.0));
+    gain *= 1.0 + 0.9 * shear;
+  }
   float id = floor(yy);
   float dy = abs(yy - id - 0.5) * 0.8 / sqrt(1.0 + slope * slope);
   float lw = 0.014 + 0.028 * sm;
@@ -247,17 +292,22 @@ vec3 studio(vec3 ro, vec3 rd, float soft, float soft0, float direct) {
   float line = 1.0 - smoothstep(lw + 0.5 * (e0 - e1), lw + 0.5 * (e0 + e1), dy);
   line = mix(line, 2.0 * lw / 0.8, smoothstep(0.12, 0.45, sharp));
   float on = step(-0.5, id) * smoothstep(0.0, 1.0, 7.5 - id);
-  float run = 0.5 + 0.5 * sin(uPh.z - id * 0.9);
-  run *= run * run;
+  // the melody lights the ribbon at its height; notes run along it, away from
+  // the middle of the picture on both sides
+  float dp = (id - uVoice.z * 6.5) / 0.8;
+  float pulse = (abs(fract(ph - uCue.y + 0.5) - 0.5) - 0.02 - uCue.z * 0.42) / 0.05;
+  pulse = exp(-pulse * pulse) * uCue.w;
+  float drift = 0.5 + 0.5 * sin(uPh.z - id * 0.9);
+  float run = 0.22 * drift * drift * drift + uVoice.w * exp(-dp * dp) * (0.6 + 2.2 * pulse);
   vec3 tc = mix(hue, uC2, clamp(id / 5.0, 0.0, 1.0));
-  col += tc * line * on * gain * (0.16 + 1.9 * run + 0.25 * uKick);
+  col += tc * line * on * gain * (0.16 + 1.9 * run);
   // halo round each ribbon and light on the panelled wall behind
   float halo = exp(-dy * 9.0) * on;
   col += tc * halo * gain * (0.03 + 0.20 * run);
   float rib = abs(fract(ph * 72.0) - 0.5) * TAU * ROOM / 72.0;
   float seam = smoothstep(0.012 + 0.5 * (foot - sharp), 0.03 + 0.5 * (foot + sharp), rib);
   float bevel = 0.7 + 0.6 * fract(ph * 72.0);
-  col += hue * (0.018 + 0.07 * sm + 0.03 * uKick) * exp(-y * 0.22) * bevel;
+  col += hue * (0.026 + 0.04 * sm + 0.03 * shear) * exp(-y * 0.22) * bevel;
   col *= mix(0.45, 1.0, max(seam, smoothstep(0.1, 0.5, sharp)));
   // three tall lamps
   for (int i = 0; i < 3; i++) {
@@ -267,7 +317,7 @@ vec3 studio(vec3 ro, vec3 rd, float soft, float soft0, float direct) {
     float wd = i == 0 ? 0.045 : 0.028;
     float m = smoothstep(wd + 0.002 + soft * 0.16, wd - min(soft * 0.1, wd), abs(d)) * smoothstep(0.7, 0.75 + soft * 4.0, y) * smoothstep(6.1 + soft * 4.0, 6.0, y);
     vec3 lc = i == 0 ? uC0 : (i == 1 ? uC2 : uC1);
-    col += m * mix(lc, vec3(1.0), 0.35) * mix(2.8 + 1.6 * uKick, 0.10, direct);
+    col += m * mix(lc, vec3(1.0), 0.35) * mix(3.4, 0.10, direct);
   }
   // a line of light where wall meets floor
   col += uC1 * (0.9 * exp(-y * 9.0) + 0.10 * exp(-y * 1.4));
@@ -323,7 +373,7 @@ void main() {
       vec3 oc = ro - uSat[i].xyz;
       float R = uSat[i].w;
       float bb = dot(oc, rd);
-      if (dot(oc, oc) - bb * bb > R * R * 2.6) continue;
+      if (dot(oc, oc) - bb * bb > R * R * max(2.6, uSatAx[i].w * uSatAx[i].w)) continue;
       vec3 ax = uSatAx[i].xyz;
       float k = 1.0 / uSatAx[i].w - 1.0;
       vec3 q = oc + ax * dot(oc, ax) * k;
@@ -348,7 +398,7 @@ void main() {
         float t = max(-bb - D, from == 4 ? 0.08 : 0.0);
         float end = min(-bb + D, best);
         int steps = int(b == 0 ? uMarch.x : uMarch.y);
-        float k = b == 0 ? 0.42 : uMarch.w;
+        float k = (b == 0 ? 0.42 : uMarch.w) / uSquash;
         for (int i = 0; i < 160; i++) {
           if (i >= steps || t > end) break;
           float d = map(ro + rd * t);
@@ -374,7 +424,7 @@ void main() {
       float r = length(p.xz - uBlob[0].xz);
       float ao = mix(0.35, 1.0, smoothstep(0.6, 2.4, r));
       // light pooled on the wet floor
-      col += thr * ao * mix(uC1, uC0, smoothstep(1.0, 7.0, r)) * (0.012 + 0.05 * uKick * exp(-r * 0.5));
+      col += thr * ao * mix(uC1, uC0, smoothstep(1.0, 7.0, r)) * (0.012 + 0.02 * uKick * exp(-r * 0.5));
       thr *= F * ao * 1.25;
       ro = p + vec3(0.0, 2e-3, 0.0);
       rd = reflect(rd, n);
@@ -392,13 +442,15 @@ void main() {
       float cs = clamp(-dot(n, rd), 0.0, 1.0);
       float fr = pow(1.0 - cs, 5.0);
       // thin film: thickness drains downwards and swirls
-      float th = 1.1 + 0.35 * sin(p.y * 2.3 + uPh.x) + 0.25 * sin(p.x * 2.9 - p.z * 2.1 + uPh.x * 2.0) + h * 1.6;
+      float th = 1.1 + 0.35 * sin(p.y * 2.3 + uPh.x) + 0.25 * sin(p.x * 2.9 - p.z * 2.1 + uPh.x * 2.0) + h * 1.6 + 0.7 * uVoice.z * uVoice.w;
       float path = th * sqrt(1.0 - (1.0 - cs * cs) * 0.5);
       vec3 film = 0.5 + 0.5 * cos(TAU * (path * vec3(1.0, 1.22, 1.5) + vec3(0.0, 0.05, 0.1)));
       vec3 F = mix(mix(vec3(0.80, 0.82, 0.88), film * 1.15, 0.38), vec3(1.0), fr);
       float occ = hit == 2 ? mix(pool ? 0.75 : 0.42, 1.0, smoothstep(0.02, 0.26, h)) : 1.0;
       thr *= F * occ;
-      if (hit == 2) col += thr * mix(uC2, uC1, 0.5) * h * h * (0.25 + 1.2 * uKick);
+      if (hit == 2) col += thr * mix(uC2, uC1, 0.5) * h * h * 0.35;
+      // the needles of the hats catch the light
+      if (hit == 2 && uVoice.y > 0.01) col += thr * vec3(1.0, 0.97, 0.92) * smoothstep(0.36, 0.62, h) * needle(p) * uVoice.y * (2.0 - 1.4 * cs);
       col += thr * (uC0 * max(n.x, 0.0) + uC2 * max(-n.x, 0.0)) * 0.03;
       ro = p + n * 0.004;
       rd = normalize(reflect(rd, n));
@@ -481,6 +533,7 @@ const RIGS = [
   [[1.0, 0.06, 0.12], [0.95, 0.30, 0.08], [0.35, 0.55, 1.0]],  // crimson / amber / ice
   [[0.45, 0.16, 1.0], [0.02, 0.60, 0.85], [1.0, 0.25, 0.60]],  // violet / teal / rose
 ];
+const SILENT = { bands: new Float32Array(24), kick: 0, snare: 0, hat: 0, note: 0, drop: 0, hatEnv: 0, bass: 0, high: 0, low: 0, bassPitch: 0.3, pitch: 0.4, tone: 0 };
 const TAU = Math.PI * 2;
 const wrap = (x) => x - TAU * Math.floor(x / TAU);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -508,10 +561,18 @@ export class LiquidChrome {
     this.rings = Array.from({ length: RINGS }, () => ({ age: 99, s: 0 }));
     this.ringAt = 0;
     this.ph = { cam: 0.4, spin: 0, blob: 1.7, orbit: 0, film: 0, box: 0.8, water: 0, light: 0, idle: 0, rig: 0 };
-    this.kick = this.kickT = this.bass = this.mid = this.level = 0;
-    this.shock = 9;
-    this.sinceBeat = 9;
-    this.gain = 0.4;
+    // the voices: ages in seconds, strengths and eased values
+    this.kick = this.kickS = this.waveS = this.bass = this.tone = this.brk = this.had = 0;
+    this.kickAge = this.shock = this.snareAge = this.noteAge = this.dropAge = 9;
+    this.since = 0;            // seconds without a kick
+    this.bassPitch = 0.3;
+    this.pitch = 0.4;
+    this.snareS = this.noteS = 0;
+    this.snareSide = 1;
+    this.swing = this.seed = 0;
+    this.rigTo = 0;
+    this.needles = [];         // offsets into uSpike
+    this.uNeedle = new Float32Array(NEEDLES * 4);
     this.fine = -1;
   }
 
@@ -560,7 +621,7 @@ export class LiquidChrome {
       k.free(this.rt);
       this.rt = k.target(k.W, k.H);
     }
-    const U = this._simulate(audio, dt, k.spec);
+    const U = this._simulate(audio, dt);
     k.pass(this.pSpike, { uSpike: this.uSpike, uWidth: 0.115, uMapUv: mapUv }, this.map);
     k.pass(this.pScene, {
       ...U, uMapUv: mapUv, uMarch: T.march, uBounces: T.bounces, uFine: this.fine,
@@ -570,117 +631,166 @@ export class LiquidChrome {
     k.blit(ctx, w, h);
   }
 
-  _simulate(audio, dt, spec) {
+  _simulate(audio, dt) {
     const P = this.ph;
-    const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
-    this.mid = ease(this.mid, audio.mid || 0, 8, 3);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    // automatic gain, so quiet rooms still raise tall spikes
-    let peak = 0;
-    for (let i = 0; i < 110; i++) peak = Math.max(peak, spec[i]);
-    this.gain = ease(this.gain, Math.max(0.22, peak), 6, 0.35);
-    const live = clamp01(peak * 7);
+    const H = audio.hear || SILENT;
+    const ease = (a, b, up, dn = up) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
+    const step = (a, b, x) => { x = clamp01((x - a) / (b - a)); return x * x * (3 - 2 * x); };
     for (let i = 0; i < 17; i++) {
-      let sum = 0;
-      for (let j = 0; j < 9; j++) sum += spec[Math.min(127, 2 + i * 6 + j)];
-      this.rib[i] = ease(this.rib[i], clamp01(sum / 9 / this.gain) * live * 0.85, 16, 6);
+      const x = 2 + (i / 16) * 21, n = Math.min(22, Math.floor(x));
+      const v = H.bands[n] + (H.bands[n + 1] - H.bands[n]) * (x - n);
+      this.rib[i] = ease(this.rib[i], v * 0.5, 9, 3);
     }
 
-    this.sinceBeat += dt;
-    if (audio.beat && this.sinceBeat > 0.2) {
-      this.sinceBeat = 0;
-      this.shock = 0;
-      const s = 0.55 + 0.45 * clamp01(this.bass * 1.6);
-      this.kickT = s;
-      const r = this.rings[this.ringAt++ % RINGS];
-      r.age = 0;
-      r.s = s;
-    }
-    this.kickT *= Math.exp(-6.5 * dt);
-    this.kick = ease(this.kick, this.kickT, 45, 30);
+    // kick: down in a few hundredths of a second, up again with a small overshoot
+    this.since = H.kick ? 0 : this.since + dt;
+    const kick = H.drop ? 1 : H.kick || (audio.beat && audio.musicActive && this.since > 4 ? 0.25 : 0);
+    this.kickAge += dt;
     this.shock += dt;
+    if (kick) {
+      this.kickS = Math.max(0.12 + 0.88 * kick ** 1.4, this.kick);
+      this.kickAge = 0;
+      this.shock = -0.03;
+      this.waveS = this.kickS;
+      const r = this.rings[this.ringAt % RINGS];
+      if (r.age > 0.8 || H.drop) { // in a fast roll the ones still out go on
+        this.ringAt++;
+        r.age = 0;
+        r.s = H.drop ? 1.7 : this.kickS;
+      }
+    }
+    const a0 = this.kickAge;
+    const body = Math.exp(-((a0 / 0.25) ** 2)) - 0.17 * Math.exp(-(((a0 - 0.5) / 0.12) ** 2));
+    this.kick = ease(this.kick, this.kickS * body, 45);
 
-    const L = this.level;
-    P.cam = wrap(P.cam + dt * (0.075 + 0.05 * L));
-    P.spin = wrap(P.spin + dt * (0.10 + 0.35 * this.mid));
-    P.blob = (P.blob + dt * (0.32 + 0.5 * L)) % (TAU * 1e5);
-    P.orbit = (P.orbit + dt * (0.10 + 0.22 * L + 0.25 * this.kick)) % (TAU * 1e5);
-    P.film = wrap(P.film + dt * (0.25 + 0.6 * this.mid));
+    // bass line: a kick's own weight and pitch are not mistaken for it
+    const hush = clamp01((this.since - 0.1) / 0.1);
+    const b0 = step(0.28, 0.7, H.bass) * (1 - 0.75 * step(0.5, 0.72, H.bassPitch));
+    this.bass = ease(this.bass, b0, 10 * hush, 4);
+    this.bassPitch = ease(this.bassPitch, clamp01((H.bassPitch - 0.02) / 0.42), 8 * hush);
+
+    // snare: a kick's click is only half believed
+    this.snareAge += dt;
+    const snare = H.snare * (H.kick > H.snare ? 0.4 : 1);
+    if (snare > 0.2) {
+      this.snareAge = 0;
+      this.snareS = snare;
+      this.snareSide = -this.snareSide;
+      this.seed = (this.seed + 7) % 89;
+    }
+    const crack = this.snareS * Math.exp(-((this.snareAge / 0.13) ** 2));
+    this.swing = ease(this.swing, 0.24 * this.snareSide * Math.exp(-((this.snareAge / 0.16) ** 2)), 22, 9);
+
+    // melody
+    this.tone = ease(this.tone, step(0.2, 0.7, H.tone), 9, 3);
+    if (H.tone > 0.25) this.pitch = ease(this.pitch, clamp01((H.pitch - 0.12) / 0.7), 10);
+    this.noteAge += dt;
+    if (H.note && H.tone > 0.25) { this.noteAge = 0; this.noteS = H.note; }
+
+    // the drop, and the wait before it
+    if (H.low > 0.35) this.had = Math.min(8, this.had + dt);
+    else this.had = Math.max(0, this.had - dt * 0.25);
+    this.brk = ease(this.brk, audio.musicActive && H.low < 0.2 && this.had > 3 ? 1 : 0, 0.8, 6);
+    this.dropAge += dt;
+    if (H.drop) { this.dropAge = 0; this.rigTo = Math.floor(P.rig) + 1; }
+    const drop = Math.min(1, this.dropAge / 0.06) * Math.exp(-((Math.max(0, this.dropAge - 0.5) / 0.75) ** 2));
+
+    P.cam = wrap(P.cam + dt * 0.09);
+    P.spin = wrap(P.spin + dt * 0.18);
+    P.blob = (P.blob + dt * 0.44) % (TAU * 1e5);
+    P.orbit = (P.orbit + dt * 0.16) % (TAU * 1e5);
+    P.film = wrap(P.film + dt * 0.4);
     P.box = wrap(P.box + dt * 0.09);
-    P.light = wrap(P.light + dt * (1.0 + 4.0 * L));
+    P.light = wrap(P.light + dt * 1.5);
     P.water = wrap(P.water + dt * 0.9);
     P.idle = (P.idle + dt * 0.8) % (TAU * 1e5);
-    P.rig = (P.rig + dt / 24) % RIGS.length;
+    P.rig += dt / 24;
+    if (this.rigTo > P.rig) P.rig = Math.min(this.rigTo, Math.max(P.rig, this.rigTo - 0.4) + dt * 0.8);
+    else this.rigTo = 0;
+    if (P.rig >= RIGS.length) { P.rig -= RIGS.length; this.rigTo = 0; }
 
-    // main mass and its lobes
-    const B = this.uBlob;
-    const cy = 1.62 + 0.10 * Math.sin(P.blob * 0.9) + 0.05 * this.kick;
-    B.set([0.12 * Math.sin(P.blob * 0.7), cy, 0.12 * Math.cos(P.blob * 0.55), 0.68 + 0.07 * this.bass + 0.05 * this.kick]);
-    for (let i = 1; i < BLOBS; i++) {
-      const a = P.blob * (0.55 + 0.13 * i) + i * 1.9;
-      const out = 0.78 + 0.52 * Math.sin(P.blob * (0.31 + 0.07 * i) + i * 2.2) + 0.14 * this.kick;
-      B.set([
-        B[0] + Math.cos(a) * out,
-        cy + 0.42 * Math.sin(a * 0.8 + i * 1.3) * (0.4 + out),
-        B[2] + Math.sin(a) * out,
-        0.40 + 0.08 * Math.sin(i * 5.1) + 0.05 * this.bass,
-      ], i * 4);
-      // a lobe still inside the mass stays smooth; its spikes rise as it leaves
-      const e = clamp01((Math.hypot(B[i * 4] - B[0], B[i * 4 + 1] - cy, B[i * 4 + 2] - B[2]) - 0.35) / 0.6);
-      this.uAmp[i] = 0.05 + (B[i * 4 + 3] + 0.12) * e * e * (3 - 2 * e);
-    }
-    this.uAmp[0] = 0.98;
+    const dist = 5.15 + 0.35 * Math.sin(P.blob * 0.19);
+    const cam = [Math.cos(P.cam) * dist, 1.55 + 0.75 * Math.sin(P.cam * 2 + 1.0), Math.sin(P.cam) * dist];
 
-    // spikes: springs chasing the spectrum, kicked by a pole-to-pole wave
+    // spikes: springs, struck by a wave from crown to base and by the hats
     const tx = 0.45 * Math.sin(P.blob * 0.23);
     const [ct, st, cs, ss] = [Math.cos(tx), Math.sin(tx), Math.cos(P.spin), Math.sin(P.spin)];
-    const sub = dt > 0.02 ? Math.max(3, Math.ceil(dt * 60)) : 2; // keeps the springs stable
-    const hs = dt / sub;
     for (let i = 0; i < SPIKES; i++) {
       const d = this.dirs[i];
       const x = d[0] * cs - d[2] * ss;
       const z0 = d[0] * ss + d[2] * cs;
-      const y = d[1] * ct - z0 * st;
-      const z = d[1] * st + z0 * ct;
+      this.uSpike.set([x, d[1] * ct - z0 * st, d[1] * st + z0 * ct], i * 4);
+    }
+    if (H.hat) this._needles(cam, H.hat, 5 + Math.round((NEEDLES - 5) * H.high));
+    this.needles.forEach((j, i) => this.uNeedle.set(this.uSpike.subarray(j, j + 3), i * 4));
+    const sub = dt > 0.02 ? Math.max(3, Math.ceil(dt * 60)) : 2; // keeps the springs stable
+    const hs = dt / sub;
+    let top = 0;
+    // the bass line raises them where its magnet is: round the waist for low
+    // notes, on the crown for high ones
+    const pull = 0.26 * this.bass, belt = 0.52 - 0.5 * this.bassPitch;
+    for (let i = 0; i < SPIKES; i++) {
+      const d = this.dirs[i];
       const lat = (1 - d[1]) / 2;                 // 0 crown .. 1 base
-      const s = clamp01(spec[Math.min(127, Math.floor(2 + lat * 96))] / this.gain);
-      const wave = Math.exp(-(((lat - this.shock * 2.6) / 0.16) ** 2)) * Math.exp(-this.shock * 2.2);
-      const idle = 0.10 + 0.07 * Math.sin(P.idle + d[0] * 2.5 + d[1] * 3.1) + 0.04 * Math.sin(P.idle * 1.7 + i * 2.4);
+      const w = this.shock > 0 ? Math.exp(-(((lat - this.shock * 2.9) / 0.2) ** 2)) * Math.exp(-this.shock * 1.4) : 0;
+      const idle = 0.20 + 0.05 * Math.sin(P.idle + d[0] * 2.5 + d[1] * 3.1) + 0.03 * Math.sin(P.idle * 1.7 + i * 2.4);
       const jit = 0.82 + 0.36 * ((i * 0.618034) % 1);
-      const target = Math.min(0.78, ((0.12 + idle) * (1 - 0.7 * live) + live * (0.10 + 0.46 * s * s + 0.16 * this.kick + 0.36 * wave)) * jit);
+      const calm = (idle + 0.10 * Math.max(0, this.kick) + 0.12 * H.bands[Math.floor(lat * 23)]) * (1 - 0.6 * this.brk);
+      const target = Math.min(0.78, (calm + 0.72 * this.waveS * w + pull * Math.exp(-(((lat - belt) / 0.2) ** 2))) * jit * (1 - drop) + 0.75 * drop);
       for (let j = 0; j < sub; j++) {
         this.vel[i] += ((target - this.hgt[i]) * 520 - this.vel[i] * 24) * hs;
         this.hgt[i] += this.vel[i] * hs;
       }
       this.hgt[i] = Math.max(0.01, Math.min(0.8, this.hgt[i]));
-      this.uSpike.set([x, y, z, this.hgt[i]], i * 4);
+      top = Math.max(top, this.hgt[i]);
+      this.uSpike[i * 4 + 3] = this.hgt[i];
     }
 
-    const dist = 5.15 + 0.35 * Math.sin(P.blob * 0.19) - 0.10 * this.kick;
-    const cam = [Math.cos(P.cam) * dist, 1.55 + 0.75 * Math.sin(P.cam * 2 + 1.0), Math.sin(P.cam) * dist];
+    // main mass and its lobes: free orbits, bent by the bass line into a crown
+    // or a tower, then flattened by the kick
+    const B = this.uBlob;
+    const K = this.kick, b = this.bass, p = this.bassPitch;
+    const mix = (u, v, m) => u + (v - u) * m;
+    const cy = Math.max(1.05, 1.74 + 0.10 * Math.sin(P.blob * 0.9) + 0.25 * this.brk - 0.62 * K);
+    B.set([0.12 * Math.sin(P.blob * 0.7), cy, 0.12 * Math.cos(P.blob * 0.55), 0.70 + b * mix(0.12, -0.08, p) + 0.12 * Math.max(0, K)]);
+    this.uAmp[0] = 0.98;
+    for (let i = 1; i < BLOBS; i++) {
+      const a = P.blob * (0.55 + 0.13 * i) + i * 1.9;
+      const free = 0.78 + 0.52 * Math.sin(P.blob * (0.31 + 0.07 * i) + i * 2.2);
+      const out = mix(mix(free, mix(1.25, 0.35, p), b) + 0.40 * K, 1.45, drop);
+      const dy = mix(0.42 * Math.sin(a * 0.8 + i * 1.3) * (0.4 + free), mix(0.05, 0.95, p) * (i - 2.5) / 1.5, b) * (1 - 0.6 * K);
+      const r = 0.40 + 0.08 * Math.sin(i * 5.1) + b * mix(0.12, 0.02, p);
+      let q = [Math.cos(a) * out, cy + dy - 1.15, Math.sin(a) * out];
+      // a lobe still inside the mass stays smooth; its spikes rise as it leaves
+      const e = clamp01((Math.hypot(q[0], dy, q[2]) - 0.35) / 0.6);
+      const amp = 0.05 + (r + 0.12) * e * e * (3 - 2 * e);
+      // never outside the sphere the rays are marched in, nor under the pool
+      const l = Math.hypot(...q), m = Math.min(1, Math.max(0.1, 2.45 - r - top * amp) / l);
+      if (m < 1) q = q.map((v) => v * m);
+      B.set([B[0] + q[0], Math.max(0.3, 1.15 + q[1]), B[2] + q[2], r], i * 4);
+      this.uAmp[i] = amp;
+    }
 
     // satellites on three tilted orbits across the wide frame
     for (let i = 0; i < SATS; i++) {
       const f = (i * 0.618034) % 1;
       const R = 2.25 + 2.5 * ((i * 0.37) % 1);
-      const a = P.orbit * (2.6 / R) * (i % 5 === 4 ? -1 : 1) + i * 2.39996;
+      const a = P.orbit * (2.6 / R) * (i % 5 === 4 ? -1 : 1) + i * 2.39996 + this.swing * (i % 2 ? 1 : -1);
       const tilt = 0.32 * Math.sin(i * 1.7);
-      const band = spec[Math.floor(4 + f * 84)] / this.gain;
       // those passing the lens shrink away rather than blocking the shot
       let near = clamp01((Math.hypot(Math.cos(a) * R - cam[0], Math.sin(a) * R - cam[2]) - 1.2) / 2.6);
       near = 0.02 + 0.98 * near * near * (3 - 2 * near);
-      const r = near * (0.08 + 0.20 * f * f) * (1 + 0.45 * clamp01(band) + 0.2 * this.kick);
+      const r = near * (0.085 + 0.22 * f * f);
       const y = 1.55 + Math.sin(a + i) * R * tilt + 0.9 * Math.sin(i * 4.3) + 0.08 * Math.sin(P.blob + i);
       this.uSat.set([Math.cos(a) * R, Math.max(r * 1.4 + 0.05, y), Math.sin(a) * R, r], i * 4);
-      // stretched along the direction of travel, wobbling after the kick
-      const wob = 1.10 + 0.22 * ((i * 0.77) % 1) + 0.07 * Math.sin(P.blob * 2.3 + i * 1.3) + 0.22 * this.kick * Math.sin(this.sinceBeat * 22 + i);
+      // stretched along the direction of travel, drawn out by the snare
+      const wob = 1.10 + 0.22 * ((i * 0.77) % 1) + 0.07 * Math.sin(P.blob * 2.3 + i * 1.3) + 1.0 * crack;
       this.uAx.set([-Math.sin(a), 0, Math.cos(a), wob], i * 4);
     }
 
     this.rings.forEach((r, i) => {
       r.age += dt;
-      this.uRing.set([0.7 + r.age * 3.4, 0.20 * r.s * Math.exp(-r.age * 1.1), 0, 0], i * 4);
+      this.uRing.set([0.7 + r.age * 3.4, 0.24 * r.s * Math.exp(-r.age * 1.1), 0, 0], i * 4);
     });
 
     // camera
@@ -701,9 +811,29 @@ export class LiquidChrome {
       uBlob: this.uBlob, uAmp: this.uAmp, uSat: this.uSat, uSatAx: this.uAx, uRing: this.uRing,
       uC0: c[0], uC1: c[1], uC2: c[2],
       uPh: [P.film, P.box, P.light, P.water],
-      uRib: this.rib, uKick: this.kick,
-      uPuddle: 0.95 + 0.25 * this.bass + 0.06 * Math.sin(P.blob),
+      uRib: this.rib, uKick: Math.max(0, K), uSquash: 1 + 0.28 * Math.max(-0.2, K),
+      uVoice: [crack * this.snareSide, H.hatEnv, this.pitch, this.tone],
+      uCue: [this.seed, Math.atan2(f[2], f[0]) / TAU, this.noteAge, this.noteS * Math.exp(-this.noteAge * 2.2)],
+      uNeedle: this.uNeedle,
+      uPuddle: 0.95 + b * mix(0.4, -0.15, p) + 0.45 * K + 0.3 * drop + 0.06 * Math.sin(P.blob),
     };
+  }
+
+  /** A hat: `n` spikes far apart, on the side towards the camera, stab out. */
+  _needles(cam, s, n) {
+    const l = Math.hypot(...cam), S = this.uSpike, taken = [];
+    for (let tries = 0; tries < 60 && taken.length < n; tries++) {
+      const i = Math.floor(Math.random() * SPIKES) * 4;
+      // seen from the side: one aimed at the lens would only be a white dot
+      const face = (S[i] * cam[0] + S[i + 1] * cam[1] + S[i + 2] * cam[2]) / l;
+      if (S[i + 1] < -0.25 || face < 0.05 || face > 0.78) continue;
+      if (taken.some((j) => S[i] * S[j] + S[i + 1] * S[j + 1] + S[i + 2] * S[j + 2] > 0.86)) continue;
+      taken.push(i);
+      this.vel[i / 4] += 7 + 10 * s;
+    }
+    this.needles = taken;
+    this.uNeedle.fill(0);
+    for (let i = 0; i < taken.length; i++) this.uNeedle[i * 4 + 3] = 1;
   }
 }
 

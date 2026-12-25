@@ -5,13 +5,26 @@
  * in full: faceted gems (convex plane sets) with internal reflection, colour
  * absorption and dispersion, glass shards, beads half full of liquid and gold
  * shot, tumbling over a guilloche enamel plate with gold scrollwork, caustics
- * and shadows. The pieces are bodies on the CPU that jump and spin on a kick.
+ * and shadows. The pieces are bodies on the CPU, held loosely in a turning drum.
  * The mirrors then fold the whole screen into that triangle: first an N-fold
  * rosette, then the endless three-mirror tiling. The chamber is supersampled
  * and mip-mapped, so the picture stays crisp for the price of a small image.
  * Facet normals travel with the colour, so lamps sweep over the unfolded
- * window as one relief, and the spectrum lights it from the centre outwards.
- * A new mirror order arrives as a ring of light opening from the middle.
+ * window as one relief. A new mirror order arrives as a ring of light opening
+ * from the middle.
+ *
+ * Every instrument has a part of the toy to itself (see lib/hearing.js):
+ *   kick    a fist under the tray: the stones are thrown up and outwards, swell
+ *           and the heart of the mosaic bulges towards the eye
+ *   bass    a fat lens swells in the glass and stays while the note is held;
+ *           low notes make it broad and wide, high ones tight round the heart
+ *   snare   the mirrors slip: neighbouring wedges jump apart along the spokes,
+ *           the joints flash, and it all snaps shut
+ *   hats    pinpoint glints on the stones, in other places each time
+ *   melody  each pitch belongs to one stone, which lights up from inside and
+ *           twirls; the mirrors make a constellation of it
+ *   drop    a new mirror order bursts open, after the glass has crept close
+ *           during the break
  *
  * With frame time to spare the chamber and its plate grow with the screen, and
  * `uFine` (0 standard, 0.5 high, 1 ultra; eased, so a change never pops) adds
@@ -24,7 +37,6 @@ const N_GEM = 11, N_SHARD = 3, N_BEAD = 4, N_SHOT = 6;
 const PIECES = N_GEM + N_SHARD + N_BEAD + N_SHOT;
 const PLANES = 25;
 const CUTS = 4;
-const RINGS = 3;
 const BUDGET = 2.6e6;       // pixels drawn at the standard level
 const TAU = Math.PI * 2;
 
@@ -47,7 +59,7 @@ uniform vec4 uMat[${PIECES}];
 uniform vec3 uGem[3];
 uniform vec3 uEnA, uEnB, uL0, uL1;
 uniform vec4 uPh;                 // plate spin, caustic, lamp, scroll
-uniform float uBass, uKick, uFine, uEdge;   // uEdge: 1, less on a finer plate
+uniform float uFine, uEdge;   // uEdge: 1, less on a finer plate
 
 vec2 rot(vec2 p, float a) { float c = cos(a), s = sin(a); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }
 
@@ -117,7 +129,7 @@ void main() {
   vec3 col = en * (0.55 + 1.1 * max(dot(n, L), 0.0) + 3.6 * sun);
 
   float ca = caustic(p, uPh.y);
-  col += (en * 6.0 + uL0 * 0.03) * ca * (0.6 + 1.4 * uBass);
+  col += (en * 6.0 + uL0 * 0.03) * ca * 1.05;
 
   // gold wire laid on top, with its own small shadow
   float d = scroll(q);
@@ -165,7 +177,7 @@ uniform vec3 uGem[3];
 uniform vec3 uL0, uL1, uEnA;
 uniform vec4 uPh;
 uniform vec2 uSlosh;
-uniform float uPx, uBass, uFine;
+uniform float uPx, uFine;
 
 const float ZB = -0.62;           // where the plate lies
 
@@ -403,7 +415,7 @@ void main() {
         d = reflect(d, xn);
       }
       // light bouncing about inside the stone
-      col += thr * tint * (0.03 + 0.12 * mt.w) * (0.5 + hash(float(fc) * 3.1 + mt.z)) * (mt.x > 2.5 ? 0.05 : 0.7);
+      col += thr * tint * (0.03 + 0.12 * mt.w + 0.6 * max(mt.w - 0.12, 0.0)) * (0.5 + hash(float(fc) * 3.1 + mt.z)) * (mt.x > 2.5 ? 0.05 : 0.7);
     }
     float dens = mt.x > 3.5 ? 0.9 : (mt.x > 2.5 ? 0.5 : 0.75);
     thr *= pow(max(tint, vec3(0.012)), vec3(min(len, 5.0) * dens)) * (mt.x < 2.5 ? 1.7 : 1.0);
@@ -439,7 +451,7 @@ void main() {
     vec3 gold = vec3(1.0, 0.56, 0.17) * (lit * 0.95 + 0.55 * smoothstep(0.35, 1.0, rl.z) + 0.03);
     vec3 st = uGem[mm > 1.0 ? 0 : 1];
     float fres = 0.05 + 0.6 * pow(1.0 - max(mn.z, 0.0), 3.0);
-    vec3 stone = st * (0.10 + 0.55 * fallstep(0.7, -0.6, mn.y + mn.x * 0.4) + 0.5 * uBass) + lit * fres * 1.5;
+    vec3 stone = st * (0.10 + 0.55 * fallstep(0.7, -0.6, mn.y + mn.x * 0.4) + 0.18) + lit * fres * 1.5;
     col = mix(col, mix(gold, stone, min(mm, 1.0)), cov);
     nrm = normalize(mix(nrm, mn, cov));
     gem = mix(gem, min(mm, 1.0) * 0.5, cov);
@@ -454,17 +466,17 @@ void main() {
 const MIRROR_FRAG = `${HEAD}
 out vec4 o;
 uniform vec2 uRes;
-uniform sampler2D uAudio, uCol, uNrm;
+uniform sampler2D uCol, uNrm;
 uniform vec4 uView;               // cos, sin of the roll, zoom, log2 texels per unit
 uniform vec2 uOff;
 uniform vec3 uFold;               // outer order, inner order, front radius
-uniform vec4 uRing[${RINGS}];     // radius, strength
+uniform vec3 uLens;               // the bass: weight, radius of its crest, tightness
+uniform vec2 uSnap;               // the snare: slip (signed), flash
+uniform vec3 uGlint;              // the hats: flash, which facets, how much air
 uniform vec3 uL0, uL1, uEnA;
 uniform vec4 uPh;
-uniform float uGain, uKick, uLive;
+uniform float uLive, uKick;
 uniform float uLine;              // height in pixels at which the joint is a pixel wide
-
-float spec(float x) { return min(texture(uAudio, vec2(0.02 + 0.8 * clamp(x, 0.0, 1.0), 0.25)).r * uGain, 1.0); }
 
 vec3 tone(vec3 c) {
   c = max(c, 0.0);
@@ -476,14 +488,14 @@ void main() {
   vec2 s = (vUv * 2.0 - 1.0) * vec2(uRes.x / uRes.y, 1.0);
   float r = max(length(s), 1e-4);
   vec2 dir = s / r;
-  // rings of pressure running out through the glass
-  float wave = 0.0, push = 0.0;
-  for (int i = 0; i < ${RINGS}; i++) {
-    float x = r - uRing[i].x;
-    float g = exp(-x * x * 30.0) * uRing[i].y;
-    wave += g;
-    push += g * x * 0.35;
-  }
+  // a circular swell in the glass. Its slope never reaches zero, so the
+  // picture is magnified under the crest but never folds
+  float x = r - uLens.y;
+  float swell = uLens.x * exp(-x * x * uLens.z) * smoothstep(0.0, 0.25, r);
+  float push = -0.58 * swell * x;
+  // the kick: the fist bulges the heart of the picture out towards the eye
+  float fist = 0.5 * uKick * exp(-r * r * 1.5);
+  push -= fist * r;
   float fx = r - uFold.z;
   float front = exp(-abs(fx) * 26.0);
   push += 0.05 * exp(-fx * fx * 60.0) * sign(fx);
@@ -494,7 +506,7 @@ void main() {
   // the rosette: N mirrors through the centre
   float N = fx < 0.0 ? uFold.y : uFold.x;
   float sec = TAU / N;
-  float k = floor(atan(p.y, p.x + 1e-6) / sec + 0.5) * sec;
+  float ki = floor(atan(p.y, p.x + 1e-6) / sec + 0.5), k = ki * sec;
   float c = cos(k), n = sin(k);
   p = vec2(c * p.x + n * p.y, c * p.y - n * p.x);
   vec2 mx = vec2(c, -n), my = vec2(n, c);        // images of the screen axes
@@ -502,6 +514,11 @@ void main() {
   p.y *= sg; mx.y *= sg; my.y *= sg;
   float hs = sec * 0.5;
   float seam = min(p.y, abs(p.x * sin(hs) - p.y * cos(hs)));
+
+  // the mirrors slip: every other wedge out, its neighbours in (an odd number
+  // of them cannot alternate, so those go by an irregular pattern)
+  float par = mod(N, 2.0) < 0.5 ? mod(ki, 2.0) * 2.0 - 1.0 : (sin(ki * 2.4 + 0.1) < 0.0 ? -1.0 : 1.0);
+  p.x += uSnap.x * par * smoothstep(0.30, 0.60, r);
 
   // the tiling: three mirrors, as many bounces as it takes
   p += uOff;
@@ -520,7 +537,7 @@ void main() {
   }
 
   vec2 uv = (p - vec2(0.0, 0.28867513)) / vec2(2.12, 1.84) + 0.5;
-  float lod = max(uView.w + log2(dome) - 0.35, 0.0);
+  float lod = max(uView.w + log2(dome * max(1.0 - 0.58 * swell - fist, 0.3)) - 0.35, 0.0);
   vec4 A = textureLod(uCol, uv, lod);
   vec4 B = textureLod(uNrm, uv, lod);
   vec3 col = A.rgb * A.rgb;
@@ -530,8 +547,8 @@ void main() {
   vec2 ln = B.xy * 2.0 - 1.0;
   vec3 nn = vec3(dot(ln, mx), dot(ln, my), 0.0);
   nn.z = sqrt(max(1.0 - dot(nn.xy, nn.xy), 0.0));
+  nn = normalize(nn + vec3(dir * (1.6 * r * fist - 2.2 * x * swell), 0.0));     // lamps slide over both
   float gem = B.z;
-  float sp = spec(r / 2.1);
   float lum = dot(col, vec3(0.3, 0.59, 0.11));
 
   vec2 l0p = vec2(1.25, 0.62) * vec2(cos(uPh.x), sin(uPh.x * 2.0));
@@ -548,12 +565,25 @@ void main() {
   float pool = 0.42 + 1.15 / (1.0 + 2.6 * dot(q0, q0)) + 0.75 / (1.0 + 3.2 * dot(q1, q1));
   vec3 body = col * relief * pool;
 
-  // facets answer the band that lives at their distance from the centre
+  // a slow twinkle, livelier with air in the sound
+  float sp = 0.10 + 0.25 * uGlint.z;
   float tw = 0.5 + 0.5 * cos(TAU * (B.w + bounce * 0.137) + uPh.z);
   float tw2 = tw * tw * tw * tw;
-  body *= 1.0 + gem * (0.35 * sp + 2.4 * sp * tw2 + 0.6 * wave);
+  body *= 1.0 + gem * (0.35 * sp + 2.4 * sp * tw2);
   body += gem * tw2 * (0.03 + 0.20 * sp) * mix(uL1, uL0, tw) * (0.05 + lum);
-  body += metal * (uL0 * g0 + uL1 * g1) * (0.25 + 0.6 * sp + 0.35 * uKick) * mix(1.5, 0.12 + 0.7 * lum, min(gem * 2.0, 1.0));
+  body += metal * (uL0 * g0 + uL1 * g1) * (0.30 + 0.6 * sp) * mix(1.5, 0.12 + 0.7 * lum, min(gem * 2.0, 1.0));
+
+  // warm light gathers under the swell, with a thin glint along its crest
+  body *= 1.0 + 0.8 * swell * (0.6 + 0.4 * uL0);
+  body += uL0 * swell * exp(-x * x * 900.0) * 0.10 * (0.3 + lum);
+  // the hats: pinpoints on the stones, others each time, flash like sparks
+  if (uGlint.x > 0.01) {
+    vec2 g = p * 13.0, id = floor(g);
+    vec3 h = fract(sin(vec3(dot(id, vec2(127.1, 311.7)), dot(id, vec2(269.5, 183.3)), dot(id, vec2(419.2, 371.9)))) * 43758.5453);
+    g = (g - id - 0.25 - 0.5 * h.xy) * 0.0769;
+    float spark = exp(-dot(g, g) * 5500.0) * 9.0 + exp(-dot(g, g) * 700.0) * 0.5;
+    body += (uL0 + 0.35) * step(fract(h.z + uGlint.y), 0.10) * (0.12 + 1.1 * h.x * h.x * h.x) * smoothstep(0.3, 0.5, gem) * smoothstep(0.15, 0.3, r) * uGlint.x * spark;
+  }
 
   // each bounce costs a little light and leans the colour towards the glass
   body *= pow(vec3(0.945, 0.955, 0.965), vec3(bounce));
@@ -561,9 +591,9 @@ void main() {
   float mid = 2.8 / uLine * uView.z, soft = max(1.6 / uRes.y, 0.6 / uLine) * uView.z;
   float hair = 1.0 - smoothstep(mid - soft, mid + soft, seam);
   body *= 1.0 - 0.45 * hair;
-  // the waveform runs along the mirror joints as a thread of light
-  float wv = abs(texture(uAudio, vec2(fract(r * 0.42), 0.75)).r * 2.0 - 1.0);
-  body += uL1 * (hair * 0.9 + 0.22 * exp(-seam * 22.0)) * wv * uLive;
+  // the joints: a thread of light under a clear tone, a flash when they slip
+  body += uL1 * (hair * 0.9 + 0.22 * exp(-seam * 22.0)) * uLive;
+  body += (uL1 + 0.15) * (hair * 0.38 + 0.10 * exp(-seam * 30.0)) * uSnap.y * smoothstep(0.3, 0.7, r) * (0.45 + 0.8 * min(lum, 1.0));
 
   body += (uL0 + vec3(0.1)) * front * front * 0.30 * smoothstep(0.05, 0.5, uFold.z) + col * front * 1.6;
   body *= 1.12 - 0.13 * r;
@@ -645,9 +675,6 @@ export class JewelKaleidoscope {
     this.uPos = new Float32Array(PIECES * 4);
     this.uRot = new Float32Array(PIECES * 4);
     this.uMat = new Float32Array(PIECES * 4);
-    this.uRing = new Float32Array(RINGS * 4);
-    this.rings = Array.from({ length: RINGS }, () => ({ age: 9, s: 0 }));
-    this.ringAt = 0;
     this.seed = 1;
     this.p = [];
     for (let i = 0; i < PIECES; i++) {
@@ -659,12 +686,19 @@ export class JewelKaleidoscope {
       const a = i * 2.39996, d = 1.16 * Math.sqrt((i + 0.5) / PIECES);
       const z = g ? 0 : s ? 0.36 : b ? 0.12 : -0.2;
       this.p.push({ kind, r, z0: z, a, d, x: Math.cos(a) * d, y: Math.sin(a) * d, z, vx: 0, vy: 0, vz: 0,
-        q: q.map((v) => v / l), w: [0, 0, 0], glow: 0, seed: rnd(i + 200), band: rnd(i + 300), colour: s ? (i % 2) : i % 5 === 4 ? 2 : (i % 5) % 2 });
+        q: q.map((v) => v / l), w: [0, 0, 0], glow: 0.12,
+        seed: rnd(i + 200), note: g ? ((i * 4) % N_GEM) / (N_GEM - 1) : -9,
+        colour: s ? (i % 2) : i % 5 === 4 ? 2 : (i % 5) % 2 });
     }
     this.ph = { drum: 0, plate: 0, caustic: 0, lamp: 0.6, scroll: 0, sweep: 0.3, sweep2: 1.1, tw: 0, roll: 0.2, off: 0.9, zoom: 0, pal: 0 };
-    this.bass = this.mid = this.level = this.kick = this.kickT = 0;
-    this.gain = 0.4;
-    this.sinceBeat = 9;
+    this.kick = this.kickT = 0;
+    this.bass = 0; this.lens = 1;      // the swell: weight, radius
+    this.slip = { age: 9, s: 0, side: 1 };
+    this.high = this.tone = 0;
+    this.hatSeed = 0;
+    this.lastKick = 0;                 // seconds since one was heard
+    this.lows = this.creep = 0;        // seconds of low end so far, creeping in during a break
+    this.burst = 0;
     this.order = 0;
     this.front = 9;                    // the present order fills the screen
     this.hold = 0;
@@ -724,14 +758,13 @@ export class JewelKaleidoscope {
     }
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     k.begin(w, h, BUDGET);
-    k.audio(audio, dt);
     // height drawn at the standard level on this display
     const { scale } = qualityUsed();
     const line = Math.min(h / scale, Math.sqrt(BUDGET * h / w));
     this._targets(k, line);
     const want = Math.max(0, k.detail - 1) / 2;
     this.fine = this.fine >= 0 ? this.fine + Math.max(-dt * 1.2, Math.min(dt * 1.2, want - this.fine)) : want;
-    const U = this._simulate(audio, dt, k.spec);
+    const U = this._simulate(audio, dt);
     U.uFine = this.fine;
     U.uLine = line;
     U.uEdge = Math.min(1, 1024 / this.plate.W);
@@ -753,49 +786,60 @@ export class JewelKaleidoscope {
     k.blit(ctx, w, h);
   }
 
-  _simulate(audio, dt, spec) {
-    const P = this.ph;
+  _simulate(audio, dt) {
+    const P = this.ph, h = audio.hear;
     const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
-    this.mid = ease(this.mid, audio.mid || 0, 8, 3);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    let peak = 0;
-    for (let i = 0; i < 110; i++) peak = Math.max(peak, spec[i]);
-    this.gain = ease(this.gain, Math.max(0.2, peak), 6, 0.35);
-    const live = clamp01(peak * 6);
 
-    this.sinceBeat += dt;
-    let hit = 0;
-    if (audio.beat && this.sinceBeat > 0.2) {
-      hit = 0.55 + 0.45 * clamp01(this.bass * 1.6);
-      this.sinceBeat = 0;
-      this.kickT = hit;
-      this.beats++;
-      const r = this.rings[this.ringAt++ % RINGS];
-      r.age = 0;
-      r.s = hit;
-    }
-    this.kickT *= Math.exp(-6 * dt);
-    this.kick = ease(this.kick, this.kickT, 40, 30);
-    const L = this.level, K = this.kick;
+    // the kick. Without one for a while, music still nudges the tray in time
+    this.lastKick = h.kick ? 0 : this.lastKick + dt;
+    let hit = h.kick && 0.4 + 0.6 * h.kick;
+    if (hit) this.beats++;
+    const nudge = audio.beat && audio.musicActive && this.lastKick > 4 ? 0.2 : 0;
+    this.kickT = Math.max(this.kickT * Math.exp(-dt / 0.13), hit, nudge);
+    this.kick = ease(this.kick, this.kickT, 45, 22);
+    const K = this.kick;
 
-    P.drum = wrap(P.drum + dt * (0.05 + 0.10 * L));
-    P.plate = wrap(P.plate - dt * (0.035 + 0.06 * this.mid));
+    // the bass line. A kick fills the same register: hold still while it sounds
+    if (h.kickEnv < 0.3) this.bass = ease(this.bass, Math.max(0, h.bass * 1.25 - 0.15), 14, 5);
+    this.lens = ease(this.lens, 1.12 - 0.8 * h.bassPitch, 10, 10);
+    const idle = 0.12 * (0.7 + 0.3 * Math.sin(P.zoom * 2));
+
+    // the snare: slipped at once, held for a moment, then shut
+    const sl = this.slip;
+    sl.age += dt;
+    if (h.snare) { sl.age = 0; sl.s = 0.5 + 0.5 * h.snare; sl.side = -sl.side; }
+    const slip = sl.s * Math.exp(-Math.max(0, sl.age - 0.05) / 0.08);
+
+    if (h.hat) this.hatSeed = (this.hatSeed + 0.381966) % 1;
+    this.high = ease(this.high, h.high, 10, 4);
+    this.tone = ease(this.tone, h.tone, 10, 4);
+
+    // the low end goes missing: creep closer, until it drops back in
+    if (h.low > 0.3) this.lows = Math.min(20, this.lows + dt);
+    const gone = this.lows > 4 && h.low < 0.22 && audio.musicActive;
+    if (!audio.musicActive) this.lows = Math.max(0, this.lows - dt);
+    this.creep = ease(this.creep, gone ? 1 : 0, 0.5, 3.5);
+    if (h.drop) { this.creep = 1; this.burst = 1; hit = 1; }
+    this.burst *= Math.exp(-1.2 * dt);
+
+    P.drum = wrap(P.drum + dt * 0.085 * (1 - 0.7 * this.creep));
+    P.plate = wrap(P.plate - dt * 0.05);
     P.scroll = wrap(P.scroll + dt * 0.03);
-    P.caustic = (P.caustic + dt * (0.7 + 0.9 * L)) % (TAU * 24);
-    P.lamp = wrap(P.lamp + dt * (0.16 + 0.35 * this.mid));
-    P.sweep = wrap(P.sweep + dt * (0.22 + 0.45 * L));
-    P.sweep2 = wrap(P.sweep2 - dt * (0.17 + 0.35 * L));
-    P.tw = wrap(P.tw + dt * (0.6 + 2.6 * L + 3.0 * K));
-    P.roll = wrap(P.roll + dt * (0.035 + 0.08 * L + 0.10 * K));
+    P.caustic = (P.caustic + dt) % (TAU * 24);
+    P.lamp = wrap(P.lamp + dt * 0.26);
+    P.sweep = wrap(P.sweep + dt * 0.36);
+    P.sweep2 = wrap(P.sweep2 - dt * 0.28);
+    P.tw = wrap(P.tw + dt * 1.5);
+    P.roll = wrap(P.roll + dt * 0.06);
     P.off = wrap(P.off + dt * 0.07);
     P.zoom = wrap(P.zoom + dt * 0.09);
     P.pal = (P.pal + dt / 22) % PALETTES.length;
 
-    // a new mirror order: on a downbeat, or in its own time when it is quiet
+    // a new mirror order: on a drop, on a kick, or in its own time when it is quiet
     this.hold += dt;
-    this.front += dt * (0.55 + 0.9 * this.front);
-    if (this.hold > 11 && this.front > 2.6 && (hit > 0 ? this.beats % 4 === 0 : this.hold > 17)) {
+    this.front += dt * (0.55 + 0.9 * this.front) * (1 + 1.2 * this.burst);
+    if ((h.drop && this.hold > 4)
+      || (this.hold > 11 && this.front > 2.6 && (h.kick ? this.beats % 4 === 0 : this.hold > 17))) {
       this.hold = 0;
       this.front = 0;
       this.order = (this.order + 1) % ORDERS.length;
@@ -813,22 +857,35 @@ export class JewelKaleidoscope {
       S[1] += S[3] * hs;
     }
 
-    // the pieces: held loosely in a turning drum, thrown on the kick
+    // a fist under the tray: the stones fly up and away from the middle
     if (hit) for (const b of this.p) {
-      const t = rnd(this.seed++) * TAU, v = hit * (0.5 + 0.7 * rnd(this.seed++));
+      const t = Math.atan2(b.y, b.x) + (rnd(this.seed++) - 0.5) * 1.6;
+      // those still on their way out are pushed less, or fast kicks would sweep
+      // the tray empty
+      const ha = b.a + P.drum, out = Math.hypot(b.x - Math.cos(ha) * b.d, b.y - Math.sin(ha) * b.d);
+      const v = hit * (h.drop ? 2 : Math.max(0, 1 - out / 0.4)) * (1.1 + 1.2 * rnd(this.seed++));
       b.vx += Math.cos(t) * v;
       b.vy += Math.sin(t) * v;
-      b.vz += hit * 1.3 * rnd(this.seed++);
-      for (let j = 0; j < 3; j++) b.w[j] += (rnd(this.seed++) - 0.5) * hit * (j === 2 ? 7 : 5);
+      b.vz += 2.2 * hit * (0.6 + 0.4 * rnd(this.seed++));
+      const l = Math.hypot(b.vx, b.vy) / 3.4;
+      if (l > 1) { b.vx /= l; b.vy /= l; }
+      for (let j = 0; j < 3; j++) b.w[j] += (rnd(this.seed++) - 0.5) * hit * (j === 2 ? 4 : 8);
     }
+    // the melody: the stone of that pitch lights up, or the next best one if
+    // that has turned out of the mirrors' sight
+    if (h.note) {
+      const miss = (b) => Math.abs(b.note - h.pitch)
+        + 2.5 * Math.max(0, Math.max(-b.y, 0.5 * b.y + 0.866 * Math.abs(b.x)) - 0.18);
+      let near = this.p[0];
+      for (const b of this.p) if (miss(b) < miss(near)) near = b;
+      near.lit = 0.7 + 0.5 * h.note;
+      near.w[2] += 7;
+      near.vz += 0.8;
+    }
+    for (const b of this.p) b.lit = (b.lit || 0) * Math.exp(-dt / 0.45);
     // in small steps, so that crowded stones stay calm at a low frame rate
     const steps = Math.ceil(dt / 0.034), ds = dt / steps;
-    for (let n = 0; n < steps; n++) this._pieces(ds, spec, live, K);
-
-    this.rings.forEach((r, i) => {
-      r.age += dt;
-      this.uRing.set([r.age * 2.1, r.s * Math.exp(-r.age * 1.6) * smooth(r.age * 8), 0, 0], i * 4);
-    });
+    for (let n = 0; n < steps; n++) this._pieces(ds, h.pitch, K);
 
     // palette: hold, then melt
     const n = Math.floor(P.pal), m = smooth((P.pal - n - 0.65) / 0.35);
@@ -836,7 +893,7 @@ export class JewelKaleidoscope {
     const mix = (a, b) => a.map((v, i) => v + (b[i] - v) * m);
     const cnt = ORDERS.length;
     return {
-      uPos: this.uPos, uRot: this.uRot, uMat: this.uMat, uRing: this.uRing,
+      uPos: this.uPos, uRot: this.uRot, uMat: this.uMat,
       uGem: [0, 1, 2].flatMap((i) => mix(A.gem[i], B.gem[i])),
       uEnA: mix(A.en[0], B.en[0]), uEnB: mix(A.en[1], B.en[1]),
       uL0: mix(A.l[0], B.l[0]), uL1: mix(A.l[1], B.l[1]),
@@ -844,19 +901,22 @@ export class JewelKaleidoscope {
       uSlosh: [S[0], S[1]],
       uOff: [0.42 * Math.cos(P.off), 0.42 * Math.sin(P.off * 2)],
       uFold: [ORDERS[(this.order + cnt - 1) % cnt], ORDERS[this.order], Math.min(this.front, 9)],
-      uBass: this.bass, uKick: K, uGain: 1 / this.gain, uLive: live,
-      zoom: 1.75 + 0.28 * Math.sin(P.zoom) - 0.05 * K,
+      uLens: [Math.min(1, idle + this.bass), this.lens, 3.5 + 9 * (1.12 - this.lens)],
+      uSnap: [0.24 * slip * sl.side * (this.front < 2.2 ? 0.5 : 1), slip],
+      uGlint: [h.hatEnv, this.hatSeed, this.high],
+      uKick: K, uLive: 0.16 * this.tone,
+      zoom: 1.75 + 0.28 * Math.sin(P.zoom) - 0.2 * K - 0.3 * smooth(this.creep),
     };
   }
 
   /** One step of the stones: springs, collisions, spin. */
-  _pieces(dt, spec, live, K) {
+  _pieces(dt, pitch, K) {
     const P = this.ph;
     const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
     for (const b of this.p) {
       const a = b.a + P.drum;
-      b.fx = (Math.cos(a) * b.d - b.x) * 7;
-      b.fy = (Math.sin(a) * b.d - b.y) * 7;
+      b.fx = (Math.cos(a) * b.d - b.x) * 36;
+      b.fy = (Math.sin(a) * b.d - b.y) * 36;
     }
     for (let i = 0; i < PIECES; i++) {
       for (let j = i + 1; j < PIECES; j++) {
@@ -889,9 +949,10 @@ export class JewelKaleidoscope {
       const n = [x + p * w + q * z - r * y, y + q * w + r * x - p * z, z + r * w + p * y - q * x, w - p * x - q * y - r * z];
       const l = Math.hypot(...n);
       b.q = n.map((v) => v / l);
-      const s = clamp01(spec[Math.floor(3 + b.band * 90)] / this.gain) * live;
-      b.glow = ease(b.glow, 0.12 + 0.75 * s * s + 0.35 * K, 16, 5);
-      this.uPos.set([b.x, b.y, b.z, b.r * (1 + 0.05 * K)], i * 4);
+      const near = (b.note - pitch) / 0.08;
+      b.glow = Math.max(b.lit, ease(b.glow, 0.12 + 0.6 * this.tone * Math.exp(-near * near), 16, 5));
+      // the swelling is only for show: collisions use the true size
+      this.uPos.set([b.x, b.y, b.z, b.r * (1 + (b.kind < 5 ? 0.3 * K : 0))], i * 4);
       this.uRot.set(b.q, i * 4);
       this.uMat.set([b.kind, b.colour, b.seed, b.glow], i * 4);
     });

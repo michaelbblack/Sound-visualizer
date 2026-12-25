@@ -4,12 +4,22 @@
  * A real-time Navier-Stokes solver. Velocity lives on a coarse grid (bicubic
  * semi-Lagrangian advection, vorticity confinement, pressure projection) and
  * carries a much finer dye field whose four channels are four separate inks,
- * so the palette can evolve without the pigments ever mixing to grey. Pairs of
- * jets across the frame fire at each other on the beat, a pair of large
- * vortices leans on the bass, a curtain of plumes along the top and bottom
- * follows the spectrum, and treble throws out fine sparks. The dye is shaded
- * as a lit volume: density gradients are normals, blurred density gives soft
- * shadows and subsurface glow, and every jet is a coloured lamp.
+ * so the palette can evolve without the pigments ever mixing to grey. The dye
+ * is shaded as a lit volume: density gradients are normals, blurred density
+ * gives soft shadows and subsurface glow, and every jet is a coloured lamp.
+ *
+ * Each instrument handles the ink in its own way (audio.hear):
+ *   kick    a depth charge: the ink is flung aside, a torn cavity of clear
+ *           water opens, and most of the ink falls back in
+ *   bass    two broad rivers pour in from the sides and collide. They run for
+ *           as long as the note does, at the height of its pitch
+ *   snare   a slash: two thin blades race apart along one line, high up
+ *   hats    short sparks of the accent ink, and a glitter on the motes
+ *   melody  a fine pen that wanders across and writes the pitch as a line;
+ *           every new note leaves a curling droplet at its tip
+ *   drop    a double maelstrom, a huge charge and the next palette. During the
+ *           break before it the water clears
+ * In silence slow jets keep the water alive.
  *
  * The solver always advances in 1/60 s steps, whatever the frame rate.
  *
@@ -21,7 +31,8 @@ import { GLKit } from '../lib/glhost.js?v=7';
 
 const TAU = Math.PI * 2;
 const STEP = 1 / 60;
-const NE = 16;       // emitters: 6 jets, 2 vortices, 8 sparks
+const NE = 16;       // emitters: 2 rivers, 2 blades, pen, droplet, 2 maelstroms, 8 sparks
+const NK = 4;        // depth charges under way at once
 const PSIDE = 128;   // PSIDE^2 suspended particles are simulated
 // by kit.detail: dye, velocity and injection grids in cells, pressure
 // iterations, particles drawn, parts in which the dye is traced, extra shading
@@ -77,10 +88,22 @@ vec4 sharp(sampler2D s, vec2 uv, vec2 res) {
 const EMIT = `
 uniform vec4 uE[${NE}];  // x, y (in frame heights), radius, envelope
 uniform vec4 uF[${NE}];  // velocity x, y, spin, dye rate
+uniform vec2 uTail[${NE}]; // from the emitter back to where it was one frame ago
 uniform float uAspect;
-uniform sampler2D uAudio;
-// spectrum curtain: bass in the middle, highs toward the sides
-float band(float x) { return texture(uAudio, vec2(0.015 + 0.8 * abs(x - 0.5) * 2.0, 0.25)).r; }
+// from the path of an emitter: fast ones must draw a line, not dots
+vec2 fromPath(vec2 p, int i) {
+  vec2 d = p - uE[i].xy, t = uTail[i];
+  float tt = dot(t, t);
+  return tt > 0.0 ? d - t * clamp(dot(d, t) / tt, 0.0, 1.0) : d;
+}
+`;
+
+// Depth charges: x, y, area pushed outwards in this step (negative: falling
+// back), radius of the core (its sign: which way it curls). The flow solver would cancel a flow that starts
+// from a point, so the ink itself is moved, by a map that keeps areas.
+const CHARGE = `
+uniform vec4 uK[${NK}];
+uniform int uKn;
 `;
 
 // advect the velocity and apply the forces (z of the output is unused)
@@ -110,17 +133,17 @@ void main() {
     -2.1 * cos(2.1 * p.x + uPh.x) * cos(2.6 * p.y + uPh.y) - 1.3 * cos(3.1 * p.x + 2.9 * p.y + uPh.z));
   v += (s * 0.075 * uStir - v) * 0.55 * DT;
   for (int i = 0; i < ${NE}; i++) {
-    vec2 d = p - uE[i].xy;
+    vec2 d = fromPath(p, i);
     float r = uE[i].z, q = dot(d, d) / (r * r);
     if (q > 7.0 || uE[i].w < 0.002) continue;
     float w = exp(-q) * min(1.0, uE[i].w);
-    v += (uF[i].xy - v) * w * 0.32 * step(abs(uF[i].z), 0.001);
+    v += (uF[i].xy - v) * w * 0.32 * step(abs(uF[i].z), 0.001) * step(1e-4, dot(uF[i].xy, uF[i].xy));
     v += uF[i].z * vec2(-d.y, d.x) / r * w * DT;
   }
-  // plumes rise from the floor and sink from the surface with the spectrum
-  float b = band(vUv.x), wob = noise(vec2(p.x * 9.0, uPh.w * 3.0));
+  // plumes rise from the floor and sink from the surface
+  float wob = noise(vec2(p.x * 9.0, uPh.w * 3.0));
   float lo = exp(-vUv.y * 16.0), hi = exp(-(1.0 - vUv.y) * 16.0);
-  float push = uCurtain * (0.12 + 1.5 * b * b) * smoothstep(0.25, 0.8, wob);
+  float push = uCurtain * 0.5 * smoothstep(0.25, 0.8, wob);
   v.y += (lo - hi) * push * DT * 6.0;
   // walls
   vec2 wall = min(gl_FragCoord.xy, uRes - gl_FragCoord.xy);
@@ -165,20 +188,37 @@ const INJECT = HEAD + EMIT + `
 uniform vec4 uI[${NE}];
 uniform vec4 uPh;
 uniform float uCurtain, uSeep;
+uniform vec4 uRim[${NK}];  // x, y, radius, rate: ink thrown up around a charge
 void main() {
   vec2 p = vUv * vec2(uAspect, 1.0);
   vec4 ink = vec4(0.0);
   for (int i = 0; i < ${NE}; i++) {
-    vec2 d = p - uE[i].xy;
+    vec2 d = fromPath(p, i);
     float r = uE[i].z, q = dot(d, d) / (r * r);
     if (q > 6.0 || uE[i].w < 0.002) continue;
     // striated nozzle: jets come out as bundles of threads, not blobs. The
     // threads run along the flow, or successive steps would print ribs
-    vec2 f = i < 6 ? normalize(uF[i].xy + vec2(1e-4, 0.0)) : vec2(1.0, 0.0);
-    float across = i < 6 ? dot(d, vec2(-f.y, f.x)) : sqrt(dot(d, d));
+    bool jet = uF[i].z == 0.0;
+    vec2 f = jet ? normalize(uF[i].xy + vec2(1e-4, 0.0)) : vec2(1.0, 0.0);
+    float across = jet ? dot(d, vec2(-f.y, f.x)) : sqrt(dot(d, d));
     float n = noise(vec2(across / r * 5.0 + float(i) * 7.1, uPh.w * 40.0));
-    float th = i < 8 ? smoothstep(0.30, 0.72, n) : 1.0;
+    float th = i < 8 && i != 4 ? smoothstep(0.30, 0.72, n) : 1.0;
+    if (r > 0.15) { // the maelstroms of a drop are laid out as spiral arms
+      float arm = sin(3.0 * atan(d.y, d.x) - sign(uF[i].z) * 9.0 * sqrt(q) + 2.0 * noise(d * 18.0));
+      th = smoothstep(0.35, 0.95, arm) * smoothstep(0.0, 0.25, q);
+    }
     ink += uI[i] * exp(-q * 1.3) * uE[i].w * uF[i].w * th;
+  }
+  for (int i = 0; i < ${NK}; i++) {
+    if (uRim[i].w <= 0.0) continue;
+    vec2 d = p - uRim[i].xy;
+    float l = length(d);
+    if (l > uRim[i].z * 1.5 + 0.12) continue;
+    // a torn crown: its height and its place both wander around the hole
+    vec2 c = d / max(l, 1e-4);
+    float n = noise(c * 2.6 + uRim[i].xy * 40.0), m = noise(c * 7.0 + uRim[i].yx * 60.0 + l * 9.0);
+    float x = (l - uRim[i].z * (0.8 + 0.45 * n)) / 0.030;
+    ink.x += exp(-x * x) * uRim[i].w * smoothstep(0.25, 0.75, 0.6 * m + 0.4 * n);
   }
   // seep: faint veins of ink everywhere, so that the water is never empty
   vec2 dr = vec2(sin(uPh.w), cos(uPh.w)) * 1.7;
@@ -188,16 +228,16 @@ void main() {
   float fine = 0.35 + 1.3 * noise(q * 9.0);
   ink += vec4(smoothstep(0.14, 0.0, abs(a - 0.5)), smoothstep(0.12, 0.0, abs(b - 0.5)),
               smoothstep(0.10, 0.0, abs(c - 0.5)), 0.0) * fine * uSeep;
-  float s = band(vUv.x), wob = noise(vec2(p.x * 9.0, uPh.w * 3.0));
+  float wob = noise(vec2(p.x * 9.0, uPh.w * 3.0));
   float th = smoothstep(0.35, 0.75, noise(vec2(p.x * 38.0, uPh.w * 9.0))) * smoothstep(0.2, 0.7, wob);
   float lo = exp(-vUv.y * 26.0), hi = exp(-(1.0 - vUv.y) * 26.0);
-  float amt = uCurtain * (0.25 + 7.0 * s * s) * th;
+  float amt = uCurtain * 1.4 * th;
   float side = smoothstep(0.2, 0.8, noise(vec2(p.x * 2.0, uPh.w * 2.0 + 9.0)));
   ink += lo * amt * vec4(1.0 - side, side, 0.0, 0.0) + hi * amt * vec4(0.0, 1.0 - side, side, 0.0);
   o = ink;
 }`;
 
-const DYE = HEAD + BICUBIC + `
+const DYE = HEAD + BICUBIC + CHARGE + `
 uniform sampler2D uVel, uDye, uInk;
 uniform float uDt, uAspect;
 uniform int uSub;
@@ -207,13 +247,29 @@ void main() {
   // collecting fresh ink on the way
   vec2 k = uDt / float(uSub) / vec2(uAspect, 1.0), x = vUv;
   vec4 ink = vec4(0.0);
+  float thin = 0.0;
+  if (uKn > 0) {
+    vec2 asp = vec2(uAspect, 1.0), p = x * asp, to = p;
+    // so that no hole is a neat disc
+    float wob = 0.45 + 0.85 * noise(p * 5.0) + 0.24 * noise(p * 19.0 + 7.0);
+    for (int i = 0; i < ${NK}; i++) {
+      if (i >= uKn) break;
+      vec2 d = p - uK[i].xy;
+      float q = 1.0 / (dot(d, d) * wob * wob + uK[i].w * uK[i].w);
+      to += d * (inversesqrt(max(0.25, 1.0 + 2.0 * uK[i].z * q)) - 1.0);
+      // it curls as it falls back, or it would close in a star of rays
+      to += vec2(-d.y, d.x) * min(0.0, uK[i].z) * q * sign(uK[i].w) * 1.6;
+      thin += 2.0 * uK[i].z * uK[i].w * uK[i].w * q * q;
+    }
+    x = to / asp;
+  }
   for (int i = 0; i < 4; i++) {
     if (i >= uSub) break;
     ink += texture(uInk, x);
     vec2 v = texture(uVel, x).xy;
     x -= k * texture(uVel, x - 0.5 * k * v).xy;
   }
-  vec4 c = max(sharp(uDye, x, uRes), 0.0);
+  vec4 c = max(sharp(uDye, x, uRes), 0.0) * min(exp(-thin), 1.15);
   c += ink * uDt / float(uSub);
   // fade, faster where ink has piled up, so it never fills to a flat sheet
   float tot = dot(c, vec4(1.0));
@@ -251,7 +307,7 @@ uniform vec3 uDeep, uKey;
 uniform vec4 uE[${NE}];
 uniform vec4 uI[${NE}];
 uniform vec4 uPh;
-uniform float uAspect, uPulse, uLevel, uFine;
+uniform float uAspect, uFine;
 vec3 tint(vec4 c) {
   // sharpened weights: where inks meet, one wins, so mixtures stay saturated
   vec4 w = c * c * c + 1e-6;
@@ -316,28 +372,28 @@ void main() {
   float fd = dot(far, vec4(1.0));
   bg += tint(far.yzxw) * height(fd * 0.8) * 0.13;
   bg *= mix(1.0, sh, 0.6);
-  bg += glow * height(sd) * (0.055 + 0.06 * uPulse);     // light scattered out of the ink
+  bg += glow * height(sd) * 0.07;     // light scattered out of the ink
 
   // the ink itself
   // thin ink is deep and saturated, thick ink burns brighter
   vec3 ramp = mix(ink * ink * 0.5 + ink * 0.10, ink * 1.9 + ink.gbr * 0.06, core);
   vec3 body = ramp * (0.08 + 1.35 * dif * sh);
   body += ink * ink * exp(-1.6 * sd) * 0.45 * core;               // thin parts transmit light
-  body += glow * (0.03 + 0.10 * uPulse) * height(sd);      // subsurface
+  body += glow * 0.055 * height(sd);      // subsurface
   body += ink * rim * rim * 0.55;
   vec3 lamp = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     vec3 q = vec3(uE[i].xy - p, 0.16);
     float r2 = dot(q, q);
-    float f = uE[i].w * 0.030 / (0.02 + r2 * (1.0 + 2.0 * r2));
+    float f = uE[i].w * (i == 2 || i == 3 ? 0.012 : 0.030) / (0.02 + r2 * (1.0 + 2.0 * r2));
     vec3 lc = uI[i].x * uPal[0] + uI[i].y * uPal[1] + uI[i].z * uPal[2] + uI[i].w * uPal[3];
     lamp += lc * f * (0.25 + 0.75 * max(dot(n, q / sqrt(r2)), 0.0));
   }
   body += 0.07 * lamp + ramp * dot(lamp, vec3(0.7));
-  body += mix(uKey, ink, 0.35) * spec * (0.25 + 0.75 * sh) * T * (0.7 + 0.5 * uPulse);
-  body += uPal[3] * c.w * (0.5 + 0.8 * uPulse);            // the accent ink is luminous
+  body += mix(uKey, ink, 0.35) * spec * (0.25 + 0.75 * sh) * T * 0.82;
+  body += uPal[3] * c.w * 0.7;            // the accent ink is luminous
 
-  vec3 col = mix(bg + lamp * 0.05, body, T) * (0.92 + 0.22 * uPulse + 0.2 * uLevel);
+  vec3 col = mix(bg + lamp * 0.05, body, T) * 0.96;
   // tone-map on the peak channel: highlights keep their hue
   float m = max(col.r, max(col.g, col.b));
   col *= (1.0 - exp(-1.25 * m)) / max(m, 1e-4);
@@ -349,15 +405,24 @@ void main() {
 }`;
 
 // suspended particles: x, y (uv), age 0..1, seed of the current life
-const PART_STEP = HEAD + `
+const PART_STEP = HEAD + CHARGE + `
 uniform sampler2D uPos, uVel;
 uniform vec4 uE[${NE}];
 uniform float uDt, uAspect, uSeed;
 void main() {
   vec4 s = texelFetch(uPos, ivec2(gl_FragCoord.xy), 0);
   vec2 id = floor(gl_FragCoord.xy);
-  s.xy += texture(uVel, s.xy).xy * uDt / vec2(uAspect, 1.0);
-  s.z += uDt * (0.16 + 0.35 * hash(id + 3.0));
+  vec2 v = texture(uVel, s.xy).xy;
+  // those stuck where a current runs into still water live only briefly
+  vec2 dir = v / (length(v) + 1e-4), to = dir * 0.015 / vec2(uAspect, 1.0);
+  float jam = dot(texture(uVel, s.xy - to).xy - texture(uVel, s.xy + to).xy, dir);
+  s.xy += v * uDt / vec2(uAspect, 1.0);
+  for (int i = 0; i < ${NK}; i++) {
+    if (i >= uKn) break;
+    vec2 d = s.xy * vec2(uAspect, 1.0) - uK[i].xy;
+    s.xy += d * (sqrt(max(0.25, 1.0 + 2.0 * uK[i].z / (dot(d, d) + uK[i].w * uK[i].w))) - 1.0) / vec2(uAspect, 1.0);
+  }
+  s.z += uDt * (0.16 + 0.35 * hash(id + 3.0) + 5.0 * smoothstep(0.1, 0.4, jam));
   if (s.z >= 1.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) {
     vec2 r = vec2(hash(id + uSeed), hash(id.yx + uSeed + 71.0));
     float k = hash(id + uSeed * 1.7 + 11.0);
@@ -373,11 +438,11 @@ void main() {
 const PART_VERT = `#version 300 es
 precision highp float;
 precision highp sampler2D;
-uniform sampler2D uPos, uVel, uAudio;
+uniform sampler2D uPos, uVel;
 uniform vec2 uRes;
 uniform vec3 uPal[4];
 uniform vec3 uKey;
-uniform float uTreb, uPulse, uCount;
+uniform float uHigh, uHat, uHatSeed, uCount;
 out vec2 vQ;
 out vec3 vC;
 void main() {
@@ -392,15 +457,24 @@ void main() {
   // the ones past the standard number are finer
   float more = step(6400.0, float(id));
   r *= 1.0 - 0.3 * more;
+  // a hi-hat lights a handful of them, others every time
+  float flash = uHat * step(fract(sin(float(id) * 12.9898 + uHatSeed) * 43758.5453), 0.035);
+  r *= 1.0 + 1.6 * flash;
   float L = r + min(len, uRes.y * 0.022);
   vec2 off = d * q.x * L + vec2(-d.y, d.x) * q.y * r;
   gl_Position = vec4((s.xy * 2.0 - 1.0) / 0.94 + off / uRes * 2.0, 0.0, 1.0);
   vQ = q;
-  float e = textureLod(uAudio, vec2(0.35 + 0.6 * a, 0.25), 0.0).r;
   float life = s.z * (1.0 - s.z) * 4.0;
-  float b = life * a * (0.22 + 2.6 * e * e + 0.8 * uTreb) * (0.4 + 1.1 * min(1.0, len / (uRes.y * 0.008)));
+  float b = life * a * (0.4 + 1.3 * smoothstep(1.0, 0.4, fract(float(id) * 0.7548777) + 0.7 - uHigh)) * (0.4 + 1.1 * min(1.0, len / (uRes.y * 0.008)));
   b *= clamp((uCount - float(id)) / 600.0, 0.0, 1.0) * (1.0 - 0.4 * more);
-  vC = mix(uPal[3], uKey, 0.35 * a) * b;
+  // motes pile up where a current runs into still water: a row of them there
+  // looks like stitching, so they dim. Measured across 0.03 of the height
+  vec2 to = d * 0.015 * vec2(uRes.y / uRes.x, 1.0);
+  float jam = dot(textureLod(uVel, s.xy - to, 0.0).xy - textureLod(uVel, s.xy + to, 0.0).xy, d);
+  float open = 1.0 - 0.95 * smoothstep(0.08, 0.35, jam);
+  b *= open;
+  b += 1.6 * flash * smoothstep(0.0, 0.1, life) * open;
+  vC = mix(uPal[3], uKey, 0.35 * a + 0.4 * flash) * b;
 }`;
 const PART_FRAG = `#version 300 es
 precision highp float;
@@ -421,6 +495,23 @@ const PALETTES = [
   [[0.00, 0.50, 0.32], [0.02, 0.28, 0.80], [0.00, 0.66, 0.62], [1.00, 0.28, 0.20], [0.002, 0.022, 0.034], [0.80, 1.00, 0.93]],
 ];
 
+const HEARD = ['kick', 'snare', 'hat', 'note', 'drop', 'kickEnv', 'snareEnv', 'bass', 'mid', 'high', 'low', 'tone'];
+
+/** Stretches the bass line over 0..1: it is a few notes in a narrow range. */
+class Register {
+  constructor() { this.lo = 0.1; this.hi = 0.35; this.x = 0.3; }
+  step(p, sounding, dt) {
+    if (sounding) {
+      const k = 1 - Math.exp(-dt * 6), back = 1 - Math.exp(-dt * 0.06);
+      this.lo += (p - this.lo) * (p < this.lo ? k : back);
+      this.hi += (p - this.hi) * (p > this.hi ? k : back);
+      const span = Math.max(0.16, this.hi - this.lo), mid = (this.lo + this.hi) / 2;
+      this.x = Math.min(1, Math.max(0, (p - mid) / span + 0.5));
+    }
+    return this.x;
+  }
+}
+
 export class InkStorm {
   constructor() {
     this.name = 'Ink Storm';
@@ -429,15 +520,33 @@ export class InkStorm {
     this.F = new Float32Array(NE * 4);
     this.I = new Float32Array(NE * 4);
     this.ph = [Math.random() * TAU, Math.random() * TAU, Math.random() * TAU, Math.random() * TAU];
+    this.tail = new Float32Array(NE * 2);
     this.env = new Float32Array(NE);
-    this.aim = new Float32Array(6);
+    this.aim = new Float32Array(4);
+    this.K = new Float32Array(NK * 4);    // see CHARGE
+    this.rim = new Float32Array(NK * 4);
+    this.kn = 0;
+    this.charges = Array.from({ length: NK }, () => ({ t: 9, size: 0, x: 0, y: 0 }));
+    this.chargeI = 0;
+    this.sites = [[0.35, 0.47], [0.65, 0.29], [0.45, 0.28], [0.55, 0.49]].map(([x, y]) => ({ x, y, t: 9 }));
+    this.site = -1;
+    this.register = new Register();
+    this.river = { b: 0, y: 0.3, held: 0, note: 0 };
+    this.slash = { t: 9, s: 0, n: 0 };
+    this.pen = { x: 0.5, y: 0.5, t: 0, e: 0 };
+    this.spin = 1;
+    this.hatSeed = 0;
     this.orbit = Math.random() * TAU;
     this.pal = new Float32Array(18);
     this.palT = Math.floor(Math.random() * PALETTES.length);
+    this.pen.t = Math.random() * TAU;
+    this.h = {};       // audio.hear, or nothing in a silent room
     this.acc = 0;
-    this.beats = 0;
+    this.glide = false;
     this.idle = 0;
-    this.pulse = this.bass = this.mid = this.treb = this.level = 0;
+    this.act = 0;      // how much is going on, 0..1, slow
+    this.clear = 0;    // a break before a drop: the water clears
+    this.full = 0;     // seconds of low end heard lately
     this.sparkI = 0;
     this.sparkAcc = 0;
     this.fine = -1;    // eased TIERS values; < 0: not started
@@ -555,100 +664,209 @@ export class InkStorm {
     this.T[b] = t;
   }
 
-  _fire(pair, power) {
-    this.env[pair * 2] = Math.max(this.env[pair * 2], power);
-    this.env[pair * 2 + 1] = Math.max(this.env[pair * 2 + 1], power);
-    this.aim[pair * 2] = (Math.random() - 0.5) * 0.7;
-    this.aim[pair * 2 + 1] = (Math.random() - 0.5) * 0.7;
+  /** Set off a depth charge, `size` 1 for a firm kick. */
+  _charge(size, at = null) {
+    if (!at) {
+      // where the ink is likely thickest: near the rivers, long undisturbed
+      let best = -1;
+      this.sites.forEach((q, i) => {
+        if (i === this.site) return;
+        q.v = Math.min(q.t, 2) - 1.5 * Math.abs(q.y - this.river.y);
+        if (best < 0 || q.v > this.sites[best].v) best = i;
+      });
+      this.site = best;
+      at = this.sites[best];
+      at.t = 0;
+    }
+    const c = this.charges[this.chargeI = (this.chargeI + 1) % NK];
+    Object.assign(c, { t: 0, size, x: at.x + (Math.random() - 0.5) * 0.04, y: at.y + (Math.random() - 0.5) * 0.04 });
+  }
+
+  /** The area (over TAU) a charge of age t has pushed aside: out at once, then
+   *  three quarters of it fall back. */
+  static _pushed(c) {
+    const f = Math.min(1, Math.max(0, (c.t - 0.13) / 0.36));
+    return 0.034 * c.size * (1 - Math.exp(-c.t / 0.05)) * (1 - 0.7 * f * f * (3 - 2 * f));
   }
 
   // Direct the emitters: called once per frame with the real dt.
   _music(audio, dt) {
-    const ease = (p, v, up, dn) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 20, 5);
-    this.mid = ease(this.mid, audio.mid || 0, 16, 4);
-    this.treb = ease(this.treb, audio.treb || 0, 20, 6);
-    this.level = ease(this.level, audio.level || 0, 8, 2);
-    this.pulse = ease(this.pulse, audio.beatPulse || 0, 30, 7);
-    const live = Math.min(1, this.level * 5);
+    const ease = (p, v, up, dn = up) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
+    const clamp = (x) => Math.min(1, Math.max(0, x));
+    const h = this.h, on = Math.min(1, 3 * (audio.presence ?? 1)); // hiss in a silent room is no music
+    for (const key of HEARD) h[key] = audio.hear[key] * on;
+    h.pitch = audio.hear.pitch;
+    h.bassPitch = audio.hear.bassPitch;
+    const { E, F, I, env, tail, aspect: A, river, slash, pen } = this;
+    this.act = ease(this.act, audio.musicActive ? clamp(1.3 * Math.max(h.low, h.mid, 0.6 * h.high)) : 0, 1.2, 0.5);
+    this.high = h.high;
+    const act = this.act;
 
-    if (audio.beat) {
-      this.beats++;
-      this.idle = 0;
-      this._fire(this.beats % 3, 0.75 + 0.5 * Math.min(1, this.bass * 1.4));
-      if (this.beats % 8 === 0) this._fire((this.beats + 1) % 3, 1);
-      this.env[6] = this.env[7] = 1;
-    }
-    // without a beat the jets breathe by themselves
-    this.idle += dt;
+    // with nothing to play to, the jets breathe by themselves
+    this.idle = h.kick || h.snare || h.bass > 0.3 ? 0 : this.idle + dt;
     if (this.idle > 2.6) {
-      this.idle = 0;
-      this.idleN = ((this.idleN || 0) + 1) % 3;
-      this._fire(this.idleN, 0.7);
-      this.env[6] = this.env[7] = 0.5;
+      this.idle -= 2.6;
+      this.idleN = (this.idleN || 0) ^ 1;
+      for (const i of this.idleN ? [2, 3] : [0, 1]) {
+        env[i] = 0.7;
+        this.aim[i] = (Math.random() - 0.5) * 0.7;
+      }
+      env[6] = env[7] = 0.5;
+      this.spin = -this.spin;
+      this.big = 0;
     }
 
-    const rate = 0.6 + 0.9 * live;
+    const rate = 0.8 + 0.5 * act;
     const sp = [0.11, 0.083, 0.13, 0.031];
     // the first three also drive cos(3.9 ph) below: ten turns close that too
     for (let i = 0; i < 4; i++) this.ph[i] = (this.ph[i] + sp[i] * rate * dt) % (i < 3 ? TAU * 10 : TAU);
-    this.orbit = (this.orbit + (0.10 + 0.5 * this.bass) * dt) % TAU;
+    this.orbit = (this.orbit + 0.2 * dt) % TAU;
 
-    const { E, F, I, env, aspect: A } = this;
-    const bi = Math.min(1, Math.max(0.3, audio.beatInterval || 0.5));
-    const set = (i, x, y, r, e, vx, vy, sw, dye, ink) => {
+    // `from`: the emitter has moved here from its last place, drawing a line
+    const set = (i, x, y, r, e, vx, vy, sw, dye, ink, from = false) => {
+      tail[i * 2] = from ? E[i * 4] - x * A : 0;
+      tail[i * 2 + 1] = from ? E[i * 4 + 1] - y : 0;
       E.set([x * A, y, r, e], i * 4);
       F.set([vx, vy, sw, dye], i * 4);
       I.fill(0, i * 4, i * 4 + 4);
       I[i * 4 + ink] = 1;
     };
-    // three pairs of jets facing each other: bass, low mids, high mids
-    const home = [[0.07, 0.24], [0.93, 0.76], [0.08, 0.80], [0.92, 0.20], [0.40, 0.07], [0.60, 0.93]];
-    const bands = [this.bass, this.mid * 1.3, this.treb * 1.8];
-    for (let i = 0; i < 6; i++) {
-      const pr = i >> 1;
-      env[i] *= Math.exp(-dt * (2.6 / bi));
-      const a = this.ph[pr] * 3 + i * 2.1;
-      const wide = pr === 2 ? 0.16 : 0.03;
-      const x = home[i][0] + wide * Math.sin(a);
-      const y = home[i][1] + (pr === 2 ? 0.02 : 0.10) * Math.cos(a * 1.3);
-      const b = Math.min(1, bands[pr]);
-      const e = Math.min(1.25, env[i] + 0.25 * b + 0.14 * (1 - live));
-      const dir = Math.atan2(0.5 - y, (0.5 - x) * A) + this.aim[i] + 0.25 * Math.sin(a * 2);
+    const jet = (i, home, wide, r, ink) => {
+      const a = this.ph[i >> 1] * 3 + i * 2.1;
+      const x = home[0] + wide * Math.sin(a), y = home[1] + 0.06 * Math.cos(a * 1.3);
+      const e = env[i] + 0.14 * (1 - act), dir = Math.atan2(0.5 - y, (0.5 - x) * A) + this.aim[i] + 0.25 * Math.sin(a * 2);
       const v = 0.5 + 1.5 * Math.min(1, e);
-      set(i, x, y, [0.052, 0.040, 0.036][pr] * (0.8 + 0.5 * b), e, Math.cos(dir) * v, Math.sin(dir) * v, 0,
-        [13, 14, 14][pr], [0, 1, 2, 0, 1, 2][i]);
+      set(i, x, y, r, e, Math.cos(dir) * v, Math.sin(dir) * v, 0, 13, ink);
+    };
+    for (let i = 0; i < 4; i++) env[i] *= Math.exp(-dt * 5);
+
+    // Kick: depth charges.
+    for (const q of this.sites) q.t += dt;
+    if (h.kick) this._charge((0.45 + 0.6 * h.kick) * (this.charges[this.chargeI].t < 0.25 ? 0.6 : 1));
+    if (h.drop) this._charge(1.8, { x: 0.5, y: 0.46 });
+    this.kn = 0;
+    this.rim.fill(0);
+    this.charges.forEach((c, i) => {
+      if (c.t > 0.5) return;
+      const was = InkStorm._pushed(c);
+      const crown = c.t < 0.1 ? 1 : 0;
+      c.t += dt;
+      const now = InkStorm._pushed(c);
+      // a wide core on the way back: the water closes as a whole, not into a point
+      const a = (now > was ? 0.06 : 0.17) * Math.sqrt(Math.max(1, c.size)) * (i & 1 ? 1 : -1);
+      this.K.set([c.x * A, c.y, now - was, a], this.kn++ * 4);
+      // the same amount of ink whatever the frame rate
+      this.rim.set([c.x * A, c.y, Math.sqrt(2 * now + 1e-6), crown * 1.05 * Math.min(1.3, c.size) / Math.max(0.1, dt)], i * 4);
+    });
+
+    // Bass: the rivers. Drums also shake the bass bands, so they hold meanwhile.
+    const plain = h.kickEnv < 0.28 && h.snareEnv < 0.2;
+    const b = clamp((h.bass - 0.12) * 1.5);
+    if (plain) river.b = ease(river.b, b, 14, 5);
+    const bp = this.register.step(h.bassPitch, h.bass > 0.2 && plain, dt);
+    river.y = ease(river.y, 0.17 + 0.62 * bp, 12);
+    river.held += dt;
+    if (river.b < 0.1 || Math.abs(bp - river.note) > 0.2) { river.held = 0; river.note = bp; }
+    if (river.b > 0.1 || this.idle < 1) {
+      // a long note runs clearer, or it would fill the basin to a flat sheet
+      const dye = 9 * (0.35 + 0.65 * Math.exp(-river.held / 0.5)), v = 0.9 + 1.3 * river.b;
+      for (let i = 0; i < 2; i++) {
+        const s = i ? -1 : 1;
+        set(i, 0.5 - s * 0.44, river.y + s * 0.04, 0.075, river.b, s * v, -s * 0.1 + 0.12 * Math.sin(this.ph[i] * 9), 0, dye, i ? 1 : 0);
+      }
+    } else {
+      jet(0, [0.07, 0.24], 0.03, 0.055, 0);
+      jet(1, [0.93, 0.76], 0.03, 0.055, 1);
     }
-    // the bass vortices: a counter-rotating pair that lands somewhere new on
-    // every beat, so that none of them winds the ink into a flat disc
-    const spot = [[0.30, 0.62], [0.24, 0.36], [0.40, 0.44], [0.16, 0.60], [0.34, 0.30]][this.beats % 5];
+
+    // Snare: two blades race apart from one point.
+    slash.t += dt;
+    if (h.snare) {
+      slash.n ^= 1;
+      const a = (slash.n ? 1 : -1) * (0.30 + 0.14 * Math.random());
+      Object.assign(slash, { t: 0, s: h.snare, x: 0.5 + (Math.random() - 0.5) * 0.12, y: 0.70 + 0.05 * Math.random(), a });
+    }
+    if (slash.t < 0.15 + dt) {
+      const at = Math.min(slash.t, 0.15) * 3.6, c = Math.cos(slash.a), q = Math.sin(slash.a);
+      const start = slash.t === 0;
+      for (let i = 0; i < 2; i++) {
+        const s = i ? -1 : 1;
+        // per length, not per second: each place is passed over once
+        set(2 + i, slash.x + s * c * at / A, slash.y + s * q * at, 0.026 * (1 - 0.45 * at / 0.54), start || slash.t > 0.15 ? 0 : 0.6 + 0.4 * slash.s,
+          s * c * 2.2, s * q * 2.2, 0, 1.15 / (dt + 0.011), 2, !start);
+        I[(2 + i) * 4 + 3] = 0.45;
+      }
+    } else if (this.idle > 1) {
+      jet(2, [0.40, 0.07], 0.16, 0.042, 2);
+      jet(3, [0.60, 0.93], 0.16, 0.042, 0);
+    } else env[2] = env[3] = E[2 * 4 + 3] = E[3 * 4 + 3] = 0;
+
+    // Melody: the pen, and a droplet for each new note.
+    pen.t = (pen.t + dt * TAU / 11) % TAU;
+    // back and forth at an even pace: where it dwelt, the line would be a blot
+    const px = 0.5 + 0.30 * Math.asin(0.96 * Math.sin(pen.t)), py = 0.2 + 0.65 * clamp((h.pitch - 0.25) * 1.9);
+    const was = pen.y, down = h.tone > 0.25;
+    pen.y = pen.e > 0.02 ? ease(pen.y, py, 14) : py;
+    pen.e = ease(pen.e, down ? 0.5 + 0.5 * h.tone : 0, 14, 8);
+    // the ink is per length of line here as well
+    const flat = 0.30 * 0.96 * Math.cos(pen.t) / Math.sqrt(1 - (0.96 * Math.sin(pen.t)) ** 2) * TAU / 11 * A, rise = Math.max(-1.2, Math.min(1.2, (pen.y - was) / Math.max(dt, 0.004)));
+    const go = Math.hypot(flat, rise) + 1e-4;
+    set(4, px, pen.y, 0.026, pen.e < 0.02 ? 0 : pen.e, flat / go * 0.15, rise / go * 0.15, 0, 1.15 / (dt + 0.052 / go),
+      h.pitch > 0.5 ? 2 : 1, pen.e > 0.1);
+    I[4 * 4 + 3] = 0.6;
+    env[5] *= Math.exp(-dt / 0.35);
+    if (h.note && down) {
+      env[5] = 0.6 + 0.4 * h.note;
+      // it falls off to the side, clear of the line
+      this.dropS = -(this.dropS || 1);
+      this.dropX = px; this.dropY = pen.y + 0.09 * this.dropS;
+    }
+    set(5, this.dropX || 0.5, this.dropY || 0.5, 0.044, env[5] < 0.02 ? 0 : env[5], 0, 0, 9 * (this.dropS || 1), 8, h.pitch > 0.5 ? 1 : 2);
+
+    // Drop: a double maelstrom. In silence it turns small and slow instead.
+    if (h.drop) { this.big = 1; env[6] = env[7] = 1; }
     for (let i = 6; i < 8; i++) {
-      env[i] *= Math.exp(-dt * (2.4 / bi));
+      env[i] *= Math.exp(-dt / (this.big ? 0.5 : 0.35));
       const s = i === 6 ? 1 : -1;
-      const x = 0.5 - s * (0.5 - spot[0]) + 0.05 * Math.cos(this.orbit);
-      const y = 0.5 + s * (spot[1] - 0.5) + 0.05 * Math.sin(this.orbit);
-      const e = Math.min(1, env[i] * (0.4 + 0.9 * this.bass));
-      set(i, x, y, 0.10, e, 0, 0, 15 * (this.beats & 1 ? s : -s), 2.6, (this.beats + i) % 3);
+      const x = 0.5 - s * 0.21 + 0.05 * Math.cos(this.orbit), y = 0.5 + s * 0.08 + 0.05 * Math.sin(this.orbit);
+      set(i, x, y, this.big ? 0.17 : 0.11, env[i] < 0.02 ? 0 : env[i], 0, 0, (this.big ? 7 : 11) * s * this.spin, this.big ? 7 : 2.6, i === 6 ? 1 : 2);
     }
-    // treble sparks: short thin threads of the accent ink anywhere in frame
-    this.sparkAcc += dt * (0.5 + 26 * this.treb);
+    // the low end has left: clear the water for its return
+    this.full = h.low > 0.4 ? 20 : Math.max(0, this.full - dt);
+    this.clear = ease(this.clear, audio.musicActive && this.full > 0 ? clamp(1 - h.low * 2.2) : 0, 1, 2);
+
+    // Hi-hats: short thin threads of the accent ink anywhere in frame.
+    if (h.hat) {
+      this.sparkAcc = Math.min(6, this.sparkAcc + 1.5 + 3.5 * h.hat);
+      this.hatSeed = Math.random() * 100;
+    }
+    this.hat = Math.max(h.hat, (this.hat || 0) * Math.exp(-dt * 11));
+    this.sparkAcc += dt * (0.5 + 5 * h.high);
+    for (let i = 8; i < NE; i++) {
+      env[i] *= Math.exp(-dt * 7);
+      const dx = F[i * 4] * dt * 0.8, dy = F[i * 4 + 1] * dt * 0.8;
+      E[i * 4 + 3] = env[i] < 0.02 ? 0 : env[i];
+      E[i * 4] += dx;
+      E[i * 4 + 1] += dy;
+      tail[i * 2] = -dx;
+      tail[i * 2 + 1] = -dy;
+    }
     while (this.sparkAcc > 1) { // several per frame when frames are long
       this.sparkAcc -= 1;
       const i = 8 + (this.sparkI = (this.sparkI + 1) % 8);
       const a = Math.random() * TAU;
       env[i] = 1;
       set(i, 0.06 + 0.88 * Math.random(), 0.1 + 0.8 * Math.random(), 0.006 + 0.005 * Math.random(), 1,
-        Math.cos(a) * 1.6, Math.sin(a) * 1.6, 0, 10, 3);
-    }
-    for (let i = 8; i < NE; i++) {
-      env[i] *= Math.exp(-dt * 7);
-      E[i * 4 + 3] = env[i] < 0.02 ? 0 : env[i];
-      E[i * 4] += F[i * 4] * dt * 0.8;
-      E[i * 4 + 1] += F[i * 4 + 1] * dt * 0.8;
+        Math.cos(a) * 1.6, Math.sin(a) * 1.6, 0, 12, 3);
     }
 
     // palette: hold, then glide to the next
-    this.palT = (this.palT + dt * 0.04) % PALETTES.length;
+    if (h.drop) this.glide = true;
+    const from = Math.floor(this.palT);
+    if (this.glide) this.palT = Math.max(this.palT, from + 0.6) + dt * 0.4 / 1.5; // the glide is 0.6..1
+    else this.palT += dt * 0.04;
+    if (this.palT >= from + 1) { this.palT = from + 1; this.glide = false; }
+    this.palT %= PALETTES.length;
     const n = Math.floor(this.palT);
     const f = Math.max(0, (this.palT - n - 0.6) / 0.4);
     const g = f * f * (3 - 2 * f);
@@ -657,15 +875,15 @@ export class InkStorm {
     }
   }
 
-  _solve(live) {
-    const { k, p, E, F } = this;
+  _solve() {
+    const { k, p, E, F, act } = this;
     const T = this.T;
     const { iters } = TIERS[k.detail] || TIERS[1];
     // the curl is measured per cell: about the same swirl on any grid
     const cells = Math.pow(T.v0.W * T.v0.H / VEL_STD, 0.25);
     k.pass(p.vel, {
-      uVel: T.v0, uE: E, uF: F, uAspect: this.aspect, uPh: this.ph, uCurl: (2 + 7 * live) * cells,
-      uStir: 0.9 + 0.8 * live, uCurtain: 0.35 + live,
+      uVel: T.v0, uE: E, uF: F, uTail: this.tail, uAspect: this.aspect, uPh: this.ph, uCurl: (4.5 + 3 * act) * cells,
+      uStir: 1.0 + 0.5 * act, uCurtain: this.curtain,
     }, T.v1);
     this._swap('v0', 'v1');
     k.pass(p.div, { uVel: T.v0 }, T.div);
@@ -677,14 +895,14 @@ export class InkStorm {
     this._swap('v0', 'v1');
   }
 
-  _ink(dt, live) {
+  _ink(dt) {
     const { k, p, E, F, I, ph, aspect: uAspect } = this;
     const T = this.T;
-    k.pass(p.inj, { uE: E, uF: F, uI: I, uAspect, uPh: ph, uCurtain: 0.35 + live, uSeep: 0.42 - 0.26 * live }, T.ink);
-    k.pass(p.dye, { uVel: T.v0, uDye: T.d0, uInk: T.ink, uDt: dt, uAspect, uSub: (TIERS[k.detail] || TIERS[1]).sub }, T.d1);
+    k.pass(p.inj, { uE: E, uF: F, uI: I, uTail: this.tail, uRim: this.rim, uAspect, uPh: ph, uCurtain: this.curtain, uSeep: (0.36 - 0.10 * this.act) * (1 - 0.7 * this.clear) }, T.ink);
+    k.pass(p.dye, { uVel: T.v0, uDye: T.d0, uInk: T.ink, uK: this.K, uKn: this.kn, uDt: dt, uAspect, uSub: (TIERS[k.detail] || TIERS[1]).sub }, T.d1);
     this._swap('d0', 'd1');
     if (T.q0) {
-      k.pass(p.pstep, { uPos: T.q0, uVel: T.v0, uE: E, uDt: dt, uAspect, uSeed: Math.floor(Math.random() * 900) }, T.q1);
+      k.pass(p.pstep, { uPos: T.q0, uVel: T.v0, uK: this.K, uKn: this.kn, uE: E, uDt: dt, uAspect, uSeed: Math.floor(Math.random() * 900) }, T.q1);
       this._swap('q0', 'q1');
     }
   }
@@ -705,22 +923,22 @@ export class InkStorm {
     const fresh = this._alloc(w, h);
     k.audio(audio, dt);
     this._music(audio, dt);
-    const live = Math.min(1, this.level * 4);
+    this.curtain = (0.6 + 0.25 * this.h.mid) * (1 - 0.6 * this.clear);
 
     if (fresh) {
       // start mid-storm rather than from empty water
       for (let i = 0; i < 14; i++) {
-        this._solve(live);
-        this._ink(0.09, live);
+        this._solve();
+        this._ink(0.09);
       }
     }
     this.acc = Math.min(this.acc + dt, STEP * 3.5);
     const n = Math.floor(this.acc / STEP + 1e-3);
     this.acc = Math.max(0, this.acc - n * STEP);
-    for (let i = 0; i < n; i++) this._solve(live);
+    for (let i = 0; i < n; i++) this._solve();
     const { p } = this;
     const T = this.T;
-    if (n) this._ink(n * STEP, live);
+    if (n) this._ink(n * STEP);
     if (n || fresh) this._soften();
 
     // extra shading and particles come and go gradually
@@ -737,11 +955,11 @@ export class InkStorm {
     k.pass(p.shade, {
       uDye: T.d0, uSoft: T.s0, uDyeRes: [T.d0.W, T.d0.H], uLight: [Math.cos(la), Math.sin(la)],
       uPal, uDeep: this.pal.subarray(12, 15), uKey, uE: this.E, uI: this.I, uPh: this.ph,
-      uAspect: this.aspect, uPulse: this.pulse, uLevel: this.level, uFine: this.fine,
+      uAspect: this.aspect, uFine: this.fine,
     });
     if (T.q0) {
       const gl = k.gl;
-      k.use(p.part, { uPos: T.q0, uVel: T.v0, uPal, uKey, uTreb: this.treb, uPulse: this.pulse, uCount: this.count >= PSIDE * PSIDE ? 1e6 : this.count + 300 });
+      k.use(p.part, { uPos: T.q0, uVel: T.v0, uPal, uKey, uHigh: this.high, uHat: this.hat, uHatSeed: this.hatSeed, uCount: this.count >= PSIDE * PSIDE ? 1e6 : this.count + 300 });
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, Math.min(PSIDE * PSIDE, Math.ceil(this.count + 300)));

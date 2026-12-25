@@ -172,7 +172,10 @@ export class Hearing {
     // sit where that drum has it.
     const loud = (set) => { let m = -200; for (const i of set) m = Math.max(m, cur[i]); return m; };
     const top = loud(this._crack), airy = loud(this._air), deep = loud(this._sub), belly = loud(this._body);
-    const isKick = clamp((deep - Math.max(top, airy, belly - 9)) / 5);
+    // With no kick for a while (a break, a snare roll) be stricter, or a lone
+    // snare's body passes for one; during a groove the lenient test is quicker.
+    const alone = t - this._on.kick.last > 1.6;
+    const isKick = clamp((deep - Math.max(top, airy, belly - (alone ? 4 : 9))) / 5);
     // the beater's click reaches the snare's range, but not a snare's level
     this._crackTop = Math.max(top, this._crackTop - 1.2 * dt);
     const beater = isKick * clamp(sub / 6);

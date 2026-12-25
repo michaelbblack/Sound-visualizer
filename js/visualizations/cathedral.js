@@ -5,9 +5,23 @@
  * vaults, arcades, a gallery and side aisles, repeated bay by bay along a path
  * that slowly bends. Its stone skin is an inversion fractal, so columns and
  * vaults are carved with layered ornament that keeps morphing, with light
- * leaking out of the deepest cuts. Every bay listens to its own slice of the
- * spectrum (the stained glass fills like a meter), and each beat sends a wave
- * of light travelling down the ribs away from the viewer.
+ * leaking out of the deepest cuts.
+ *
+ * Who plays what (audio.hear, not loudness):
+ *   kick    a shockwave through the stone: a ring of piers bulges outwards and
+ *           floor and vault drop as it races away down the nave
+ *   bass    the nave changes shape and holds it while the note holds: broad
+ *           and heavy for low notes, a narrow soaring lancet for high ones
+ *   snare   one hard blade of light cuts across the nave from a side window,
+ *           left and right in turn, and is gone
+ *   hats    sparks on the gilded ribs and the floor inlay, new ones each time
+ *   melody  each note lights one bay in its own colour and leaves it glowing
+ *           as you fly past (low = far down the nave, high = close); in the
+ *           windows the row of panes at the height of the note stays lit
+ *   drop    the roof lifts, the flight lunges, and blades of light fire bay by
+ *           bay into the distance. In a break the nave closes in and dims
+ * With no music a slow procession of light walks down the ribs. The carving is
+ * attached to the walls, so it moves with the stone instead of boiling.
  *
  * Passes: a tiny cone-march that finds safe start distances, the raymarch
  * itself, two radial blurs for light shafts, then antialiasing and grading.
@@ -21,7 +35,7 @@ import { GLKit } from '../lib/glhost.js?v=7';
 const BAY = 4;
 const LOOP = 256;                     // everything repeats after 64 bays
 const A = (Math.PI * 2) / LOOP;
-const WAVES = 6;
+const LAMPS = 4, BLADES = 3;
 
 const pathX = z => 2.6 * Math.sin(z * A * 3) + 1.1 * Math.sin(z * A * 7 + 1);
 const pathY = z => 0.9 * Math.sin(z * A * 4 + 2);
@@ -36,6 +50,8 @@ uniform vec3 uCam;
 uniform mat3 uRot;
 uniform float uFov;
 uniform vec4 uMorph;   // fractal scale, offsets, carving depth
+uniform vec4 uHit;     // two shockwaves in the stone: distance ahead, strength
+uniform vec2 uNave;    // bass: added half-width and springing height
 const float A = ${A.toFixed(10)};
 const float FLOOR = -1.7;
 const float FAR = 58.0;
@@ -71,16 +87,26 @@ float lace(vec3 p, float z, out vec3 trap) {
   float g = min(abs(p.y), min(abs(p.x), abs(p.z)) + 0.12) / (s * 1.5) - 0.052;
   return min(g * 0.85, g * 0.3 + 0.012);
 }
-struct Loc { vec3 q; float x, dn, qz, W, S, xo; };
+float bump(float z) {
+  if (uHit.y + uHit.w < 0.003) return 0.0;
+  vec2 a = (vec2(z - uCam.z) - uHit.xz) / 5.5;
+  return min(dot(exp(-a * a), uHit.yw), 1.25);
+}
+// a = position in the stone's own frame: carving measured there moves with the wall
+struct Loc { vec3 q; float x, dn, qz, W, S, xo; vec2 a; };
 Loc locate(vec3 p) {
   Loc l;
   vec2 c = path(p.z), n = nave(p.z);
-  l.W = n.x; l.S = n.y;
+  float b = bump(p.z);
+  l.W = max(n.x + uNave.x, 1.95) + 1.9 * b;
+  l.S = clamp(n.y + uNave.y, 2.9, 7.0);
   l.q = vec3(p.xy - c, p.z);
+  l.q.y += 1.25 * b;
   l.x = abs(l.q.x);
   l.qz = abs(mod(p.z, 4.0) - 2.0);           // 0 on a column, 2 mid bay
   l.dn = arch(l.x, l.q.y - l.S, l.W, 1.5);
   l.xo = l.W + 3.4;
+  l.a = vec2(l.x - (l.W - n.x) * min(l.x / l.W, 1.0), l.q.y - (l.S - n.y) * clamp((l.q.y - FLOOR) / (l.S - FLOOR), 0.0, 1.0));
   return l;
 }
 float plain(Loc l) {
@@ -120,7 +146,7 @@ float mapT(vec3 p, out vec3 trap) {
   float base = plain(l);
   float d = base, rib = bands(l);
   if (min(base, rib) < 0.12) {
-    float f = lace(vec3(l.x, l.q.y, l.qz), p.z, trap);
+    float f = lace(vec3(l.a, l.qz), p.z, trap);
     // lace in front, a rounded relief wall behind it, engraving on the ribs
     float relief = uMorph.w - 0.09 * smoothstep(0.8, 0.0, trap.x);
     // glazing stays smooth: outer windows and the gallery lancets
@@ -160,8 +186,12 @@ void main() {
 
 const SCENE = COMMON + `
 uniform sampler2D uAudio, uPre;
-uniform float uTime, uBass, uMid, uTreb, uLevel, uPulse;
-uniform vec2 uWaves[${WAVES}];  // distance ahead of the camera, strength
+uniform float uTime;
+uniform vec2 uWave;             // the slow procession: distance ahead of the camera, strength
+uniform vec4 uLamp[${LAMPS}];   // bays lit by notes: distance ahead, colour times strength
+uniform vec4 uBlade[${BLADES}]; // light from a side window: distance ahead, side, strength
+uniform vec4 uVoice;            // melody: height, how clear; windows; hats: how rare
+uniform vec4 uHat;              // sparks: strength, where
 uniform vec3 uColA, uColB, uColC;
 uniform float uWide;   // pixel size of the standard rendering, in pixels of this one
 uniform float uFine;   // 0..1: grain of the materials
@@ -195,13 +225,26 @@ vec4 vn(vec3 x, int per) {
 }
 
 float wave(float dz, float front) {
-  float e = 0.0;
-  for (int i = 0; i < ${WAVES}; i++) {
-    float x = dz - uWaves[i].x;
-    // sharp front, soft wake towards the viewer
-    e += uWaves[i].y * (x > 0.0 ? exp(-x * x * front) : exp(x * 0.42));
+  float x = dz - uWave.x;
+  // sharp front, soft wake towards the viewer
+  return min(uWave.y * (x > 0.0 ? exp(-x * x * front) : exp(x * 0.42)), 1.6);
+}
+vec3 lamps(float dz) {
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < ${LAMPS}; i++) {
+    float x = (dz - uLamp[i].x) / 2.1;
+    c += uLamp[i].yzw * exp(-x * x * x * x);
   }
-  return min(e, 1.6);
+  return c;
+}
+// cross-section of the blade: hard edged, from the arcade on one side down
+// to the foot of the wall on the other, widening as it falls
+float blade(vec2 q, float side, float W) {
+  float x = 0.5 - 0.5 * side * q.x / W;          // 0 at its window, 1 at the far wall
+  float w = mix(0.55, 1.35, x), d = abs(q.y - mix(2.0, -1.15, x)) - w;
+  float v = (q.y - mix(2.0, -1.15, x)) / w;     // -1..1 across it: rays from the panes
+  float rays = 0.45 + 0.55 * smoothstep(-0.5, 0.6, sin(v * 8.0) + 0.6 * sin(v * 19.0 + 1.0));
+  return smoothstep(0.06, -0.06 - 0.3 * x, d) * rays * mix(1.25, 0.6, clamp(x, 0.0, 1.0)) * smoothstep(-0.9, -0.2, x);
 }
 // spectrum slice owned by the bay at z, blended between neighbours
 float band(float z) {
@@ -244,7 +287,9 @@ vec3 glass(float u, float v, float z, float en, float bnd, vec3 c, float px) {
   float lead = 1.0 - inside(r < 0.72 ? ros : lan, wc, 1.2 * w);
   float h = fract(sin(dot(vec3(mod(cell, 32.0), mod(floor(z / 4.0), 64.0)), vec3(12.99, 78.23, 37.7))) * 4375.5);
   vec3 tint = mix(c, h < 0.33 ? uColB : (h < 0.66 ? uColC : uColA), 0.65);
-  float lit = 0.3 + 1.5 * smoothstep(0.1, -0.12, (v + 1.6) / 4.4 - bnd) * bnd;
+  // the row of panes at the height of the melody
+  float row = (v - mix(-1.2, 2.2, uVoice.x)) / 0.34;
+  float lit = (0.42 + 0.25 * bnd) * uVoice.z + 2.6 * uVoice.y * exp(-row * row * row * row);
   return tint * (0.12 + lead * lit * (0.55 + 0.7 * h)) * (0.7 + 0.55 * en);
 }
 vec3 shade(vec3 p, vec3 rd, float t, float px, bool full) {
@@ -272,7 +317,8 @@ vec3 shade(vec3 p, vec3 rd, float t, float px, bool full) {
   } else ao = 0.6;
 
   float bnd = band(p.z), wv = wave(dz, 1.6);
-  float en = 0.22 + 0.9 * bnd + 1.9 * wv;
+  float en = 0.62 + 0.25 * bnd + 1.2 * wv + 0.3 * bump(p.z);
+  vec3 lamp = lamps(dz);
   vec3 c = hue(p.z);
   bool isFloor = y < FLOOR + 0.012 + es;
   float base = plain(l), rib = bands(l);
@@ -302,7 +348,7 @@ vec3 shade(vec3 p, vec3 rd, float t, float px, bool full) {
     // out before a pixel spans half a cell
     float g1 = uFine * (1.0 - smoothstep(0.15, 0.5, fw * 16.0)), g2 = uFine * (1.0 - smoothstep(0.15, 0.5, fw * 64.0));
     if (g1 > 0.0) {
-      vec3 q = l.q;
+      vec3 q = vec3(l.q.x < 0.0 ? -l.a.x : l.a.x, l.a.y, l.q.z);
       vec4 a = vn(q * 16.0, 4096) * g1, b = g2 > 0.0 ? vn(q * 64.0, 16384) * g2 : vec4(0.0);
       if (isFloor) {
         vec4 big = vn(q * 2.0 + vec3(0.0, 7.0, 0.0), 512);
@@ -333,9 +379,9 @@ vec3 shade(vec3 p, vec3 rd, float t, float px, bool full) {
   dRib *= 0.5;
   float inA = smoothstep(l.W - 1.6, l.W + 1.2, l.x) * smoothstep(5.0, 1.0, y);
   vec3 cool = mix(uColA, c, 0.35), warm = mix(uColB, c, 0.25);
-  col += alb * warm * dRib * en * 1.5;
+  col += alb * (warm * en * 1.5 + lamp * 3.0) * dRib;
   col += alb * cool * (0.15 + max(dot(n, toWin), 0.0) * smoothstep(0.05, 0.45, dot(n, V))) * inA * (0.4 + en) * 0.55;
-  col += alb * mix(warm, vec3(1.0, 0.85, 0.7), 0.5) * max(dot(n, L), 0.0) * (5.0 + 7.0 * uPulse) / (3.0 + l2);
+  col += alb * mix(warm, vec3(1.0, 0.85, 0.7), 0.5) * max(dot(n, L), 0.0) * 6.0 / (3.0 + l2);
   col += alb * vec3(0.9, 0.85, 1.0) * max(dot(n, V), 0.0) * 0.5 / (1.0 + t * t * 0.05);
   col += alb * mix(uColA, vec3(0.5), 0.3) * (0.5 + 0.5 * n.y) * 0.14;
   // specular from lantern and ribs
@@ -346,6 +392,12 @@ vec3 shade(vec3 p, vec3 rd, float t, float px, bool full) {
   // cool rim
   float fr = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 4.0);
   col += cool * fr * 0.13 * (0.5 + en);
+  col += alb * lamp * 0.35;
+  for (int i = 0; i < ${BLADES}; i++) {        // where a blade of light lands
+    if (uBlade[i].z < 0.01) continue;
+    float x = (dz - uBlade[i].x) / 0.8;
+    col += alb * mix(uColA, vec3(1.0), 0.6) * uBlade[i].z * 2.0 * exp(-x * x * x * x) * blade(l.q.xy, uBlade[i].y, l.W);
+  }
   col *= ao;
 
   // emissive: light behind the lace, the neon seam on each rib, windows
@@ -353,28 +405,38 @@ vec3 shade(vec3 p, vec3 rd, float t, float px, bool full) {
     float deep = smoothstep(uMorph.w * 0.45, uMorph.w * 0.98, -base);
     col = mix(col, col * 0.35 + c * (0.02 + 0.20 * en) * (0.12 + 1.6 * smoothstep(0.45, 0.02, trap.x)), deep);
     float cut = inside(trap.z, 0.01 + fs, 0.02 + fw * 2.0) * smoothstep(34.0, 10.0, t);
-    col += mix(uColC, c, 0.5) * cut * (deep * 0.8 + 0.2) * (0.10 + 0.55 * uTreb + 0.5 * bnd + 1.1 * wv);
+    col += mix(uColC, c, 0.5) * cut * (deep * 0.8 + 0.2) * (0.30 + 0.25 * bnd + 0.4 * wv);
+    col += lamp * cut * (deep + 0.2) * 1.5;
   }
   float seam = inside(l.qz, 0.0285 + fs, 0.033 + fw * 2.0) * step(l.dn, -0.1) * step(FLOOR + 0.1, y);
-  col += mix(c, vec3(1.0, 0.9, 0.8), 0.25) * seam * (0.35 + 2.6 * wv + 1.5 * bnd);
+  col += mix(c, vec3(1.0, 0.9, 0.8), 0.25) * seam * (0.75 + 2.2 * wv + 0.35 * bnd + 3.2 * bump(p.z)) + lamp * seam * 3.0;
   float mid = 2.0 - l.qz;
   float wa = arch(mid, y - 1.0, 1.0, 0.8);
   if (l.x > l.xo + 0.1 && wa < 0.04) col = glass(mid * sz, y, p.z, en, bnd, c, px * t) * 1.1;
   if (l.x > l.W && l.dn > 0.3 && l.dn < 0.9 && y > l.S - 1.2 && y < l.S && l.x < l.W + 1.0) {
-    // the gallery: small lancets of leaded glass, each its own spectrum bar
+    // the gallery: small lancets of leaded glass; the melody walks along them
     float w = fw * 1.5 + 0.014, wc = fs * 1.5 + 0.014;
     vec2 g = vec2(abs(mod(l.qz, 0.4) - 0.2), y - l.S + 1.12);
     float id = floor(l.qz / 0.4);
-    float sp1 = texture(uAudio, vec2(0.04 + 0.17 * id + 0.03 * mod(floor(p.z / 4.0), 4.0), 0.25)).r;
     float body = smoothstep(w, -w, arch(g.x, g.y - 0.68, 0.135, 0.12));
     float lead = 1.0 - inside(min(g.x, abs(mod(g.y, 0.16) - 0.08)), 0.9 * wc, 1.2 * w);
-    float fill = 0.16 + 1.1 * smoothstep(0.06, -0.06, g.y - 0.12 - sp1 * 0.95);
+    float fill = 0.5 * uVoice.z + 1.8 * uVoice.y * max(0.0, 1.0 - abs(uVoice.x * 4.0 - id));
     col = mix(alb * 0.10 * ao, mix(c, uColC, 0.25 + 0.5 * mod(id, 2.0)) * fill * (0.4 + 0.45 * en) * (0.25 + 0.75 * lead), body);
   }
   if (isFloor) {
     // pools of coloured light thrown between the piers
     float pool = exp(-2.2 * mid * mid) * smoothstep(0.2, l.W + 0.8, l.x);
-    col += c * pool * en * (0.08 + alb * 1.4) * ao;
+    col += (c * en + lamp) * pool * (0.08 + alb * 1.4) * ao;
+  }
+  if (full && uHat.x > 0.01 && t < 22.0) {
+    // sparks: points of the gold leaf that catch the light, wide enough for the screen
+    // the cells shrink towards the viewer, so sparks stay small on screen
+    vec3 g = vec3(l.a, mod(l.q.z, 256.0)) * exp2(floor(5.8 - log2(max(t, 0.7)))) + 7.0 * uHat.yzw, i = floor(g);
+    if (h31(ivec3(i), 65536) > uVoice.w) {
+      float r = length(fract(g) - 0.5);
+      float on = max(onRib ? 1.0 : 0.0, gold);
+      col += vec3(1.0, 0.88, 0.62) * uHat.x * 8.0 * on * smoothstep(0.40, 0.08, r) * smoothstep(22.0, 14.0, t);
+    }
   }
   return col;
 }
@@ -394,11 +456,21 @@ vec3 haze(vec3 ro, vec3 rd, float t, float j) {
     float x = abs(q.x);
     // beams fall inward and down through the arcade
     float beam = exp(-mid * mid * 1.6) * smoothstep(-1.0, 3.6, x + (q.y - 1.2) * 0.35) * smoothstep(4.8, 1.0, q.y);
-    float e = 0.18 + 0.75 * band(p.z) + 1.7 * wave(p.z - uCam.z, 0.07);
+    float e = 0.32 + 0.12 * band(p.z) + 1.2 * wave(p.z - uCam.z, 0.07);
     sum += mix(uColA, hue(p.z), 0.45) * ds * e * (0.004 + 0.019 * beam) * exp(-s * 0.035);
   }
   float cover = 1.0 - 0.5 / N;                    // how much of the ray that covered
-  return sum * 0.92456 / (cover * cover);
+  sum *= 0.92456 / (cover * cover);
+  // the blades are thin, so they are integrated exactly instead of sampled
+  for (int i = 0; i < ${BLADES}; i++) {
+    if (uBlade[i].z < 0.01) continue;
+    float s = uBlade[i].x / max(rd.z, 0.05);
+    float seen = smoothstep(-0.6, 0.6, t * rd.z - uBlade[i].x);
+    if (seen <= 0.0 || s > 40.0) continue;
+    vec3 p = ro + rd * s;
+    sum += mix(uColA, vec3(1.0), 0.45) * uBlade[i].z * 0.62 * seen * blade(p.xy - path(p.z), uBlade[i].y, max(nave(p.z).x + uNave.x, 1.95));
+  }
+  return sum;
 }
 void main() {
   vec3 rd = ray(vUv);
@@ -408,12 +480,11 @@ void main() {
   t += map(uCam + rd * t) * 0.8;                    // settle onto the surface
   float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   vec3 p = uCam + rd * t;
-  vec3 far = (fogCol(p.z) + hue(uCam.z + 60.0) * 0.05) * (1.0 + 0.8 * uPulse + 1.2 * uBass);
+  vec3 far = (fogCol(p.z) + hue(uCam.z + 60.0) * 0.05) * 1.3;
   vec3 col = far;
   if (t < FAR) {
     col = shade(p, rd, t, px, true);
-    vec2 c = path(p.z);
-    if (p.y - c.y < FLOOR + 0.012 + px * uWide * t * 1.5 && t < 30.0) {
+    if (locate(p).q.y < FLOOR + 0.012 + px * uWide * t * 1.5 && t < 30.0) {
       // polished floor: a second, shorter march
       vec3 r = vec3(rd.x, abs(rd.y), rd.z);
       vec3 ro = p + vec3(0.0, 0.03 + px * t * 2.0, 0.0);
@@ -465,7 +536,7 @@ void main() {
 const FINAL = HEAD + `
 uniform sampler2D uRays;
 uniform vec3 uColA, uColB;
-uniform float uPulse, uExp;
+uniform float uExp;
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 void main() {
   vec2 e = 1.0 / vec2(textureSize(uTex, 0));
@@ -483,7 +554,7 @@ void main() {
     m = lb < lo || lb > hi ? A1 : B1;
   }
   vec3 col = dec(m);
-  col += texture(uRays, vUv).rgb * 4.0 * (0.2 + 0.22 * uPulse);
+  col += texture(uRays, vUv).rgb * 4.0 * 0.25;
   col = max(col - 0.02, 0.0) * uExp;
   // filmic curve, then a split tone: cool shadows, warm lights
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
@@ -520,12 +591,26 @@ export class FractalCathedral {
     this.z = Math.random() * LOOP;
     this.time = Math.random() * 300;
     this.speed = 2;
-    this.kick = this.bass = this.mid = this.treb = this.level = this.roll = 0;
-    this.waves = Array.from({ length: WAVES }, () => ({ d: 999, s: 0 }));
-    this.next = 0;
-    this.idle = 0;
+    this.roll = 0;
+    this.energy = 0;          // slow, for the pace of the flight
+    this.pal = (this.time / 38) % PALETTES.length;
+    this.palGo = 0;
+    this.kick = this.kickGoal = 0;
+    this.since = 9;           // seconds since the last kick
+    this.quiet = 0;           // seconds of music without a kick
+    this.hits = [{ d: 0, t: 9, s: 0 }, { d: 0, t: 9, s: 0 }];
+    this.bass = 0; this.low = 0.3; this.had = this.hush = 0;
+    this.lift = 0; this.dropT = 9;
+    this.blades = Array.from({ length: BLADES }, () => ({ z: 0, side: 1, s: 0, t: 9 }));
+    this.side = 1; this.volley = [];
+    this.lamps = Array.from({ length: LAMPS }, () => ({ z: 0, s: 0, t: 9, c: 0 }));
+    this.pitch = 0.4; this.tone = 0; this.rare = 0.6; this.hat = 0; this.hatAt = [0, 0, 0];
+    this.wave = { d: 999, s: 0 };
+    this.idle = 0;            // seconds since anything was played
+    this.hitBuf = new Float32Array(4);
+    this.bladeBuf = new Float32Array(BLADES * 4);
+    this.lampBuf = new Float32Array(LAMPS * 4);
     this.fine = -1;
-    this.buf = new Float32Array(WAVES * 2);
   }
 
   warm() {
@@ -555,39 +640,105 @@ export class FractalCathedral {
     return this.tg;
   }
 
-  _advance(audio, dt) {
-    const ease = (p, v, up, dn) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 5);
-    this.mid = ease(this.mid, audio.mid || 0, 10, 4);
-    this.treb = ease(this.treb, audio.treb || 0, 14, 6);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    this.kick = ease(this.kick, audio.beatPulse || 0, 22, 5);
-    this.time += dt * (0.8 + this.level);
-    this.speed = 1.7 + 3.2 * this.level + 5.0 * this.kick * Math.min(1, 0.3 + this.bass);
-    this.z = (this.z + this.speed * dt) % LOOP;
+  _blade(z, side, s) {
+    this.blades.unshift(Object.assign(this.blades.pop(), { z, side, s, t: 0 }));
+  }
 
-    // light waves: one per beat, or a slow procession when the room is quiet
-    this.idle += dt;
-    let s = 0;
-    if (audio.beat && this.idle > 0.2) s = 0.65 + 0.5 * Math.min(1, this.bass * 1.4);
-    else if (this.idle > 3.2) s = 0.42;
-    if (s) {
-      this.waves[this.next] = { d: -1, s, v: s < 0.5 ? 9 : 24 };
-      this.next = (this.next + 1) % WAVES;
-      this.idle = 0;
+  _advance(audio, dt) {
+    const ease = (p, v, up, dn = up) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
+    const H = audio.hear, music = !!audio.musicActive;
+    this.energy = ease(this.energy, audio.level || 0, 0.25);
+
+    // kick: a front in the stone, and a small dip of the viewer
+    // in a full mix a kick scores 0.3 to 0.5; a lone snare sets one off too, but
+    // with no low end around it and its pitch far up
+    const thump = H.low < 0.35 && H.bassPitch > 0.5 ? 0.25 : 1;
+    let kick = H.kick && thump * (0.35 + 0.65 * Math.min(1, H.kick * 1.5));
+    this.since = kick ? 0 : this.since + dt;
+    this.quiet = kick || !music ? 0 : this.quiet + dt;
+    if (audio.beat && this.quiet > 4) kick = 0.25; // it may just be out of the microphone's reach
+    this.kickGoal = Math.max(kick, this.kickGoal * Math.exp(-7 * dt));
+    this.kick = ease(this.kick, this.kickGoal, 30);
+    if (kick) {
+      this.kickGoal = Math.max(this.kickGoal, kick);
+      this.hits.unshift(Object.assign(this.hits.pop(), { d: 4, t: 0, s: kick }));
     }
-    this.waves.forEach((w, i) => {
-      if (w.s > 0) w.d += w.v * dt;
-      if (w.d > 60) w.s = 0;
-      this.buf[i * 2] = w.d;
-      this.buf[i * 2 + 1] = w.s * Math.min(1, (w.d + 1) / 2) * Math.max(0, 1 - w.d / 60);
+
+    this.dropT = Math.min(9, this.dropT + dt);
+    this.time += dt * 1.15;
+    this.speed = (2.6 + 0.5 * this.energy + 1.5 * this.kick) * (1 + 1.5 * Math.max(0, 1 - this.dropT));
+    const dz = this.speed * dt;
+    this.z = (this.z + dz) % LOOP;
+    this.hits.forEach((h, i) => {
+      const s = h.t < 2 ? h.s * Math.exp(-3.5 * h.t) * Math.min(1, (h.t + 0.016) / 0.03) : 0;
+      this.hitBuf.set([h.d, s], i * 2);
+      h.t += dt;
+      h.d += 30 * dt;
     });
+
+    // bass: a kick's own boom is not a note, so hold back while it sounds
+    const held = this.since < 0.14 ? this.bass : Math.min(1, Math.max(0, (H.bass - 0.2) * 2.2));
+    this.bass = ease(this.bass, held, 11, 3.5);
+    this.low = ease(this.low, Math.min(1, Math.max(0, (H.bassPitch - 0.05) * 3.2)), 10);
+    this.had = !music ? 0 : H.low > 0.3 ? Math.min(20, this.had + dt) : this.had; // it takes some low end to miss it
+    this.hush = ease(this.hush, music && H.low < 0.2 && this.had > 4 ? 1 : 0, 0.8, 5);
+
+    // snare: a blade from a window ahead, left and right in turn (a kick's click
+    // scores less than the kick)
+    const bay = (ahead) => (Math.round((this.z + ahead - 2) / BAY) * BAY + 2) - this.z; // to a window's middle
+    if (H.snare > 0.95 * H.kick) this._blade(bay(7.5), this.side = -this.side, 0.55 + 0.45 * H.snare);
+
+    // drop: the roof lifts, and a volley of blades marches away
+    if (H.drop) {
+      this.dropT = 0;
+      this.palGo = 1 - (this.pal % 1);
+      this.volley = Array.from({ length: 7 }, (_, i) => ({ t: i * 0.09, d: 6 + i * BAY }));
+    }
+    this.volley = this.volley.filter((v) => {
+      v.t -= dt;
+      if (v.t <= 0) this._blade(bay(v.d), this.side = -this.side, 1);
+      return v.t > 0;
+    });
+    this.lift = Math.min(1, this.dropT / 0.25) * Math.exp(-Math.max(0, this.dropT - 0.25) * 1.6);
+    this.blades.forEach((b, i) => {
+      b.z -= b.t ? dz : 0;
+      const s = b.t < 0.24 ? b.s * Math.min(1, 1.6 * (1 - b.t / 0.24)) : 0;
+      this.bladeBuf.set([b.z, b.side, s, 0], i * 4);
+      b.t = Math.min(9, b.t + Math.max(dt, 1e-3));
+    });
+
+    // hats: other sparks every time
+    if (H.hat) this.hatAt = [0, 0, 0].map(() => Math.floor(Math.random() * 16));
+    if (H.snare) this.hat = 0; // the splash of a snare is not a hat
+    else this.hat = Math.max(H.hat && 0.4 + 0.6 * H.hat, this.hat * Math.exp(-dt * 11));
+    this.rare = ease(this.rare, 0.62 - 0.30 * H.high, 6);
+
+    // melody: a note lights a bay, which stays where it is
+    this.pitch = ease(this.pitch, Math.min(1, Math.max(0, (H.pitch - 0.2) / 0.55)), 10);
+    this.tone = ease(this.tone, H.tone, 10, 4);
+    if (H.note && H.tone > 0.25) { // a hi-hat has no pitch
+      this.lamps.unshift(Object.assign(this.lamps.pop(), { z: bay(20 - 14 * this.pitch), s: 0.8 + 0.7 * H.note, t: 0, c: this.pitch }));
+    }
+    const [A1, B1, C1] = this.colors = this._palette(dt);
+    this.lamps.forEach((l, i) => {
+      l.z -= l.t ? dz : 0;
+      const s = l.s * Math.min(1, (l.t + 0.016) / 0.05) * Math.exp(-l.t / 0.4) * (l.t < 2.5 ? 1 : 0);
+      // warm for low notes, the accent, then cool for high ones
+      const x = Math.min(1, Math.max(0, l.c)) * 2, [p, q, m] = x < 1 ? [B1, C1, x] : [C1, A1, x - 1];
+      this.lampBuf.set([l.z, ...p.map((v, n) => s * (v + (q[n] - v) * m))], i * 4);
+      l.t = Math.min(9, l.t + Math.max(dt, 1e-3));
+    });
+
+    // a slow procession of light when nothing is played
+    this.idle = kick || H.note || H.snare || H.bass > 0.3 ? 0 : this.idle + dt;
+    if (this.idle > 3.2 && this.wave.d > 28) this.wave = { d: -1, s: 0.55 };
+    this.wave.d = Math.min(999, this.wave.d + 9 * dt);
   }
 
   _camera(dt) {
     const { z, time: t } = this;
     const px = pathX(z) + 0.55 * Math.sin(t * 0.23);
-    const py = pathY(z) + 0.75 + 0.75 * Math.sin(t * 0.17 + 1);
+    const py = pathY(z) + 0.75 + 0.75 * Math.sin(t * 0.17 + 1) - 0.25 * this.kick;
     const a = z + 7;
     let f = [pathX(a) + 0.5 * Math.sin(t * 0.13) - px, pathY(a) + 1.75 + 0.35 * Math.sin(t * 0.19) - py, 7];
     let n = Math.hypot(...f);
@@ -609,9 +760,12 @@ export class FractalCathedral {
     return { pos: [px, py, z], rot: [...R, ...U, ...f], vp: [dot(g, R) / dot(g, f), dot(g, U) / dot(g, f)] };
   }
 
-  _palette() {
-    const x = (this.time / 38) % PALETTES.length;
-    const i = Math.floor(x);
+  _palette(dt) {
+    // a drop hurries it on to the next one
+    const go = Math.min(this.palGo, dt / 0.8);
+    this.palGo -= go;
+    this.pal = (this.pal + dt / 38 + go) % PALETTES.length;
+    const x = this.pal, i = Math.floor(x);
     let m = Math.max(0, (x - i - 0.6) / 0.4);
     m = m * m * (3 - 2 * m);
     const p = PALETTES[i], q = PALETTES[(i + 1) % PALETTES.length];
@@ -638,15 +792,22 @@ export class FractalCathedral {
     k.audio(audio, dt);
     const tg = this._targets(k.W, k.H);
     const cam = this._camera(dt);
-    const [A1, B1, C1] = this._palette();
+    const [A1, B1, C1] = this.colors;
     const t = this.time;
-    const fov = 0.74 + 0.05 * this.kick;
+    const fov = 0.75;
     const asp = k.W / k.H;
     const u = {
       uCam: cam.pos, uRot: cam.rot, uFov: fov,
-      uMorph: [1.13 + 0.12 * Math.sin(t * 0.041), 0.35 * Math.sin(t * 0.023), 0.4 * Math.sin(t * 0.031 + 1), 0.24 + 0.05 * this.bass],
-      uTime: t % (Math.PI * 200), uBass: this.bass, uMid: this.mid, uTreb: this.treb, uLevel: this.level, uPulse: this.kick,
-      uWaves: this.buf, uColA: A1, uColB: B1, uColC: C1, uPre: tg.pre,
+      uMorph: [1.13 + 0.12 * Math.sin(t * 0.041), 0.35 * Math.sin(t * 0.023), 0.4 * Math.sin(t * 0.031 + 1), 0.265],
+      uTime: t % (Math.PI * 200),
+      uHit: this.hitBuf,
+      uNave: [
+        this.bass * (1.5 - 2.4 * this.low) - 0.3 * this.hush + 0.6 * this.lift,
+        this.bass * (-0.6 + 3.6 * this.low) + 2.0 * this.lift],
+      uWave: [this.wave.d, this.wave.s * Math.min(1, (this.wave.d + 1) / 2) * Math.max(0, 1 - this.wave.d / 60)],
+      uLamp: this.lampBuf, uBlade: this.bladeBuf,
+      uVoice: [this.pitch, this.tone, 1 - 0.5 * this.hush, this.rare], uHat: [this.hat, ...this.hatAt],
+      uColA: A1, uColB: B1, uColC: C1, uPre: tg.pre,
       uCone: Q.cone, uSteps: Q.steps, uFine: this.fine,
       uWide: k.H / Math.min(k.H, h, Math.sqrt(BUDGET * h / w)),
     };
@@ -656,7 +817,7 @@ export class FractalCathedral {
     const vp = [0.5 + 0.5 * cam.vp[0] / fov / asp, 0.5 + 0.5 * cam.vp[1] / fov];
     k.pass(rays, { uTex: tg.scene, uVP: vp, uTaps: Q.taps, uStep: 0.075, uFirst: 1 }, tg.r1);
     k.pass(rays, { uTex: tg.r1, uVP: vp, uTaps: Q.taps, uStep: 0.011, uFirst: 0 }, tg.r2);
-    k.pass(final, { uTex: tg.scene, uRays: tg.r2, uColA: A1, uColB: B1, uPulse: this.kick, uExp: 0.60 / (1 + 0.9 * this.level) }, null);
+    k.pass(final, { uTex: tg.scene, uRays: tg.r2, uColA: A1, uColB: B1, uExp: 0.44 }, null);
     k.blit(ctx, w, h);
   }
 }

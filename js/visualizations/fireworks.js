@@ -8,12 +8,23 @@
  * tails are cut into sparks by the time they were shed; each spark then sinks
  * and drifts on its own while it burns out.
  *
- * Shells are launched a couple of beats early and climb on the beat clock, so
- * they open on the beat; downbeats bring the big ones, half beats fire comets
- * from the barges, and the fountains between them are the spectrum. So are
- * the lights strung along the bridge. The bursts light the smoke they leave
- * behind, the clouds and the city, and the lot is mirrored in the water: a
- * facet per wave plus a fan of taps for the ripples too small to see.
+ * Every voice in the music has its own kind of fire (see lib/hearing.js):
+ *
+ *   kick      a shell bursts. Each kick opens the rocket that has climbed longest
+ *             and sends up its successor, so there is always one waiting near the
+ *             top; the thump also buckles the water, from the barges to the camera
+ *   bass      the barges stand up one gold curtain while the note holds: low
+ *             notes are broad low fans crowned in the middle, high ones tall
+ *             columns crowned at the ends
+ *   snare     two silver blades skim the water, inwards and outwards in turn
+ *   hi-hat    white flitter crackles around the shells that are open
+ *   melody    a comet writes across the sky, rising and falling with the tune,
+ *             its colour with the pitch; a new note flares its head
+ *   drop      a great willow, chrysanthemums and mines from every barge at once
+ *
+ * In silence a few gentle shells open by themselves. The bursts light the smoke
+ * they leave behind, the clouds and the city, and the lot is mirrored in the
+ * water: a facet per wave plus a fan of taps for the ripples too small to see.
  *
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
@@ -27,6 +38,7 @@ const BARGES = 11;
 const HOR = 0.27;     // horizon, fraction of the frame height
 const CAM_Y = 3;      // eye height above the water
 const BARGE_Z = 125;
+const TUNE = 32;      // points the comet's trail remembers
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -152,10 +164,10 @@ void main() {
 // everything behind the fireworks: dusk, stars, hills, bridge, city
 const SKY_FRAG = `${FRAG}
 uniform vec2 uRes;
-uniform sampler2D uNoise, uSmoke, uAudio;
+uniform sampler2D uNoise, uSmoke;
 uniform vec4 uDrift;
 uniform vec3 uAmb, uAmbL, uAmbR, uC0, uC1;
-uniform float uPan, uTw, uKick, uLive, uNl;
+uniform float uPan, uTw, uHigh, uNl;
 uniform float uPt;        // the size of a standard pixel: points of light keep it at any resolution
 uniform float uDim;       // drawn smaller than standard they come out larger, so dimmer
 float h1(float n) {
@@ -204,7 +216,7 @@ vec4 city(vec2 p, float w, float seed, float hmax, vec3 amb, float aa, float x0,
   vec3 wc = mix(vec3(1.0, 0.58, 0.24), vec3(0.62, 0.78, 1.0), step(0.75, h21(k.yx + id)));
   c += wc * on * (0.14 + 0.95 * lit * lit * r2);
   // floodlit crowns
-  c += mix(uC0, uC1, r2) * step(0.6, r3) * step(0.1, hmax) * exp(-max(top - p.y, 0.0) * 55.0) * (0.22 + 0.35 * uKick);
+  c += mix(uC0, uC1, r2) * step(0.6, r3) * step(0.1, hmax) * exp(-max(top - p.y, 0.0) * 55.0) * 0.32;
   float cov = max(m, ant);
   c = mix(vec3(0.01, 0.01, 0.02) + amb * 0.1, c, m);
   float lamp = spire * exp(-dot(vec2(x - wd * 0.5, p.y - ah), vec2(x - wd * 0.5, p.y - ah)) / (uPt * uPt * 1.6));
@@ -275,7 +287,7 @@ void main() {
   b = city(vec2(p.x + uPan * 0.52, y), 0.031, 205.0, 0.075, amb, aa, -0.25, 2.4);
   col = mix(col, b.yzw, b.x);
 
-  // suspension bridge, its hangers strung with lamps that show the spectrum
+  // suspension bridge, its hangers strung with lamps that chase along it
   float bx = p.x + uPan * 0.6 + 0.50;                // 0 = mid span
   float span = 0.30, deck = 0.036, tw = 0.205;
   float ax = abs(bx);
@@ -298,12 +310,13 @@ void main() {
   steel = max(steel, line(hx, 0.0003, aa) * inSpan * 0.6);
   col = mix(col, vec3(0.004, 0.0035, 0.009) + amb * 0.12, steel * bridge);
   float band = clamp(abs((hid + 0.5) * cells) / (span + 0.2), 0.0, 1.0);
-  float sp = textureLod(uAudio, vec2(0.02 + band * 0.80, 0.25), 0.0).r;
-  float lvl = max(sp * sp * 2.2, 0.10 + 0.06 * sin(uTw * 2.0 + hid * 0.7));
+  // slow waves of light, more of them the brighter the sound
+  float run = 0.5 + 0.5 * sin(hid * 0.42 - uTw * 1.3), run2 = 0.5 + 0.5 * sin(hid * 1.1 + uTw * 0.9);
+  float lvl = 0.10 + 0.10 * run + uHigh * (0.45 * run * run + 0.25 * run2 * run);
   float fy = clamp((y - deck) / max(cab - deck, 1e-3), 0.0, 1.0);
   float bead = 0.55 + 0.45 * cos(y * 6.2831853 / 0.0055);
   float led = line(hx, 0.0011, aa * 1.3) * inSpan * (1.0 - smoothstep(lvl - 0.05, lvl + 0.05, fy)) * bead;
-  col += mix(uC0, uC1, band) * led * bridge * (0.75 + 1.1 * uLive * sp + 0.5 * uKick);
+  col += mix(uC0, uC1, band) * led * bridge * 0.8;
   // road lamps, cable lamps, tower beacons
   float lampx = abs(fract(bx / 0.021) - 0.5) * 0.021;
   float la = lampx * lampx + (y - deck - 0.004) * (y - deck - 0.004);
@@ -329,7 +342,8 @@ void main() {
 
 /* Shell types:
    0 peony  1 chrysanthemum  2 willow  3 crossette  4 palm  5 ring + pistil
-   6 crackle  7 multi-break  8 rocket  9 fountains  10 mine / comet fan */
+   6 crackle  7 multi-break  8 rocket  9 fountains  10 mine / comet fan
+   11 flitter  12 the melody's comet  13 flash at the heart of a burst */
 const STAR_VERT = `${HEAD}
 uniform vec2 uRes;
 uniform int uType, uSegs, uCount;
@@ -341,7 +355,8 @@ uniform uint uSeed;
 uniform vec3 uPos, uEnd, uCam;       // uCam: x, y, focal length
 uniform vec3 uA, uB, uC;
 uniform float uAge, uR, uK, uG, uLife, uTail, uW, uGain, uGlit, uSink, uWind;
-uniform float uLv[${BARGES}];
+uniform vec2 uJet;                   // the bass line: weight, pitch
+uniform vec4 uTune[${TUNE}];         // x, y, age, strength; the newest is the head
 uniform vec3 uFC[2];
 out vec3 vC;
 out vec4 vP;                         // across, cap, shed time, lag
@@ -479,19 +494,57 @@ void main() {
     cap = gl_InstanceID == 0 ? 1.5 : 0.0;
   } else if (uType == 9) {
     int g = gl_InstanceID % ${BARGES};
-    float lv = uLv[g];
     life = 1.0;
     age = fract(uAge + r.x);
     base = vec3((float(g) - ${((BARGES - 1) / 2).toFixed(1)}) * uEnd.x, 0.7, uPos.z);
-    float hgt = 2.5 + 27.0 * lv * lv + 5.0 * lv;
+    // one curtain: low notes are crowned in the middle, high ones at the ends
+    float out1 = abs(float(g) / ${((BARGES - 1) / 2).toFixed(1)} - 1.0);
+    float crown = mix(mix(1.0, 0.48, out1 * out1), mix(0.55, 1.0, out1 * out1), uJet.y);
+    float hgt = 2.5 + uJet.x * mix(15.0, 42.0, uJet.y) * crown, fan = mix(2.3, 0.55, uJet.y);
     // a jet that peaks at hgt and falls back past half way
     float an = r.y * TAU, sp = 0.04 + (g % 2 == 0 ? 0.12 : 0.30) * sqrt(r.z);
-    V = vec3(cos(an) * sp * hgt * 1.7, hgt * (3.1 + 0.7 * r2.x), sin(an) * sp * hgt);
-    V.x += (g % 2 == 0 ? 0.0 : (r2.z < 0.5 ? -0.42 : 0.42)) * hgt;   // every other one is a V
-    // solved here: height scales with the level, so it moves like a meter
+    fan *= mix(1.0, min(1.0, 14.0 / hgt), 0.6);
+    V = vec3(cos(an) * sp * hgt * 1.7 * fan, hgt * (3.1 + 0.7 * r2.x), sin(an) * sp * hgt);
+    V.x += (g % 2 == 0 ? 0.0 : (r2.z < 0.5 ? -0.42 : 0.42)) * hgt * fan;   // every other one is a V
+    // solved here, so that the whole jet follows its height at once
     float fr = float(g) / ${(BARGES - 1).toFixed(1)};
-    col = mix(uA, mix(uFC[0], uFC[1], abs(fr * 2.0 - 1.0)), smoothstep(0.10, 0.55, age));
-    gain *= smoothstep(-0.05, 0.25, age) * (0.35 + 0.75 * lv) * (1.0 - smoothstep(0.45, 1.0, age));
+    col = mix(uA, mix(uB, mix(uFC[0], uFC[1], abs(fr * 2.0 - 1.0)), 0.28), smoothstep(0.10, 0.60, age));
+    gain *= smoothstep(-0.05, 0.25, age) * mix(0.42, 0.95, smoothstep(2.5, 9.0, hgt)) * (1.0 - smoothstep(0.45, 1.0, age));
+  } else if (uType == 11) {
+    // flitter: a loose shell of sparks, each with its own instant
+    vec3 b3 = ball(r);
+    base = uPos + b3 * uEnd * (0.55 + 0.60 * r2.x);
+    V = ball(r2.yzx) * 3.0;
+    age = uAge - 0.10 * r2.z;
+    life = uLife * (0.35 + 0.5 * r.z);
+    if (age < 0.0) gain = 0.0;
+    age = max(age, 0.0);
+    wide *= 0.7 + 0.7 * r2.y * r2.y;
+  } else if (uType == 12) {
+    // sparks shed by the comet where it was, still moving the way it went
+    int j = min(int(pow(r.x, 1.3) * ${(TUNE - 1).toFixed(1)}), ${TUNE - 2});
+    bool head = gl_InstanceID < 5;
+    float f = head ? 0.0 : r.y;
+    if (head) j = 0;
+    vec4 t0 = uTune[j], t1 = uTune[j + 1];
+    if (t1.w <= 0.0) { t1 = t0; f = 0.0; }                 // never join across a gap
+    vec4 tp = mix(t0, t1, f);
+    vec2 dir = t0.xy - t1.xy;
+    float dl = length(dir);
+    dir = dl > 1e-3 ? dir / dl : vec2(1.0, 0.0);
+    base = vec3(tp.xy, uPos.z);
+    V = vec3(dir * (head ? 16.0 : 4.0 + 7.0 * r2.x), 0.0) + (head ? vec3(0.0) : ball(r2) * 0.9);
+    age = head ? 0.02 + 0.02 * float(gl_InstanceID) : tp.z + 0.06;
+    base.xy -= head ? dir * 16.0 * age : vec2(0.0);
+    life = head ? 9.0 : uLife * (0.45 + 0.6 * r.z);
+    tail = head ? 0.10 : 0.26;
+    col = mix(uA, uB, clamp((tp.y - uPos.x) / uPos.y, 0.0, 1.0));
+    col = head ? mix(col, vec3(1.0, 0.9, 0.75), 0.6) : col;
+    gain *= (t0.w > 0.0 ? tp.w : 0.0) * (head ? 0.26 + 0.55 * uR : 1.0);
+    wide *= head ? 1.7 + 0.9 * uR : 0.6 + 0.7 * r2.y;
+    glit = head ? 0.0 : 1.0;
+  } else if (uType == 13) {
+    V = vec3(0.0);
   } else {
     // mine: a fan thrown up from a barge
     float an = (r.y - 0.5) * uEnd.x + uEnd.y;
@@ -539,7 +592,7 @@ void main() {
   sh *= 1.0 + 1.8 * exp(-kf * 14.0);      // a burning head
   float shape = max(mix(sh.x, sh.y, clamp(fr * uKnots - kn, 0.0, 1.0)), 1e-4);
   if (float(gl_InstanceID) >= uExtra.x) shape *= uExtra.y;
-  gain *= uType < 8 ? 0.20 + 0.80 * smoothstep(0.05, 0.75, age) : 1.0;
+  gain *= uType < 8 ? 0.42 + 0.58 * smoothstep(0.02, 0.60, age) : 1.0;
   vC = col * gain * env * gut * shape * (0.75 + 0.5 * r2.z);
 
   float px = uW > 0.0 ? wide * uCam.z / w0.z * uRes.y : uPt * uRes.y;
@@ -637,6 +690,7 @@ uniform vec2 uRes;
 uniform sampler2D uScene, uNoise;
 uniform vec4 uWave, uWave2;
 uniform vec3 uAmb, uAmbL, uAmbR, uCam;
+uniform vec2 uSlam[3];    // age, strength of the last kicks
 uniform float uBargeX, uLod, uNl, uTaps;   // uLod: log2 of the size drawn over the standard size
 uniform float uPt;        // the size of a standard pixel: points of light keep it at any resolution
 uniform float uDim;       // drawn smaller than standard they come out larger, so dimmer
@@ -678,6 +732,12 @@ void main() {
     // a wave only shows its near face at a grazing angle
     float far = smoothstep(14.0, 120.0, Z);
     float dy = s.y * mix(0.62, 0.34, far);
+    // a kick buckles the whole reflection, from the barges to the camera
+    for (int i = 0; i < 3; i++) {
+      if (uSlam[i].y <= 0.0) continue;
+      float front = 125.0 - 190.0 * uSlam[i].x, u = (Z - front) / (5.0 + 0.10 * max(front, 0.0));
+      dy += uSlam[i].y * 0.10 * exp(-u * u) * exp(-3.0 * uSlam[i].x);
+    }
     float dx = s.x * (0.10 + 0.55 * d);
     float e0 = d * (1.0 + 2.1 * d);
     float spread = 0.010 + 0.050 * smoothstep(0.0, 0.10, d);
@@ -761,8 +821,13 @@ const KIND = [
   { k: 1, g: 0, life: 1, tail: 0.85, w: 0.085, n: 34, seg: 10, glit: 1, sink: 1.6, gain: 3.2 },
   { k: 1, g: 0, life: 1, tail: 0.10, w: 0.062, n: BARGES * 380, seg: 4, glit: 0, sink: 0, gain: 1.35 },
   { k: 1.3, g: 9.0, life: 1.3, tail: 0.40, w: 0.140, n: 70, seg: 7, glit: 1, sink: 1.2, gain: 3.4 },
+  { k: 3, g: 1.0, life: 0.16, tail: 0.03, w: 0.30, n: 80, seg: 2, glit: 0, sink: 0, gain: 12 },
+  { k: 1.1, g: 3.2, life: 1.9, tail: 0.26, w: 0.21, n: 384, seg: 5, glit: 1, sink: 0.8, gain: 7.5 },
+  { k: 1, g: 0, life: 0.05, tail: 0.01, w: 1.6, n: 1, seg: 2, glit: 0, sink: 0, gain: 2.2 },
 ];
 
+const PEN_Z = 118;                    // how far away the comet flies
+const CEIL = 0.6;                     // the most light many bursts together throw on the scene
 const TAU = Math.PI * 2;
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const mix = (a, b, t) => a + (b - a) * t;
@@ -774,24 +839,28 @@ export class HarborFireworks {
     this.fx = { bloom: 0.42, threshold: 0.52, knee: 0.25, vignette: 0.14, grain: 0, sharpen: 0 };
     this.live = [];        // rockets, shells and mines in the air
     this.puffs = [];       // smoke left behind
-    this.lv = new Float32Array(BARGES).fill(0.1);
     this.uLit = new Float32Array(LIGHTS * 4);
     this.uLitC = new Float32Array(LIGHTS * 3);
     this.uPuff = new Float32Array(PUFFS * 4);
     this.uPuffS = new Float32Array(PUFFS);
     this.amb = [0, 0, 0, 0, 0, 0];
     this.ph = { fountain: 0, tw: 0, pan: 0, d: [0.1, 0.4, 0.2, 0.7], w: [0, 0, 0, 0, 0, 0] };
-    this.beats = 0;
-    this.sinceBeat = 9;
+    this.kicks = 0;
+    this.sinceKick = 99;
+    this.sinceOpen = 9;
+    this.sinceDrop = 99;
     this.idle = 0.3;
-    this.halfDone = true;
+    this.blade = 0;
+    this.slam = new Float32Array(6);
+    this.slamAt = 0;
+    this.jet = [0, 0.2];
+    this.high = 0;
+    this.pen = { x: 0.1, y: 0.4, on: 0, flare: 0, t: 0, down: false };
+    this.tune = new Float32Array(TUNE * 4);
     this.show = 0;
     this.serial = 1;
     this.qx = 0.37;
-    this.kick = 0;
-    this.level = this.energy = 0;
     this.bank = 0.55;
-    this.gain = 0.5;
     this.act = 0;
     this.asp = 16 / 9;
     this.primed = false;
@@ -833,7 +902,6 @@ export class HarborFireworks {
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     const gl = k.gl;
     k.begin(w, h, BUDGET);
-    k.audio(audio, dt);
     if (!this.noise) {
       this.noise = k.target(512, 512, { wrap: 'repeat' });
       k.pass(this.pNoise, {}, this.noise);
@@ -851,7 +919,7 @@ export class HarborFireworks {
       this._mip(this.scene);
     }
     this.asp = k.W / k.H;
-    const U = this._simulate(audio, dt, k.spec);
+    const U = this._simulate(audio, dt);
     // the standard size on this display; w and h shrink with the lowest tiers
     const full = h / Math.min(1, qualityUsed().scale || 1);
     const std = full * Math.sqrt(Math.min(1, BUDGET / (w / h * full * full)));
@@ -901,7 +969,7 @@ export class HarborFireworks {
 
   _stars(k, gl, U) {
     const p = this.pStar;
-    k.use(p, { uCam: U.uCam, uLv: this.lv, uFC: U.uFC, uWind: 0.55, uPt: U.uPt, uStd: U.uStd, uQ: this.q }, this.scene);
+    k.use(p, { uCam: U.uCam, uJet: this.jet, uTune: this.tune, uFC: U.uFC, uWind: 0.55, uPt: U.uPt, uStd: U.uStd, uQ: this.q }, this.scene);
     gl.bindVertexArray(k.h.vao);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
@@ -936,17 +1004,19 @@ export class HarborFireworks {
     };
     one({ type: 9, seed: 5, pos: [0, 0, BARGE_Z], end: [this.bargeX, 0, 0], a: [1.0, 0.52, 0.18], b: GOLD, c: GOLD, age: this.ph.fountain, life: 1 });
     for (const s of this.live) one(s);
+    if (this.trail) {
+      one({ type: 12, seed: 9, pos: [CAM_Y + 0.22 * PEN_Z, 0.18 * PEN_Z, PEN_Z], a: this.pal[0], b: this.pal[1], c: SILVER,
+        age: 0, life: KIND[12].life, R: this.pen.flare, gain: this.trail });
+    }
     gl.disable(gl.BLEND);
   }
 
   // ---- choreography -------------------------------------------------------
 
-  /** Send up a shell that opens `beats` beats from now (or after T seconds). */
-  _launch({ type, x, y, R, Z = 120, beats = 0, T = 1.1, pal, gain = 1 }) {
+  /** Send up a rocket with a shell; a kick opens it, or its own fuse after T if `fuse`. */
+  _launch({ type, x, y, R, Z = 120, T = 1.6, gain = 1, fuse = false }) {
     if (this.live.length >= MAX_SHELLS) return;
-    const P3 = pal || this.pal;
-    const o = [0, 0, 0, 1, 1, 2][Math.floor(Math.random() * 6)];
-    const s = [0, 1, 2].map((i) => P3[(i + o) % 3]);
+    const s = this._colours();
     const wx = x * this.asp * 0.5 * Z;
     const wy = CAM_Y + y * Z;
     const bx = Math.max(-5, Math.min(5, Math.round((x * this.asp * 0.5 * BARGE_Z * 0.8) / this.bargeX)));
@@ -954,36 +1024,117 @@ export class HarborFireworks {
     this.live.push({
       type: 8, seed: this.serial++, pos: [bx * this.bargeX, 0.8, BARGE_Z], end: [wx, wy, Z],
       a: [hot[0] * 0.5 + 0.5, hot[1] * 0.4 + 0.36, hot[2] * 0.4 + 0.14], b: GOLD, c: GOLD,
-      age: 0, life: T, left: T, beats, next: { type, R: R * Z, s, gain },
+      age: 0, life: T, fuse, next: { type, R: R * Z, s, gain },
     });
   }
 
-  _open(r) {
+  _colours() {
+    const o = [0, 0, 0, 1, 1, 2][Math.floor(Math.random() * 6)];
+    return [0, 1, 2].map((i) => this.pal[(i + o) % 3]);
+  }
+
+  /** A rocket ready to burst for the next kick. */
+  _supply() {
+    const n = ++this.kicks, r = Math.random;
+    const type = n % 8 === 0 ? this._pick([2, 7]) : this._pick([0, 1, 1, 3, 4, 5, 6, 0]);
+    const Z = 112 + r() * 34;
+    this._launch({ type, x: this._spot() * 0.92, y: 0.40 + r() * 0.13, R: 0.25, Z, T: this.climb });
+  }
+
+  /** A kick: the rocket that has climbed longest bursts where it is, now. */
+  _burst(strength, size = 1) {
+    let best = null;
+    for (const s of this.live) {
+      if (s.type === 8 && !s.gone && !s.fuse && s.age / s.life > 0.5 && (!best || s.age / s.life > best.age / best.life)) best = s;
+    }
+    const small = this.sinceOpen < 0.35 ? 0.65 * size : size;
+    this.sinceOpen = 0;
+    if (!best) {
+      // none in the air yet: a low salute over one of the barges
+      const Z = BARGE_Z, i = Math.round(this._spot() * 4);
+      this._open({ end: [i * this.bargeX, CAM_Y + 0.17 * Z, Z], next: { type: 0, R: 0.16 * (0.7 + 0.3 * strength) * size * Z, s: this._colours(), gain: 1.1 } }, 0.6);
+      return;
+    }
+    const q = best.age / best.life, Z = mix(best.pos[2], best.end[2], q);
+    best.end = [mix(best.pos[0], best.end[0], q), Math.max(CAM_Y + 0.24 * Z, mix(best.pos[1], best.end[1], 1 - (1 - q) ** 2)), Z];
+    best.next.R = (0.21 + 0.16 * strength) * small * Z;
+    best.life = best.age;                    // the trail stops here and burns out
+    best.gone = true;
+    this._open(best);
+  }
+
+  _open(r, stars = 1) {
     const { type, R, s, gain } = r.next;
     const K = KIND[type];
     const gold = type === 2 || type === 4;
     const size = Math.sqrt(R / 24);
     const more = type === 3 ? 1 : STARS[this.gl.detail];   // a crossette is a counted pattern
     const shell = {
-      type, seed: this.serial++, pos: r.end, R, age: 0, gain: gain / Math.sqrt(more),
+      type, seed: this.serial++, pos: r.end, R, age: 0.06, gain: gain / Math.sqrt(more),
       life: K.life * mix(0.9, 1.12, Math.random()) * mix(0.85, 1.1, clamp01(size - 0.4)),
-      n: Math.round(K.n * Math.min(1.7, Math.max(0.6, size * size)) * more / 4) * 4,
+      n: Math.round(K.n * Math.min(1.7, Math.max(0.6, size * size)) * more * stars / 4) * 4,
       w: K.w * mix(1, size, 0.6) * r.end[2] / 120,
       a: gold ? [1.0, 0.34, 0.055] : type === 1 ? mix3(s[0], GOLD, 0.35) : s[0], b: s[1], c: s[2],
-      end: [type === 7 ? this.interval || 0.5 : 0.62, 0, 0],
+      end: [type === 7 ? 0.45 : 0.62, 0, 0],
     };
     this.live.push(shell);
     const Z = r.end[2];
+    this.live.push({ type: 13, seed: 1, pos: r.end, a: [1.0, 0.85, 0.65], b: GOLD, c: GOLD, age: 0, life: KIND[13].life, w: KIND[13].w * mix(1, size, 0.6) });
     this.puffs.unshift({ x: r.end[0] / Z, y: (r.end[1] - CAM_Y) / Z, r: R / Z, age: 0, s: Math.random(), q: gold ? 1 : 0.8 });
     if (this.puffs.length > PUFFS) this.puffs.pop();
   }
 
-  _mine(i, R, spread, lean, n, col, col2) {
-    if (this.live.length >= MAX_SHELLS + 6) return;
+  _mine(i, R, spread, lean, n, col, col2, life = KIND[10].life, w = 0) {
+    if (this.live.length >= MAX_SHELLS + 14) return;
     this.live.push({
       type: 10, seed: this.serial++, pos: [(i - (BARGES - 1) / 2) * this.bargeX, 0.9, BARGE_Z], end: [spread, lean, 0],
-      a: col, b: col2, c: GOLD, age: 0, life: KIND[10].life, R, n,
+      a: col, b: col2, c: GOLD, age: 0, life, R, n, w,
     });
+  }
+
+  /** A hi-hat: sparks around the shells that are open, or low over the barges. */
+  _flitter(strength) {
+    const open = this.live.filter((s) => s.type < 8 && s.age > 0.12 && s.age < s.life * 0.8).slice(-3);
+    const s = open.length ? open[this.serial % open.length] : null;
+    const n = Math.round((60 + 110 * this.high) * (0.6 + 0.4 * strength));
+    const at = { type: 11, seed: this.serial++, a: [1, 0.96, 0.88], b: SILVER, c: SILVER, age: 0, life: KIND[11].life, n };
+    if (s) {
+      const r = s.R * (1 - Math.exp(-KIND[s.type].k * s.age)) * 1.05 + 2;
+      this.live.push({ ...at, pos: [s.pos[0], s.pos[1] - 1.2 * s.age * s.age, s.pos[2]], end: [r, r, r] });
+    } else {
+      this.live.push({ ...at, pos: [0, CAM_Y + 0.14 * BARGE_Z, BARGE_Z], end: [this.bargeX * 5.6, 0.10 * BARGE_Z, 6] });
+    }
+  }
+
+  /** The melody's comet: a head that flies across and back, and where it has been. */
+  _write(H, on, dt) {
+    const p = this.pen, T = this.tune;
+    p.x = fract(p.x + dt / 14);                         // seven seconds each way
+    const tri = 1 - Math.abs(p.x * 2 - 1), x = tri * 2 - 1;
+    // while the pitch leaps the pen is lifted: strokes are never joined
+    const leap = Math.abs(H.pitch - (p.was ?? H.pitch)) / dt;
+    p.was = H.pitch;
+    const down = on && H.tone > (p.down ? 0.25 : 0.4) && leap < 3.2;
+    if (down && !p.down) p.y = H.pitch;
+    p.y += (H.pitch - p.y) * (1 - Math.exp(-16 * dt));
+    p.on += ((down ? 1 : 0) - p.on) * (1 - Math.exp(-(down ? 20 : 30) * dt));
+    p.flare = Math.max(H.note * on, p.flare * Math.exp(-5 * dt));
+    const wx = x * 0.43 * this.asp * PEN_Z, wy = CAM_Y + (0.07 + 0.46 * p.y + 0.035 * (1 - x * x)) * PEN_Z;
+    for (let i = 0; i < TUNE; i++) T[i * 4 + 2] += dt;
+    p.t += dt;
+    if (p.t > 0.06 || down !== p.down) {
+      T.copyWithin(4, 0, (TUNE - 1) * 4);
+      p.t = 0;
+    }
+    p.down = down;
+    // the head is always the newest point; a gap is a point without strength
+    T.set([wx, wy, 0, down ? 0.35 + 0.65 * p.on : 0], 0);
+    let any = 0;
+    for (let i = 0; i < TUNE; i++) if (T[i * 4 + 2] < 2) any = Math.max(any, T[i * 4 + 3]);
+    // it has to stand out from open shells
+    const busy = this.live.some((s) => s.type < 8 && s.age < 1);
+    this.trailGain = (this.trailGain ?? 1) + ((busy ? 1.5 : 1) - (this.trailGain ?? 1)) * (1 - Math.exp(-3 * dt));
+    this.trail = any > 0 ? this.trailGain : 0;
   }
 
   _spot() {
@@ -994,45 +1145,13 @@ export class HarborFireworks {
 
   _pick(list) { return list[Math.floor(Math.random() * list.length)]; }
 
-  /** What goes up now to open `ahead` beats later, on beat number n. */
-  _programme(n, ahead, T) {
-    const e = this.energy;
-    const at = { beats: ahead, T };
-    const r = Math.random;
-    if (n % 16 === 0) {
-      // finale: a great willow flanked by chrysanthemums
-      this._launch({ ...at, type: 2, x: (r() - 0.5) * 0.3, y: 0.50, R: 0.36, Z: 105 });
-      for (const s of [-1, 1]) this._launch({ ...at, type: 1, x: s * 0.66, y: 0.42 + r() * 0.06, R: 0.27, Z: 130 });
-    } else if (n % 8 === 0) {
-      this._launch({ ...at, type: 7, x: (r() - 0.5) * 0.5, y: 0.46, R: 0.25, Z: 110 });
-      this._launch({ ...at, type: 4, x: this._spot(), y: 0.38, R: 0.27, Z: 150 });
-    } else if (n % 4 === 0) {
-      const side = r() < 0.5 ? -1 : 1;
-      this._launch({ ...at, type: this._pick([1, 1, 2, 0]), x: side * (0.22 + r() * 0.2), y: 0.45 + r() * 0.06, R: 0.33, Z: 110 });
-      this._launch({ ...at, type: this._pick([5, 3, 0]), x: -side * (0.5 + r() * 0.25), y: 0.34 + r() * 0.1, R: 0.18, Z: 150 });
-    } else if (n % 4 === 2) {
-      const type = this._pick([0, 5, 3, 6]);
-      const y = 0.32 + r() * 0.12;
-      const x = 0.36 + r() * 0.36;
-      this._launch({ ...at, type, x: -x, y, R: 0.19, Z: 140 });
-      this._launch({ ...at, type, x, y, R: 0.19, Z: 140 });
-    } else {
-      this._launch({ ...at, type: this._pick([0, 1, 6, 4, 1, 3]), x: this._spot(), y: 0.28 + r() * 0.26, R: 0.18 + r() * 0.08, Z: 120 + r() * 50 });
-      this._launch({ ...at, type: this._pick([0, 6]), x: this._spot(), y: 0.20 + r() * 0.16, R: 0.09 + r() * 0.04 + 0.03 * e, Z: 190 });
-    }
-  }
-
-  _simulate(audio, dt, spec) {
-    const P = this.ph;
+  _simulate(audio, dt) {
+    const P = this.ph, H = audio.hear;
     const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
     this.bargeX = Math.min(24, (this.asp * BARGE_Z * 0.94) / BARGES);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    let peak = 0;
-    for (let i = 0; i < 110; i++) peak = Math.max(peak, spec[i]);
-    this.gain = ease(this.gain, Math.max(0.22, peak), 6, 0.3);
-    const on = clamp01(peak * 7);
+    const music = !!audio.musicActive, on = music ? 1 : 0;
     this.act = ease(this.act, on, 3, 0.8);
-    this.energy = ease(this.energy, clamp01(this.level * 2.6) * on, 1.5, 0.6);
+    this.high = ease(this.high, H.high * on, 14, 6);
 
     // colour programme: hold, then the next shells carry the new one
     this.show = (this.show + dt / 17) % SHOWS.length;
@@ -1040,71 +1159,70 @@ export class HarborFireworks {
     const nx = SHOWS[(Math.floor(this.show) + 1) % SHOWS.length];
     const m = clamp01((fract(this.show) - 0.8) / 0.2);
 
-    // --- the clock
-    const bi = Math.min(1.2, Math.max(0.28, audio.beatInterval || 0.5));
-    this.interval = bi;
-    const music = on > 0.15;
-    this.sinceBeat += dt;
-    const beat = !!audio.beat && this.sinceBeat > 0.2;
-    if (beat) {
-      this.sinceBeat = 0;
-      this.halfDone = false;
-      this.beats++;
-      this.kick = 1;
-      const ahead = Math.max(2, Math.min(4, Math.round(1.0 / bi)));
-      this._programme(this.beats + ahead, ahead, ahead * bi);
-      // a mine from the outer barges on the bar
-      if (this.beats % 4 === 0) {
-        for (const i of [1, BARGES - 2]) this._mine(i, 21, 0.5, 0, 90, this.pal[0], GOLD);
-      } else if (this.beats % 4 === 2) this._mine((BARGES - 1) / 2, 24, 0.55, 0, 90, this.pal[1], GOLD);
-    } else if (music && this.sinceBeat > Math.max(1.0, bi * 2.2) && (this.idle -= dt) < 0) {
-      this.idle = 0.65;               // beatless passage: keep the sky alive
-      this._programme(1, 0, 1.2);
-    } else if (!music && (this.idle -= dt) < 0) {
-      this.idle = 1.15 + Math.random() * 0.7;   // silence: a few gentle shells
-      this._launch({ type: this._pick([2, 1, 2, 0, 4]), x: this._spot() * 0.85, y: 0.36 + Math.random() * 0.14, R: 0.17 + Math.random() * 0.09, Z: 130, T: 1.5, gain: 0.85 });
+    // --- what was played
+    this.sinceOpen += dt;
+    this.sinceDrop += dt;
+    for (let i = 0; i < 6; i += 2) this.slam[i] += dt;
+    for (let i = 1; i < 6; i += 2) if (this.slam[i - 1] > 0.9) this.slam[i] = 0;
+    // a snare or a hat alone is sometimes taken for a kick: without any low end
+    // around it, a hit opens a smaller shell
+    const heavy = clamp01((H.low - 0.35) / 0.25);
+    if (H.kick) {
+      // a rocket is ready after half its climb; slow drums get slower ones
+      const gap = Math.min(1.5, this.sinceKick);
+      this.climb = mix(this.climb || 1.6, Math.min(2.4, Math.max(1.5, gap * 1.8)), 0.4);
+      this.sinceKick = 0;
+      const many = this.sinceOpen < 0.19;    // faster than that, hits only shake the water
+      if (!many) this._burst(H.kick, 0.55 + 0.45 * heavy);
+      this.slamAt = (this.slamAt + 2) % 6;
+      this.slam[this.slamAt] = 0;
+      this.slam[this.slamAt + 1] = (many ? 1.2 : 0.9) * (0.4 + 0.6 * H.kick) * (0.4 + 0.6 * heavy);
+      const aloft = this.live.filter((s) => s.type === 8 && !s.gone).length;
+      if (aloft < 6) this._supply();
+    } else this.sinceKick += dt;
+    if (H.drop && this.sinceDrop > 8) {
+      this.sinceDrop = 0;
+      const at = (type, x, y, R, Z) => this._open({ end: [x * this.asp * 0.5 * Z, CAM_Y + y * Z, Z], next: { type, R: R * Z, s: this._colours(), gain: 1 } });
+      at(2, 0, 0.47, 0.38, 105);
+      at(1, -0.62, 0.40, 0.27, 130);
+      at(1, 0.62, 0.40, 0.27, 130);
+      for (let i = 0; i < BARGES; i++) this._mine(i, 42, 0.45, (i / (BARGES - 1) - 0.5) * 0.9, 48, this.pal[i % 2], GOLD);
     }
-    // half beats: comets sweep along the barges
-    if (music && !this.halfDone && this.sinceBeat > bi * 0.5) {
-      this.halfDone = true;
-      const i = (this.beats * 3) % BARGES;
-      const hi = clamp01((audio.treb || 0) * 3);
-      this._mine(i, 19 + 10 * hi, 0.75, (i / (BARGES - 1) - 0.5) * -0.5, 7, this.pal[2], this.pal[2]);
-      this._mine(BARGES - 1 - i, 19 + 10 * hi, 0.75, (i / (BARGES - 1) - 0.5) * 0.5, 7, this.pal[2], this.pal[2]);
+    if (H.snare) {
+      // blades of silver, low over the water, by turns inwards and outwards
+      this.blade = 1 - this.blade;
+      const R = (120 + 45 * H.snare) * Math.min(1, this.asp / 1.6);
+      for (const s of [-1, 1]) {
+        const i = this.blade ? (BARGES - 1) / 2 + s * 5 : (BARGES - 1) / 2 + s;
+        this._mine(i, R, 0.20, (this.blade ? -s : s) * 1.27, 64, SILVER, SILVER, 0.42, 0.18);
+      }
     }
-    this.kick *= Math.exp(-5 * dt);
+    if (H.hat && this.live.reduce((n, s) => n + (s.type === 11), 0) < 6) this._flitter(H.hat);
+    this._write(H, on, dt);
+
+    // the bass line: most of them live below 150 Hz, which is 0.7 up the scale.
+    // Noise reaches down there too, but has no lasting weight
+    const weight = H.bass * on * heavy;
+    this.jet[0] = ease(this.jet[0], Math.max(weight, 0.06 + 0.03 * Math.sin(P.tw)), H.kickEnv > 0.4 ? 4 : 9, 4);
+    this.jet[1] = ease(this.jet[1], clamp01(H.bassPitch / 0.65), 9, 9);
+
+    // --- nobody drumming: shells on their own fuses
+    if ((!music || this.sinceKick > 4.2) && (this.idle -= dt) < 0) {
+      this.idle = 1.15 + Math.random() * 0.7;
+      this._launch({ type: this._pick([2, 1, 2, 0, 4]), x: this._spot() * 0.85, y: 0.36 + Math.random() * 0.14, R: 0.17 + Math.random() * 0.09, Z: 130, T: 1.5, gain: music ? 0.5 : 0.85, fuse: true });
+    }
 
     // --- flight
-    const phase = clamp01(audio.beatPhase || 0);
     const opened = [];
     for (const s of this.live) {
-      if (s.type !== 8) { s.age += dt; continue; }
-      if (s.gone) { s.age += dt; continue; }
-      let left = s.left - dt;
-      if (s.beats > 0) {
-        if (beat && s.age > 0) s.beats--;
-        const due = (s.beats - phase) * bi;
-        // follow the beat clock; the climb is slowest at the top, where the
-        // corrections happen, so they cannot be seen
-        const ticking = music && this.sinceBeat < bi * 1.35;   // else coast on time alone
-        left = s.beats > 0 && ticking ? left + (due - left) * (1 - Math.exp(-10 * dt)) : left;
-        if (s.beats === 0) left = 0;
-        else if (left <= 0) left = ticking ? 0.0005 : 0;
+      s.age += dt;
+      if (s.type === 8 && !s.gone && s.age >= s.life) {
+        s.gone = true;                       // unclaimed rockets simply burn out
+        if (s.fuse) opened.push(s);
       }
-      s.left = left;
-      s.age = Math.max(s.age, s.life - left);
-      if (left <= 0) { s.gone = true; s.age = s.life + 0.001; opened.push(s); }
     }
     for (const r of opened) this._open(r);
-    this.live = this.live.filter((s) => s.age < s.life * 1.1 + (s.type === 8 ? 0.7 : 1.5));
-
-    for (let i = 0; i < BARGES; i++) {
-      const c = Math.abs(i - (BARGES - 1) / 2) / ((BARGES - 1) / 2);   // bass in the middle
-      let sum = 0;
-      for (let j = 0; j < 12; j++) sum += spec[Math.min(127, 1 + Math.floor(c * 88) + j)];
-      const idle = 0.13 + 0.06 * Math.sin(P.tw * 1.0 + i * 1.1);
-      this.lv[i] = ease(this.lv[i], Math.max(idle, clamp01((sum / 12 / this.gain) * 1.15) * on * (0.72 + 0.4 * this.kick)), 13, 4.5);
-    }
+    this.live = this.live.filter((s) => s.age < s.life * 1.1 + (s.type === 8 ? 0.7 : s.type === 10 ? 0.8 : s.type > 10 ? 0.12 : 1.5));
 
     // --- slow phases, all wrapped where the noise tile wraps
     P.fountain = fract(P.fountain + dt * 0.72);
@@ -1118,7 +1236,7 @@ export class HarborFireworks {
     this.bank = ease(this.bank, 0.42 + 0.35 * this.act, 0.2, 0.1);
     const lit = [];
     for (const s of this.live) {
-      if (s.type >= 8 && s.type !== 10) continue;
+      if (s.type >= 8 && s.type !== 10) continue;          // rockets and sparks light nothing
       const Z = s.pos[2];
       const t = s.age / s.life;
       if (t > 1.15) continue;
@@ -1150,7 +1268,7 @@ export class HarborFireworks {
         L[j + 3] += c[j] * (0.2 + rt * 0.8) * big * 0.12;
       }
     });
-    for (let j = 0; j < 6; j++) this.amb[j] = ease(this.amb[j], L[j], 12, 5);
+    for (let j = 0; j < 6; j++) this.amb[j] = ease(this.amb[j], CEIL * (1 - Math.exp(-L[j] / CEIL)), 7, 5);
     const A = this.amb;
 
     this.uPuff.fill(0);
@@ -1170,7 +1288,7 @@ export class HarborFireworks {
       uAmb: [(A[0] + A[3]) * 0.5 * 0.07 + 0.006, (A[1] + A[4]) * 0.5 * 0.07 + 0.006, (A[2] + A[5]) * 0.5 * 0.07 + 0.018],
       uAmbL: A.slice(0, 3), uAmbR: A.slice(3, 6),
       uC0: c0, uC1: c1, uFC: [...c0, ...c1],
-      uPan: camX / 130, uTw: P.tw, uKick: this.kick * this.act, uLive: this.act,
+      uPan: camX / 130, uTw: P.tw, uHigh: this.high, uSlam: this.slam,
       uCam: [camX, CAM_Y, 1],
       uWave: P.w.slice(0, 4), uWave2: [P.w[4], P.w[5], 0, 0],
       uBargeX: this.bargeX,

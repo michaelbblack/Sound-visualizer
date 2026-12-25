@@ -44,6 +44,26 @@ import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
  * Anything measured in pixels or mip levels is corrected by `uPx`, the size
  * drawn relative to the standard one, so it covers the same part of the screen.
  *
+ * THE VOICES. The clip belongs to the beat grid; the room around it plays the
+ * instruments (audio.hear), each in its own way, never as one brightness:
+ *            LED stage                TV wall                  neon street
+ *   kick     the lit part of every    the small sets lunge     a pressure front runs
+ *            tube shoots up from the  out of the wall, those   down the wet street and
+ *            floor, bursting from     round the big set first  knocks the signs back
+ *            behind the screen; the
+ *            speakers are thrown out
+ *   bass     floor beams hold a fan:  a row of sets at the     a band of lit storeys
+ *            flat for low notes,      note's height goes live  on both sides, at the
+ *            upright for high ones                             height of the note
+ *   snare    lasers scissor open at   sets on one side cut to  signs on one side strike
+ *            the screen's corners     snow, then to a new cue  and change characters
+ *   hi-hat   lenses sparkle           blips on the tubes       raindrops flash
+ *   melody   heads tilt with pitch,   scopes draw the note,    a bead climbs the
+ *            a cursor on the riser    a needle on the dial     billboard's side tubes
+ *   drop     sparks and CO2           the whole wall in sync   shops relight in a row
+ * Nothing covers, bends or brightens the clip itself. The beat counter only
+ * cuts the camera, and stands in, faintly, when no kick is heard for a while.
+ *
  * Without WebGL2 the picture sits on a soft, full-screen wash of its own
  * colours instead.
  *
@@ -115,12 +135,21 @@ uniform vec3 uEye;          // mirrored below the floor in the reflection pass
 uniform float uFlip;        // -1 while drawing the reflection
 uniform vec4 uPic;          // picture centre xy, half size
 uniform float uCurve;       // z = uCurve * x^2
-uniform float uTime, uKick, uBass, uMid, uTreb, uLevel, uGlitch, uBeats;
+uniform float uTime, uStyle;  // seconds; venue
+uniform vec2 uKicks[6];     // the last kicks, newest first: age, strength
+uniform vec2 uBass;         // weight of the bass line, height of its note
+uniform vec4 uLead;         // melody: pitch, pitch a moment ago, clearness, energy of the last note
+uniform float uNote;        // pitch at which that note began
+uniform vec4 uSnare;        // age, strength, side (-1 or 1), 0
+uniform vec2 uSnareN;       // snares so far on the left, on the right
+uniform vec2 uHat;          // energy, count
+uniform float uHigh;        // how much there is up there
+uniform float uDrop;        // seconds since the low end came back
 uniform vec3 uColA, uColB, uColC;
 uniform float uFine;        // detail tier, eased: 0 reduced .. 3 ultra
 uniform float uPx;          // pixels per standard pixel
 uniform float uSuper;       // pixels per display pixel, at least 1: fine grids fade by what the display can show
-uniform sampler2D uTex, uGlow, uAudio;
+uniform sampler2D uTex, uGlow;
 float hash(float n) { return fract(sin(mod(n, 971.0) * 12.9898) * 43758.547); }
 float hash2(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -139,7 +168,31 @@ vec3 accent(float k) {
   vec3 b = p < 0.42 ? uColA : (p < 0.80 ? uColB : uColC);
   return mix(b, h, 0.72 * smoothstep(0.3, 0.75, s));
 }
-float band(float x) { return texture(uAudio, vec2(clamp(x, 0.01, 0.97), 0.25)).r; }
+// the kick, lag seconds after it was struck: there at once, gone in body seconds
+float kickAt(float lag, float body) {
+  float s = 0.0;
+  for (int i = 0; i < 6; i++) {
+    float a = uKicks[i].x - lag;
+    if (a >= 0.0) s = max(s, uKicks[i].y * pow(max(1.0 - a / body, 0.0), 1.4));
+  }
+  return s;
+}
+// how hard the street is lifted at z by the fronts now rolling from the billboard to the camera
+float front(float z) {
+  float s = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float a = uKicks[i].x, d = z - 1.0 - a * 60.0;
+    if (a < 0.45) s += uKicks[i].y * exp(-d * d * 0.07) * fallstep(0.45, 0.30, a);
+  }
+  return min(s, 1.2);
+}
+vec3 pitchCol(float p) { return p < 0.5 ? mix(uColC, uColB, p * 2.0) : mix(uColB, uColA, p * 2.0 - 1.0); }
+// one light at the melody's pitch, x 0..1, its short tail, and what the last note left behind
+float cursor(float x, float w) {
+  float d = abs(x - uLead.x), t = clamp((x - uLead.y) / (abs(uLead.x - uLead.y) < 1e-3 ? 1e-3 : uLead.x - uLead.y), 0.0, 1.0);
+  float in_ = step(min(uLead.x, uLead.y), x) * step(x, max(uLead.x, uLead.y));
+  return (fallstep(w * 1.4, w * 0.6, d) + 0.22 * exp(-d / (w * 2.0)) + 0.35 * t * t * in_) * uLead.z + 0.30 * fallstep(w * 1.4, w * 0.6, abs(x - uNote)) * uLead.w;
+}
 `;
 
 const NOISE = `
@@ -180,6 +233,8 @@ out vec3 vW, vL;
 flat out vec3 vHalf, vNx, vNy, vNz;
 flat out vec4 vP;           // material, parameters
 flat out int vFace;
+flat out float vKick;       // the kick as it reaches this box
+flat out vec2 vCtr;
 void main() {
   int f = gl_VertexID / 6, c = gl_VertexID % 6;
   vec2 q = vec2(c == 1 || c == 2 || c == 4 ? 1.0 : -1.0, c == 2 || c == 4 || c == 5 ? 1.0 : -1.0);
@@ -190,6 +245,31 @@ void main() {
   float mn = iC.w > 0.5 && (iC.w < 1.5 || (iC.w > 7.5 && iC.w < 8.5)) ? 0.0006 * length(uEye - iC.xyz) : 0.0;
   float gx = max(1.0, mn / max(length(iX.xyz), 1e-4)), gz = max(1.0, mn / max(length(iZ.xyz), 1e-4));
   vW = iC.xyz + iX.xyz * l.x * gx + iY.xyz * l.y + iZ.xyz * l.z * gz;
+  vCtr = iC.xy;
+  vKick = 0.0;
+  int m = int(iC.w + 0.5);
+  if (uStyle < 0.5) {
+    // it bursts from behind the screen outwards
+    if (m == 2) vKick = kickAt(max(abs(iC.x) - uPic.z, 0.0) * 0.03, 0.35);
+    if (m == 2) vW += iX.xyz * l.x * vKick;
+    // the speakers and the relay screens are thrown at the crowd
+    if (m == 4) vW += normalize(iZ.xyz) * 0.45 * kickAt(0.0, 0.30);
+    if (m == 5) vW += vec3(sign(iC.x) * 0.10, 0.0, 0.8) * kickAt(0.03, 0.35);
+  } else if (uStyle < 1.5) {
+    // a small set's fraction of the material number is how far it may travel
+    if (m == 20 && fract(iC.w) > 0.01) vW += normalize(iZ.xyz) * 3.0 * fract(iC.w) * kickAt(0.012 * max(length(iC.xy - uPic.xy) - uPic.z, 0.0), 0.35);
+  } else if ((m == 6 || m == 8) && abs(iC.x) > uPic.z + 0.6) {
+    vW.y += 0.90 * front(vW.z);           // awnings and their tubes ride along
+  } else if (m == 9 && length(iX.xyz) > 0.15) {
+    // signs swing back as the front passes; machines on the pavement hop
+    for (int i = 0; i < 6; i++) {
+      float a = uKicks[i].x - max(iC.z, 0.0) / 60.0;
+      if (a < 0.0 || a > 0.6) continue;
+      float sw = uKicks[i].y * exp(-6.0 * a) * (0.5 - 0.5 * cos(34.0 * a)), k = 0.5 - 0.5 * l.y;
+      if (iC.y < 1.5) vW.y += 0.40 * sw;
+      else vW += vec3(sign(iC.x) * 1.05, 0.0, 0.60) * sw * k;
+    }
+  }
   vL = l;
   vHalf = max(vec3(length(iX.xyz), length(iY.xyz), length(iZ.xyz)), 1e-4);
   vNx = iX.xyz / vHalf.x; vNy = iY.xyz / vHalf.y; vNz = iZ.xyz / vHalf.z;
@@ -235,6 +315,8 @@ in vec3 vW, vL;
 flat in vec3 vHalf, vNx, vNy, vNz;
 flat in vec4 vP;
 flat in int vFace;
+flat in float vKick;
+flat in vec2 vCtr;
 uniform vec2 uRes;
 uniform sampler2D uRefl, uHist;
 uniform float uHistNow, uHistRow;   // newest frame; height of one frame in texels
@@ -250,20 +332,29 @@ vec3 steel(vec3 V, vec3 tint, float rough) {
   vec3 c = tint * picLight(vW, n) * 1.6;
   c += (0.3 + 0.7 * tint) * picSpec(vW, r, rough) * 0.8;
   float up = 0.5 + 0.5 * n.y;
-  c += tint * (accent(floor(vW.x * 0.15) + 2.0) * (0.10 + 0.35 * uKick) * up + uColA * 0.05);
+  c += tint * (accent(floor(vW.x * 0.15) + 2.0) * 0.18 * up + uColA * 0.05);
   c += tint * pow(max(r.y, 0.0), 6.0) * mix(uColB, vec3(1.0), 0.4) * 0.35;
   return c;
 }
-// a column of LEDs that fills with one band of the spectrum
-vec3 meter(float v, float b, vec3 col, float cells, float across) {
-  float lv = 0.05 + 1.05 * band(b);
+// a column of LEDs lit from the floor up to lv: the top moves, the light does not pulse
+vec3 meter(float v, float lv, vec3 col, float cells, float across) {
   float w = fwidth(v * cells);
   float c = abs(fract(v * cells) - 0.5);
   float dash = mix(fallstep(0.46, 0.46 - max(w, 0.02), c), 0.8, smoothstep(0.3, 0.9, w));
   float cell = (floor(v * cells) + 0.5) / cells;
   float on = fallstep(lv + 0.03, lv - 0.03, cell);
   float tip = fallstep(0.09, 0.0, abs(cell - lv));
-  return (col * (0.035 + 1.25 * on * (0.45 + 0.55 * cell)) + mix(col, vec3(1.0), 0.35) * tip * 1.2) * dash * across;
+  return (col * (0.05 + 0.80 * on) + mix(col, vec3(1.0), 0.35) * tip * 0.9) * dash * across;
+}
+// a riser face: dark but for its foot and the melody's cursor, mirrored about the middle
+vec3 fascia(float hx, float per) {
+  float x = abs(vL.x), n = floor(hx * per), f = abs(fract(x * n) - 0.5), wx = fwidth(x * n);
+  float ac = mix(fallstep(0.42, 0.42 - max(wx, 0.05), f), 0.75, smoothstep(0.4, 1.0, wx));
+  float v = vL.y * 0.5 + 0.5, w = fwidth(v * 4.0), c = abs(fract(v * 4.0) - 0.5);
+  float dash = mix(fallstep(0.46, 0.46 - max(w, 0.02), c), 0.8, smoothstep(0.3, 0.9, w));
+  vec3 col = mix(accent(vP.y), accent(vP.y + 1.0), x);
+  float k = cursor((floor(x * n) + 0.5) / n, max(0.03, 0.6 / n));
+  return (col * (0.06 + 0.30 * fallstep(0.26, 0.24, v)) + mix(pitchCol(uLead.x), vec3(1.0), 0.25) * 2.4 * k) * dash * ac;
 }
 // wet floor: ripples bend a planar reflection that softens with roughness
 vec3 wet(vec3 V, vec3 base, float puddle, vec2 rip, float dist) {
@@ -296,7 +387,7 @@ vec3 sky(vec3 rd) {
   vec3 c = mix(uColA, uColB, az) * (0.05 + 0.46 * n * n) * exp(-y * 1.1);
   c += vec3(0.010, 0.014, 0.035);
   c += textureLod(uGlow, vec2(az, 0.75), 0.0).rgb * 0.30 * exp(-y * 2.2) * (0.4 + n);
-  return c * (0.75 + 0.5 * uLevel);
+  return c;
 }`;
 const MAT_FEST = `
 vec3 leds(vec2 uv, vec2 cells) {           // uv 0..1 over the panel
@@ -329,16 +420,27 @@ vec3 material(vec3 V) {
     float pud = smoothstep(0.42, 0.60, fbmD(vec3(p * 0.42, 3.0), w * 0.42));
     vec2 e = vec2(0.05, 0.0);
     float h = vnoise(vec3(p * 2.6, uTime * 0.9));
-    vec2 rip = vec2(vnoise(vec3((p + e.xy) * 2.6, uTime * 0.9)) - h, vnoise(vec3((p + e.yx) * 2.6, uTime * 0.9)) - h) * (1.6 + 3.5 * uKick);
+    vec2 rip = vec2(vnoise(vec3((p + e.xy) * 2.6, uTime * 0.9)) - h, vnoise(vec3((p + e.yx) * 2.6, uTime * 0.9)) - h) * 1.6;
+    // and the subs send rings through the water on the deck
+    for (int i = 0; i < 4; i++) {
+      float a = uKicks[i].x;
+      if (a > 0.45) continue;
+      vec2 c = vec2(abs(p.x) - uPic.z - 2.0, p.y - 4.0);
+      float l = length(c), d = l - 0.5 - a * 24.0;
+      rip += vec2(sign(p.x) * c.x, c.y) / max(l, 0.1) * sin(d * 2.4) * exp(-d * d * 0.35) * uKicks[i].y * fallstep(0.45, 0.2, a) * 2.6;
+    }
     float scuff = 1.0 + 0.9 * grain(p * vec2(6.0, 48.0), w * 48.0) + 0.7 * grain(p * 27.0 + 5.0, w * 27.0);
     rip *= scuff;
-    vec3 c = wet(V, vec3(0.055) * (0.7 + 0.6 * hash2(floor(p / vec2(2.4, 1.2)))) * scuff, pud, rip, dist);
+    // the bass beams wash the deck: far out for low notes, close in for high ones
+    vec2 q = (vec2(abs(p.x), p.y) - vec2(uPic.z + mix(5.0, 0.5, uBass.y), 6.0)) / vec2(2.6, 4.5);
+    vec3 pool = mix(accent(1.5), vec3(1.0), 0.15) * exp(-dot(q, q)) * uBass.x * 0.42 * (0.55 + 0.6 * vnoise(vec3(p * 2.0 + rip * 0.4, uTime * 0.4)));
+    vec3 c = pool + wet(V, vec3(0.055) * (0.7 + 0.6 * hash2(floor(p / vec2(2.4, 1.2)))) * scuff, pud, rip, dist);
     return c * (1.0 - 0.6 * seam);
   }
   if (m == 1) return steel(V, vec3(0.42, 0.44, 0.50), 4.0);
-  if (m == 2) {                            // light tube, spectrum meter
+  if (m == 2) {                            // light tube: the kick's height
     float a = vFace < 4 ? 1.0 : 0.3;
-    return meter(vL.y * 0.5 + 0.5, vP.y, accent(vP.z), floor(vHalf.y * 5.0), a) * vP.w;
+    return meter(vL.y * 0.5 + 0.5, 0.15 + 0.88 * vKick, accent(vP.z), floor(vHalf.y * 5.0), a) * vP.w;
   }
   if (m == 4) {                            // line array cabinet
     vec2 q = vFace < 2 ? vL.xy * vHalf.xy : vL.zy * vHalf.zy;
@@ -358,8 +460,8 @@ vec3 material(vec3 V) {
       al += 0.30 * fallstep(0.03, 0.01, abs(l - R));
     }
     vec3 c = al * picLight(vW, nn) * 2.6 + picSpec(vW, reflect(-V, nn), 4.0) * 0.10;
-    c += al * (uColB * max(nn.x, 0.0) + uColA * max(-nn.x, 0.0) + accent(1.0) * max(nn.y, 0.0)) * (0.5 + 0.9 * uKick);
-    c += accent(1.0) * (0.02 + 0.05 * uKick) * (0.5 + 0.5 * N.y);
+    c += al * (uColB * max(nn.x, 0.0) + uColA * max(-nn.x, 0.0) + accent(1.0) * max(nn.y, 0.0)) * 0.75;
+    c += accent(1.0) * 0.035 * (0.5 + 0.5 * N.y);
     float edge = smoothstep(0.90, 0.97, abs(vL.y));
     return c * (1.0 - 0.7 * edge) + uColA * 0.012;
   }
@@ -370,14 +472,11 @@ vec3 material(vec3 V) {
     float e = fallstep(0.03, 0.0, abs(d - 0.05));
     float rows = 76.0;
     vec3 c = leds(q / (2.0 * (vHalf.xy - 0.10)) + 0.5, vec2(floor(rows * vHalf.x / vHalf.y), rows)) * 1.15;
-    return mix(c, accent(vP.y) * e * (0.5 + 1.6 * uKick), step(0.0, d));
+    return mix(c, accent(vP.y) * e * 0.8, step(0.0, d));
   }
-  if (m == 7) {                            // riser fascia: the spectrum, mirrored about the middle
+  if (m == 7) {
     if (vFace != 0) return vec3(0.05) * picLight(vW, N) * 3.0 + picSpec(vW, reflect(-V, N), 4.0) * 0.12;
-    float x = abs(vL.x), n = floor(vHalf.x * 5.0);
-    float id = floor(x * n), f = abs(fract(x * n) - 0.5), wx = fwidth(x * n);
-    float ac = mix(fallstep(0.42, 0.42 - max(wx, 0.05), f), 0.75, smoothstep(0.4, 1.0, wx));
-    return meter(vL.y * 0.5 + 0.5, 0.03 + 0.8 * id / n, mix(accent(vP.y), accent(vP.y + 1.0), x), 4.0, ac) * 0.9;
+    return fascia(vHalf.x, 5.0);
   }
   // black cabinet with a hint of the picture on its lacquer
   vec3 c = vec3(0.07) * picLight(vW, N) * 2.0 + picSpec(vW, reflect(-V, N), 4.0) * 0.10;
@@ -405,38 +504,53 @@ vec3 program(vec2 uv, float seed, float mode, float tint, float asp) {
   // the bulge reaches past the edge of the signal: hold it, or the vertical
   // roll below would wrap in a sliver of the opposite edge
   vec2 q = vec2(uv.x, clamp(uv.y, 0.002, 0.998)) - 0.5;
-  // beat glitch: some sets lose vertical hold
-  float gl = step(0.62, hash(seed + floor(uBeats))) * uGlitch;
-  q.y = mod(q.y + gl * gl * 0.7 + 0.5, 1.0) - 0.5;
-  q.x += gl * 0.10 * (hash(floor(uv.y * 14.0) + floor(uTime * 20.0)) - 0.5);
+  // snare: a third of the sets on one side drop to snow and come back on another cue
+  float nth = vCtr.x < 0.0 ? uSnareN.x : uSnareN.y;
+  float cue = step(0.5, nth) * step(hash(seed * 1.7 + nth * 3.3), 0.42);
+  if (cue > 0.5 && uSnare.x < 0.10 && uSnare.z * vCtr.x > 0.0) mode = 9.0;
+  // bass: the sets at the height of the note show the clip live; after a drop, all of them
+  float row = fallstep(1.9, 1.4, abs(vCtr.y - mix(1.0, 12.0, uBass.y))) * smoothstep(0.15, 0.45, uBass.x);
+  bool live = (row > 0.5 || uDrop < 1.2) && (mode < 6.0 || mode >= 7.0) && mode < 8.5;
+  if (live) { mode = 0.0; tint = 0.0; }
+  float gain = mix(1.0, 1.25, row) * mix(0.75, 1.0, max(row, fallstep(0.45, 0.15, uBass.x)));
   vec3 c;
   if (mode < 6.0) {
     vec2 s = asp > pa ? vec2(1.0, pa / asp) : vec2(asp / pa, 1.0);   // cover
     if (mode >= 3.0 && mode < 4.0) s *= 0.55;                        // zoom
     if (mode >= 2.0 && mode < 3.0) q.x = -q.x;
     vec2 off = mode >= 3.0 && mode < 4.0 ? vec2(0.18 * sin(uTime * 0.3 + seed), 0.12) : vec2(0.0);
-    c = hist(q * s + 0.5 + off * (1.0 - s), 1.0 + floor(hash(seed + 3.0) * 13.0), s.y);
+    c = hist(q * s + 0.5 + off * (1.0 - s), live ? 0.0 : 1.0 + floor(hash(seed + 3.0 + cue * nth) * 13.0), s.y);
     float y = dot(c, vec3(0.3, 0.59, 0.11));
     if (tint > 0.5) {
       vec3 k = tint < 1.5 ? vec3(0.25, 1.0, 0.45) : (tint < 2.5 ? vec3(1.0, 0.55, 0.14) : (tint < 3.5 ? vec3(0.35, 0.62, 1.0) : vec3(1.0, 0.25, 0.55)));
       c = k * pow(y, 0.8) * 1.5 + k * 0.02;
     }
   } else if (mode < 7.0) {                 // oscilloscope
-    float v = texture(uAudio, vec2(uv.x * 0.9 + 0.05, 0.75)).r - 0.5;
-    float d = abs(q.y - v * 1.1);
+    // the melody: higher notes, more cycles; clearer notes, taller ones
+    float ph = q.x * 6.2832 * (1.5 + 9.0 * uLead.x) + uTime * 5.0;
+    float v = 0.36 * uLead.z * sin(ph) * (1.0 - 1.2 * q.x * q.x) + 0.012 * sin(q.x * 30.0 + uTime * 7.0);
+    float d = abs(q.y - v) / sqrt(1.0 + pow(0.36 * uLead.z * cos(ph) * 6.2832 * (1.5 + 9.0 * uLead.x), 2.0) * 0.5);
     vec3 k = tint < 2.0 ? vec3(0.3, 1.0, 0.5) : vec3(1.0, 0.6, 0.2);
     vec2 g = abs(fract(uv * vec2(8.0, 6.0)) - 0.5);
     c = k * (0.03 + 0.05 * smoothstep(0.46, 0.5, max(g.x, g.y)) + 1.6 * fallstep(0.035, 0.0, d) + 0.25 * exp(-d * 14.0));
-  } else if (mode < 8.0) {                 // spectrum
+  } else if (mode < 8.5) {                 // tuner: one column at the note
     float n = 14.0, id = floor(uv.x * n);
-    float b = band(0.04 + 0.78 * id / n);
+    float b = 0.06 + 0.85 * min(1.0, cursor((id + 0.5) / n, 0.05));
     float on = step(uv.y, 0.06 + 0.9 * b) * fallstep(0.5, 0.36, abs(fract(uv.x * n) - 0.5)) * fallstep(0.5, 0.34, abs(fract(uv.y * 16.0) - 0.5));
     c = mix(uColA, uColB, uv.y) * (0.04 + 1.5 * on);
   } else {                                 // between stations
     float s = hash2(floor(uv * vec2(110.0, 90.0)) + floor(uTime * 24.0) * 7.0);
     float k = clamp(uFine - 1.0, 0.0, 1.0) * fallstep(0.7, 0.4, gPx * 180.0);
     if (k > 0.01) s = mix(s, hash2(floor(uv * vec2(260.0, 180.0)) + floor(uTime * 24.0) * 5.0), k * 0.6);
-    c = vec3(0.75, 0.85, 1.0) * s * s * (0.18 + 0.12 * sin(uv.y * 9.0 - uTime * 4.0));
+    // no brighter or darker than the clip it interrupts
+    vec3 m = textureLod(uTex, vec2(0.5), 12.0).rgb;
+    c = vec3(0.85, 0.95, 1.1) * s * s * 3.6 * dot(m * m, vec3(0.3, 0.59, 0.11)) * (1.0 + 0.4 * sin(uv.y * 9.0 - uTime * 4.0));
+  }
+  c *= gain;
+  // hi-hat: a pinprick of light on every sixth set
+  if (uHat.x > 0.02 && hash(seed * 2.3 + uHat.y * 1.7) < 0.28) {
+    vec2 at = (uv - 0.2 - 0.6 * vec2(hash(seed + uHat.y), hash(seed + uHat.y + 5.0))) * vec2(asp, 1.0);
+    c += vec3(0.9, 0.95, 1.0) * uHat.x * (4.0 * fallstep(0.095, 0.04, length(at)) + 0.8 * exp(-length(at) * 9.0));
   }
   return c;
 }
@@ -461,7 +575,7 @@ vec3 material(vec3 V) {
   }
   if (m == 1) return steel(V, vec3(0.55, 0.52, 0.48), 3.0);
   float s = vP.y;
-  vec3 spill = accent(s * 7.0) * (0.02 + 0.03 * uKick);
+  vec3 spill = accent(s * 7.0) * 0.03;
   if (m == 3) {                            // shelving between the sets
     vec3 c = vec3(0.05, 0.045, 0.05) * picLight(vW, N) * 2.0;
     return c + spill * 0.2;
@@ -498,25 +612,25 @@ vec3 material(vec3 V) {
     c += own * 0.35 * fallstep(0.32, 0.0, d);
     // brass trim
     float tr = fallstep(0.035, 0.012, abs(d - 0.36)) + fallstep(0.035, 0.012, abs(box2(vL.xy * h, h - 0.12) + 0.05));
-    c = mix(c, vec3(1.0, 0.72, 0.36) * (0.10 + own * 0.9 + 0.12 * uKick), clamp(tr, 0.0, 1.0));
+    c = mix(c, vec3(1.0, 0.72, 0.36) * (0.10 + own * 0.9 + 0.05), clamp(tr, 0.0, 1.0));
     // lower fascia: speaker cloth, a tuning dial and knobs
     float fy = vW.y - (uPic.y - a.y) + 0.36;
     if (fy < 0.0) {
       vec2 k = vec2(vL.x * h.x, fy + 0.52);
       float cl = box2(k, vec2(h.x * 0.56, 0.26)) - 0.04;
       if (cl < 0.0) {
-        float n2 = floor(h.x * 0.6 * 6.0);
-        float x = k.x / (h.x * 0.6);
-        float id = floor(abs(x) * n2), b = band(0.03 + 0.8 * id / n2);
-        float on = fallstep(0.02, -0.02, abs(k.y) - 0.02 - 0.22 * b) * fallstep(0.5, 0.3, abs(fract(abs(x) * n2) - 0.5));
-        c = vec3(0.02, 0.015, 0.012) + vec3(1.0, 0.50, 0.14) * on * (0.6 + b) ;
+        // the dial: a scale, and a needle at the melody's pitch
+        float x = k.x / (h.x * 0.56), n2 = 24.0, tk = abs(fract((x * 0.5 + 0.5) * n2) - 0.5) * h.x * 1.12 / n2;
+        float scale = fallstep(0.022, 0.008, 0.5 * h.x * 1.12 / n2 - tk) * fallstep(0.02, 0.0, abs(k.y + 0.17) - 0.05);
+        float nd = cursor(x * 0.5 + 0.5, 0.018) * fallstep(0.24, 0.20, abs(k.y));
+        c = vec3(0.045, 0.030, 0.020) + vec3(1.0, 0.50, 0.14) * (0.35 * scale + 0.04 * exp(-k.y * k.y * 30.0)) + mix(vec3(1.0, 0.50, 0.14), vec3(1.0), 0.3) * nd * 2.0;
       }
       for (int i = 0; i < 4; i++) {
         float sx = i < 2 ? -1.0 : 1.0;
         vec2 r = k - vec2(sx * h.x * (0.70 + 0.16 * float(i % 2)), 0.0);
         float l = length(r), R = 0.23;
         if (l < R) {
-          float an = 0.7 * float(i) + 2.0 * (band(0.05 + 0.2 * float(i)) - 0.3);
+          float an = 0.7 * float(i) + 2.4 * (i % 2 == 0 ? uBass.y : uLead.x);
           vec2 dr = vec2(sin(an), cos(an));
           float mark = fallstep(0.03, 0.01, abs(dot(r, vec2(dr.y, -dr.x)))) * step(0.05, dot(r, dr));
           float rim = smoothstep(R - 0.05, R - 0.01, l);
@@ -609,6 +723,7 @@ vec3 neon(float d, vec3 c, float w) {      // white-hot core, coloured halo
   return mix(c, vec3(1.0), 0.30) * fallstep(w + px, w * 0.4, d) * 1.7 + c * 0.45 * exp(-d / (w * 2.6)) + c * 0.12 * exp(-d / (w * 9.0));
 }
 vec3 facade(vec2 p, vec3 V, vec3 N, vec3 T, float s) {
+  p.y -= 0.90 * front(vW.z);            // the kick lifts the walls as it passes
   p.y = max(p.y, 0.03);
   float shop = step(p.y, 3.3);
   vec2 cs = shop > 0.5 ? vec2(3.0, 3.3) : (hash(s + 5.0) < 0.5 ? vec2(1.25, 1.7) : vec2(2.0, 1.55));
@@ -651,8 +766,12 @@ vec3 facade(vec2 p, vec3 V, vec3 N, vec3 T, float s) {
   if (back > 0.9 && shop < 0.5) item = 0.55 + 0.45 * smoothstep(0.1, 0.25, abs(hp.x + (r2 - 0.5) * 0.8) + 0.3 * step(0.1, hp.y));
   vec3 lamp = r2 < 0.45 ? vec3(1.0, 0.58, 0.24) : (r2 < 0.75 ? vec3(0.55, 0.80, 1.0) : accent(id.x + s));
   float lit = shop > 0.5 ? 1.0 : step(0.52, r) * (0.55 + 0.45 * r2) + 0.03;
-  // upper windows follow their slice of the spectrum
-  float eq = shop > 0.5 ? 1.0 : 0.45 + 0.9 * band(0.05 + 0.7 * r2) * step(0.8, r);
+  // the bass line lights a band of storeys at the height of its note
+  float held = smoothstep(0.1, 0.5, uBass.x);
+  float storey = shop > 0.5 ? 0.0 : held * fallstep(2.0, 1.2, abs((id.y + 0.5) * cs.y - (3.0 + 12.0 * uBass.y)) / cs.y);
+  lit = mix(lit, 1.0 + 0.6 * r2, storey);
+  lamp = mix(lamp, vec3(1.0, 0.60, 0.22), 0.75 * storey);
+  float eq = shop > 0.5 ? 1.0 : mix(0.75 - 0.35 * held, 2.1, storey);
   vec3 room = (shop > 0.5 ? mix(lamp, accent(id.x * 1.3 + s), 0.6) * 1.1 : lamp) * lit * fl * back * item * eq * 0.75;
   if (shop > 0.5) {
     // goods on shelves, a counter, or a rolled-down shutter
@@ -675,9 +794,12 @@ vec3 facade(vec2 p, vec3 V, vec3 N, vec3 T, float s) {
   vec3 gl = picSpec(vW, reflect(-V, N), 3.0) * 0.5 + uColA * 0.015;
   c = mix(c, room + gl, win);
   c = mix(c, c * 0.35, fallstep(aa * 1.5 * max(uPx, 1.0), 0.0, min(abs(f.x), 1.0)) * win);
+  // after a drop the shops come back one by one, towards the viewer
+  float open_ = 0.12 + 0.88 * smoothstep(0.0, 0.07, uDrop - (floor(vW.z / 3.0) * 3.0 + 9.0) * 0.027);
+  if (shop > 0.5) c = mix(c, c * open_, win);
   if (shop > 0.5) {                        // neon outline over each shop
     float e = abs(box2((f - vec2(0.0, 0.43)) * cs, vec2(cs.x * 0.42, 0.02)));
-    c += neon(e, accent(id.x * 0.7 + s + 1.0), 0.03) * (0.6 + 0.6 * uBass);
+    c += neon(e, accent(id.x * 0.7 + s + 1.0), 0.03) * 0.85 * open_;
   }
   return c;
 }
@@ -701,6 +823,15 @@ vec3 material(vec3 V) {
     rip *= fallstep(26.0, 6.0, dist);
     rip += (vec2(ash, vnoise(vec3(p * 22.0, 4.0))) - 0.5) * (1.0 - pud) * 0.7;
     rip += (vec2(vnoise(vec3(p * 1.3, uTime * 0.5)), vnoise(vec3(p * 1.3, uTime * 0.5 + 9.0))) - 0.5) * 0.35;
+    // kick: a pressure front rolls from the billboard to the camera
+    float crest = 0.0;
+    for (int i = 0; i < 4; i++) {
+      float a = uKicks[i].x;
+      if (a > 0.42) continue;
+      float d = p.y - 1.0 - a * 60.0, e = uKicks[i].y * exp(-d * d * 0.16) * fallstep(0.42, 0.25, a);
+      rip += vec2(0.35 * sin(p.x * 1.7), 1.0) * sin(d * 1.8) * e * 8.0;
+      crest += exp(-d * d * 0.5) * e;
+    }
     // worn markings: centre line and a crossing in front of the arcade
     float w = fwidth(p.x) + 0.02;
     float ln = fallstep(0.12 + w, 0.12, abs(p.x)) * step(0.45, fract(p.y * 0.22)) * step(6.5, p.y);
@@ -708,21 +839,23 @@ vec3 material(vec3 V) {
     float mark = max(ln, zb) * smoothstep(0.25, 0.6, ash + 0.25);
     ash += 0.9 * grain(p * 58.0, fp * 58.0);   // aggregate
     vec3 b = mix(vec3(0.05, 0.05, 0.06) * (0.5 + ash), vec3(0.5), mark * 0.7);
-    return wet(V, b, pud, rip, dist);
+    return wet(V, b, pud, rip, dist) * (1.0 + 0.7 * min(crest, 1.0));
   }
   if (m == 1) return steel(V, vec3(0.30, 0.30, 0.34), 4.0);
-  if (m == 2) return meter(vL.y * 0.5 + 0.5, vP.y, accent(vP.z), floor(vHalf.y * 4.0), vFace < 4 ? 1.0 : 0.3) * vP.w;
-  if (m == 7) {
-    if (vFace != 0) return vec3(0.08) * picLight(vW, N) * 2.0;
-    float x = abs(vL.x), n = floor(vHalf.x * 4.0);
-    float f = abs(fract(x * n) - 0.5), wx = fwidth(x * n);
-    float ac = mix(fallstep(0.40, 0.40 - max(wx, 0.05), f), 0.75, smoothstep(0.4, 1.0, wx));
-    return meter(vL.y * 0.5 + 0.5, 0.03 + 0.8 * floor(x * n) / n, mix(accent(vP.y), accent(vP.y + 1.0), x), 4.0, ac);
+  if (m == 2) {                            // tubes: a bead at the height of the melody
+    float a = vFace < 4 ? 1.0 : 0.3, y = vW.y, lo = uPic.y - uPic.w, hi = uPic.y + uPic.w;
+    float at = mix(lo, hi, uLead.x), was = mix(lo, hi, uLead.y), dir = at - was;
+    float bead = fallstep(0.50, 0.32, abs(y - at));
+    float t = clamp((y - was) / (abs(dir) < 1e-3 ? 1e-3 : dir), 0.0, 1.0) * step(min(at, was), y) * step(y, max(at, was));
+    vec3 idle = meter(vL.y * 0.5 + 0.5, 0.15, accent(vP.z), floor(vHalf.y * 4.0), a);
+    vec3 pc = pitchCol(uLead.x);
+    return (idle + (mix(pc, vec3(1.0), 0.45) * 2.6 * bead + pc * 1.1 * t * t) * uLead.z * a) * vP.w;
   }
+  if (m == 7) return vFace != 0 ? vec3(0.08) * picLight(vW, N) * 2.0 : fascia(vHalf.x, 4.0);
   if (m == 8) {                            // neon tube
     vec3 c = accent(vP.y);
     float ch = 0.65 + 0.35 * sin(uTime * 2.0 + vP.z);
-    return mix(c, vec3(1.0), 0.18) * (0.8 + 0.9 * uKick * ch);
+    return mix(c, vec3(1.0), 0.18) * (0.8 + 0.25 * ch);
   }
   if (m == 9) {                            // sign box with glyphs
     vec2 q = vFace < 2 ? vL.xy : vL.zy;
@@ -735,13 +868,17 @@ vec3 material(vec3 V) {
     float id = min(floor(along * n), n - 1.0), sz = min(h.x, h.y) * 2.0;
     vec2 g = tall ? vec2(p.x / sz, (along * n - id - 0.5) * h.y * 2.0 / n / sz) : vec2((along * n - id - 0.5) * h.x * 2.0 / n / sz, p.y / sz);
     vec3 c1 = accent(vP.y), c2 = accent(vP.y + 1.0);
-    float b = band(0.05 + 0.75 * hash(vP.y + id));
+    // snare: the signs on one side strike and come back with other characters
+    float nth = vCtr.x < 0.0 ? uSnareN.x : uSnareN.y;
+    float strike = uSnare.z * vCtr.x > 0.0 ? fallstep(0.16, 0.10, uSnare.x) : 0.0;
     bool solid = hash(vP.y + 8.0) > 0.55;  // some are lightboxes, some bare tubes
-    float gd = glyph(g * 1.12, vP.y * 3.0 + id) ;
+    float gd = glyph(g * 1.12, vP.y * 3.0 + id + nth * 1.9);
     vec3 c;
-    float fl = 0.75 + 0.7 * b;
+    float fl = 0.9 + 0.3 * hash(vP.y + id);
     if (solid) c = mix(c1 * (0.55 + 0.25 * vnoise(vec3(p * 1.5, 0.0))), vec3(1.0, 0.97, 0.9) * 1.5, fallstep(0.065, 0.045, gd)) * fl;
     else c = vec3(0.012, 0.012, 0.02) + neon(gd, c2, 0.035) * fl;
+    // struck: figure and ground change places
+    c = mix(c, mix(mix(c2, vec3(1.0), 0.15) * 0.95, vec3(0.01), fallstep(0.09, 0.06, gd)), strike);
     c += neon(abs(box2(p, h - 0.09)), c1, 0.028) * 0.9;
     return c;
   }
@@ -799,7 +936,7 @@ void main() {
 const PIC_FS = HEAD + UNI + LIGHT + `
 in vec2 vQ;
 out vec4 o;
-uniform float uStyle, uGlitchBig, uCubic;
+uniform float uCubic;
 // what bicubic (Catmull-Rom) filtering adds over bilinear, where the clip is
 // enlarged: smoother diagonals and no soft diamond pattern at 4K
 vec3 finer(vec2 uv, vec2 fw) {
@@ -828,9 +965,7 @@ void main() {
     if (d > 0.0) discard;
     q *= 1.022 + 0.010 * dot(q.yx, q.yx);
     uv = q * 0.5 + 0.5;
-    float roll = uGlitchBig * uGlitchBig;
-    uv.x += roll * 0.012 * sin(uv.y * 40.0 + uTime * 30.0);
-    vec2 e = vec2(0.0009 + 0.004 * uGlitchBig, 0.0);
+    vec2 e = vec2(0.0009, 0.0);
     c = vec3(texture(uTex, uv + e).r, texture(uTex, uv).g, texture(uTex, uv - e).b);
     c = clamp(c + finer(uv, fwidth(uv)), 0.0, 1.0);
     c *= c;
@@ -863,7 +998,7 @@ void main() {
     vec2 cb = uv * vec2(floor(asp * 5.0 + 0.5), 5.0);
     vec2 s = abs(fract(cb - 0.5) - 0.5) / max(fwidth(cb), vec2(1e-5));
     c *= 1.0 - 0.10 * fallstep(1.0, 0.0, min(s.x, s.y) / max(uPx, 1.0));
-    c *= 1.04 + 0.06 * uKick;
+    c *= 1.04;
   }
   o = vec4(max(c, 0.0), a);
 }`;
@@ -979,6 +1114,10 @@ void main() {
     w = 0.006;
     vec3 l = textureLod(uGlow, vec2(0.5 + p.x / uBox.x, clamp(p.y / uBox.y, 0.1, 0.9)), 0.0).rgb;
     vC = (l * 0.55 + accent(floor(r4 * 5.0)) * 0.10) * smoothstep(3.0, 7.0, length(uEye - p));
+    // hi-hat: a few drops catch the light
+    float hit = step(hash2(vec2(id, uHat.y)), 0.05 + 0.05 * uHigh) * uHat.x * smoothstep(3.0, 7.0, length(uEye - p));
+    vC += vec3(0.85, 0.93, 1.0) * 4.0 * hit;
+    w += 0.030 * hit;
   } else if (uKind < 2.5) {
     vec3 p = vec3(r1, r2, r3) + vec3(sin(uTime * 0.11 + r4 * 6.0) * 0.03, uTime * (0.004 + 0.006 * r4), sin(uTime * 0.07 + r1 * 9.0) * 0.03);
     p = fract(p);
@@ -1233,7 +1372,7 @@ function festival(P) {
     // subs and floor fixtures
     for (let i = 0; i < 3; i++) for (let j = 0; j < (i ? 2 : 1); j++) b.box(q * (at(0.60, 5) + i * 1.3), 0.52 + j * 1.04, 4.6, 0.62, 0.50, 0.5, SPEAKER);
     for (let i = 0; i < 4; i++) {
-      const fx = q * (at(0.15 + i * 0.22, 2.2)), fz = 2.2;
+      const fx = q * (at(0.12 + i * 0.14, 2.2)), fz = 2.2;
       b.box(fx, 0.22, fz, 0.2, 0.2, 0.2, BLACK);
       beams.push({ o: [fx, 0.45, fz], k: 1 + (i % 3) * 0.5, i, side: q, up: true, row: 3 });
     }
@@ -1242,6 +1381,17 @@ function festival(P) {
   for (const j of jets) b.box(j[0], 0.14, j[2], 0.16, 0.14, 0.16, BLACK);
   for (const q of [-1, 1]) flares.push([q * at(0.70, 3.4), cy + VIEW_H * 0.55, 3.9]);
   return { boxes: b.a, beams, flares, jets, clear, sky: 0 };
+}
+
+/** How far a small set may jump towards the room without crossing the picture from any camera. */
+function lunge(P, x, y, z, sx, sy) {
+  const far = Math.abs(x) > P.W * 0.72 ? 0.8 : 1.2, m = 0.4, wide = Math.min(1, (1 - P.hw / P.W) * 1.9);
+  for (const s of SHOTS) for (const ease of [0, 1]) {
+    const ex = s.x * wide * (1 - 0.35 * ease), ey = s.y + 0.5 * ease, ez = P.D + s.d - 1.8 * ease;
+    const k = ez / (ez - z - far), px = ex + (x - ex) * k, py = ey + (y - ey) * k;
+    if (Math.abs(px) - sx * k < P.hw + m && Math.abs(py - P.cy) - sy * k < P.hh + m) return 0;
+  }
+  return far;
 }
 
 function televisions(P) {
@@ -1279,7 +1429,8 @@ function televisions(P) {
     // mostly the clip, sometimes test gear or snow
     const mode = R < 0.34 ? 0 : R < 0.50 ? 2 : R < 0.70 ? 3 : R < 0.80 ? 6 : R < 0.90 ? 7 : R < 0.95 ? 8 : 0;
     const tint = mode === 6 ? (r() < 0.5 ? 1 : 3) : r() < 0.42 ? 1 + Math.floor(r() * 4) : 0;
-    b.box(x, y, warp(x) - 0.3 + r() * 0.55, w * u / 2 - 0.035, h * u / 2 - 0.03, 0.7, TV, id * 1.37 + 0.2, mode, tint,
+    const z = warp(x) - 0.3 + r() * 0.55, sx = w * u / 2 - 0.035, sy = h * u / 2 - 0.03;
+    b.box(x, y, z, sx, sy, 0.7, TV + lunge(P, x, y, z + 0.7, sx, sy) / 3, id * 1.37 + 0.2, mode, tint,
       -Math.sign(x) * Math.min(0.5, Math.max(0, Math.abs(x) - hw * 0.8) * 0.055) + (r() - 0.5) * 0.07, (r() - 0.5) * 0.012);
     id++;
   }
@@ -1398,15 +1549,28 @@ class Venue {
     this.shotAge = 0;
     this.time = 20 + Math.random() * 100;
     this.beats = 0;
-    this.kick = this.bass = this.mid = this.treb = this.level = 0;
-    this.glitch = 0;
+    // what is being played, see _music
+    this.kicks = new Float32Array(12).fill(9);
+    this.kickN = 0;
+    this.sinceKick = 9;       // since a real one was heard
+    this.bass = 0;
+    this.bassPitch = 0.4;
+    this.fan = 0.9;           // elevation of the floor beams
+    this.pitch = this.pitchWas = this.notePitch = 0.4;
+    this.tone = this.note = 0;
+    this.snare = [9, 0, 1, 0];
+    this.snareN = [0, 0];
+    this.hat = this.high = 0;
+    this.hatN = 0;
+    this.glints = [];         // sparkling lenses: which one, energy
+    this.drop = 99;
     this.jet = [9, 9, 9, 9, 9, 9];
     this.co2 = [9, 9];
     this.sweep = 0;
     this.snap = true;
     this.histT = 0;
     this.histN = 0;
-    this.beamData = new Float32Array(64 * 12);
+    this.beamData = new Float32Array(96 * 12);
     this.jetData = new Float32Array(24);
   }
 
@@ -1640,7 +1804,7 @@ class Venue {
       x0 = Math.min(x0, dot(d, r) / z); x1 = Math.max(x1, dot(d, r) / z);
       y0 = Math.min(y0, dot(d, u) / z); y1 = Math.max(y1, dot(d, u) / z);
     }
-    const size = P.f * s.f * (0.965 + 0.075 * ease) * (1 + 0.010 * this.kick);
+    const size = P.f * s.f * (0.965 + 0.075 * ease);
     const ty = Math.max((y1 - y0) / 2 / size, (x1 - x0) / 2 / 0.70 / view);
     const tx = ty * view;
     const ox = 0, oy = [0.17, 0.12, 0.25][this.set] * Math.min(1, 1.1 - size + 0.42);
@@ -1661,28 +1825,73 @@ class Venue {
     };
   }
 
+  /** Sort what is heard into voices, eased where they hold. */
   _music(audio, dt) {
-    const ease = (p, v, up, dn) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
-    this.kick = ease(this.kick, audio.beatPulse || 0, 24, 6);
-    this.bass = ease(this.bass, audio.bass || 0, 12, 5);
-    this.mid = ease(this.mid, audio.mid || 0, 10, 4);
-    this.treb = ease(this.treb, audio.treb || 0, 12, 5);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    this.time = (this.time + dt * (0.8 + 0.6 * this.level)) % 3600;
-    this.sweep = (this.sweep + dt * (0.25 + 0.9 * this.level + 0.8 * this.kick)) % (Math.PI * 200);
+    const h = audio.hear || {};
+    const ease = (p, v, up, dn = up) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
+    const clamp = (v) => Math.max(0, Math.min(1, v || 0));
+    this.time = (this.time + dt) % 3600;
+    this.sweep = (this.sweep + dt * 0.55) % (Math.PI * 200);
     this.shotAge += dt;
-    this.glitch *= Math.exp(-dt * 5);
     for (let i = 0; i < 6; i++) this.jet[i] = Math.min(9, this.jet[i] + dt);
     for (let i = 0; i < 2; i++) this.co2[i] = Math.min(9, this.co2[i] + dt);
-    if (audio.beat) {
+    if (audio.beat) {         // the counter only cuts between cameras
       this.beats = (this.beats + 1) % 960;
-      const b = this.beats % 8;
-      if (b === 0) { this.shot = (this.shot + 1) % SHOTS.length; this.shotAge = 0; }
-      if (b % 2 === 0) this.glitch = 1;
-      if (b === 0 || b === 4) { this.jet[0] = this.jet[3] = 0; this.jet[1] = this.jet[4] = -0.12; }
-      if (b === 2) this.jet[2] = this.jet[5] = 0;
-      if (b === 1) this.co2[0] = 0;
-      if (b === 5) this.co2[1] = 0;
+      if (this.beats % 8 === 0) { this.shot = (this.shot + 1) % SHOTS.length; this.shotAge = 0; }
+    }
+
+    // kick: the last six, so that fast ones overlap
+    const ks = this.kicks;
+    for (let i = 0; i < 12; i += 2) ks[i] = Math.min(9, ks[i] + dt);
+    this.sinceKick += dt;
+    let hit = 0;
+    if (h.kick) { hit = 0.35 + 0.65 * h.kick; this.sinceKick = 0; }
+    else if (audio.beat && audio.musicActive && this.sinceKick > 4) hit = 0.25;   // none heard: keep time, faintly
+    if (hit) {
+      ks.copyWithin(2, 0, 10);
+      ks[0] = 0; ks[1] = hit;
+    }
+    if (h.kick) this.kickN++;
+    this.drop = Math.min(99, this.drop + dt);
+    if (h.drop) this.drop = 0;
+    if (h.drop || (h.kick && this.kickN % 16 === 0)) {
+      this.jet = [0, -0.12, -0.24, 0, -0.12, -0.24];
+      this.co2 = [0, -0.1];
+    }
+
+    // bass: what is left when the drums' own weight is taken away
+    const drum = Math.max(0.6 * Math.exp(-6 * ks[0]) * (this.sinceKick < 4 ? 1 : 0), Math.exp(-6 * this.snare[0]));
+    this.bass = ease(this.bass, clamp((clamp(h.bass) * (1 - drum) - 0.17) * 1.9), 9, 4);
+    this.bassPitch = ease(this.bassPitch, clamp(h.bassPitch ?? 0.3) ** 0.7, 12);
+    // a flat, wide fan for low notes, upright for high ones; idle, it drifts
+    const goal = this.bass > 0.08 ? 0.56 + 0.86 * clamp(this.bassPitch * 1.4 - 0.15) : 1.0 + 0.25 * Math.sin(this.sweep * 0.6);
+    this.fan = ease(this.fan, goal, this.bass > 0.08 ? 12 : 1.2);
+
+    // melody
+    const p = clamp((h.pitch ?? 0.4) * 1.5 - 0.25);
+    this.tone = ease(this.tone, clamp((clamp(h.tone) - 0.15) * 1.4), 10, 4);
+    this.pitch = ease(this.pitch, p, 14);
+    this.pitchWas = ease(this.pitchWas, this.pitch, 4);
+    this.note *= Math.exp(-dt * 3);
+    if (h.note && this.tone > 0.25) { this.note = Math.max(this.note, h.note * 0.9); this.notePitch = this.pitch; }
+
+    // snare: the sides take turns, at most four a second
+    this.snare[0] = Math.min(9, this.snare[0] + dt);
+    if (h.snare && this.snare[0] > 0.24) {
+      const side = -this.snare[2];
+      this.snare = [0, 0.5 + 0.5 * h.snare, side, 0];
+      this.snareN[side < 0 ? 0 : 1] = this.snareN[side < 0 ? 0 : 1] % 900 + 1;
+    }
+
+    // hi-hat
+    this.high = clamp(h.high);
+    this.hat *= Math.exp(-dt * 12);
+    for (const g of this.glints) g.e *= Math.exp(-dt * 11);
+    this.glints = this.glints.filter((g) => g.e > 0.03);
+    if (h.hat) {
+      this.hat = Math.max(this.hat, 0.5 + 0.5 * h.hat);
+      this.hatN = (this.hatN + 1) % 900;
+      for (let i = 2 + Math.round(3 * this.high); i > 0 && this.glints.length < 14; i--) this.glints.push({ i: Math.random(), e: 0.55 + 0.45 * h.hat });
     }
   }
 
@@ -1698,45 +1907,60 @@ class Venue {
     const d = this.beamData, { scn, P } = this, t = this.sweep;
     let n = 0;
     const add = (o, r0, v, r1, k, gain, kind, seed) => {
-      if (n >= 64) return;
+      if (n >= 96) return;
       d.set([o[0], o[1], o[2], r0, v[0], v[1], v[2], r1, k, gain, kind, seed], n++ * 12);
     };
-    const glow = 0.35 + 0.8 * this.level + 0.55 * this.kick;
+    const bass = this.bass, tilt = (this.pitch - 0.45) * this.tone, lenses = [];
     for (const b of scn.beams) {
-      if (b.cone) { add(b.o, 0.12, b.d, b.r, b.k, 0.16 + 0.05 * this.bass, 4, 0); continue; }
+      if (b.cone) { add(b.o, 0.12, b.d, b.r, b.k, 0.18, 4, 0); continue; }
       if (b.sweep) {
         const a = 0.5 * Math.sin(t * 0.4 + b.i * 1.9);
-        add(b.o, 0.35, [Math.sin(a) * 30, 26, 6], 2.2, b.k, 0.30 * glow, 0, 0);
+        add(b.o, 0.35, [Math.sin(a) * 30, 26, 6], 2.2, b.k, 0.21, 0, 0);
         continue;
       }
-      // heads move as rows: fans that open, cross and close with the music
-      const ph = t * 0.55 + b.row * 1.3, fan = Math.sin(ph) * 0.55 + (b.i - 1.5) * 0.10;
-      let v;
-      if (b.up) v = [b.side * (0.25 + 0.55 * Math.sin(ph + b.i * 0.5)), 1, 0.25 + 0.25 * Math.sin(ph * 0.7 + b.i)];
-      else v = [b.side * (0.45 + 0.35 * Math.sin(ph + b.i * 0.45)) + fan * 0.2, -0.62 - 0.25 * Math.sin(ph * 0.8 + b.i * 0.6), 0.75];
+      const ph = t * 0.55 + b.row * 1.3;
+      if (b.up) {
+        // the bass line's fan: elevation is the note, width and light its weight
+        const a = Math.min(1.5, this.fan + (b.i - 1.5) * (0.05 + 0.13 * bass)), l = 12 + 14 * bass;
+        add(b.o, 0.10 + 0.14 * bass, [b.side * Math.cos(a) * l, Math.sin(a) * l, 0.45 * l], 0.7 + 4.0 * bass, b.k, 0.35 + 7.0 * bass, 0, 0);
+        add(b.o, 0.7, [0, 0, 0], 0, b.k, 0.35 + 0.4 * bass, 3, 0);
+        lenses.push(b.o);
+        continue;
+      }
+      // the header's heads nod as one with the melody
+      let v = [b.side * (0.45 + 0.22 * Math.sin(ph + b.i * 0.45)), -0.70 + 1.5 * tilt, 0.75];
       // the back row stands behind the wall: it lights the sky, not the wall
-      if (b.row === 0) v = [v[0] * 1.3, 0.42 + 0.22 * Math.sin(ph * 0.8 + b.i * 0.6), 0.15];
-      const l = (b.up ? 15 : 13) / Math.hypot(...v);
-      const g = glow * (0.55 + 0.45 * Math.sin(t * 1.1 + b.i * 2.1 + b.row));
-      add(b.o, 0.10, v.map(q => q * l), b.up ? 0.95 : 0.85, b.k, g * (b.up ? 2.0 : 1.5), 0, 0);
-      if (!b.up || b.i % 2) add(b.o, b.up ? 0.7 : 0.85, [0, 0, 0], 0, b.k, 0.35 + 0.6 * g, 3, 0);
+      if (b.row === 0) v = [v[0] * 1.3, 0.46 + 1.3 * tilt, 0.15];
+      const l = 13 / Math.hypot(...v), g = 0.45 + 0.20 * this.tone;
+      add(b.o, 0.10, v.map(q => q * l), 0.85, b.k, g * 1.5, 0, 0);
+      add(b.o, 0.85, [0, 0, 0], 0, b.k, 0.55, 3, 0);
+      lenses.push(b.o);
     }
-    for (const f of scn.flares) add(f, 1.3, [0, 0, 0], 0, 0.4, 0.4 + 0.35 * this.kick, 3, 0);
+    for (const f of scn.flares) add(f, 1.3, [0, 0, 0], 0, 0.4, 0.5, 3, 0);
+    // hi-hat: single lenses catch the eye
+    if (scn.sky === 0) for (const g of this.glints) add(lenses[Math.floor(g.i * lenses.length)], 0.9, [0, 0, 0], 0, 0.4, 6 * g.e, 3, 0);
+    // the melody's bead glows on the billboard's side tubes
+    if (scn.sky === 2 && this.tone > 0.02) for (const q of [-1, 1]) {
+      add([q * (P.hw + 0.40), P.cy + (this.pitch * 2 - 1) * P.hh, 0.1], 1.1, [0, 0, 0], 0, 0.4, 0.9 * this.tone, 3, 0);
+    }
     if (scn.sky === 0) {
-      // lasers from the top corners of the wall, over the house
-      for (const q of [-1, 1]) for (let i = 0; i < 7; i++) {
-        const a = (0.12 + i * 0.085 * (1 + 0.5 * Math.sin(t * 0.5))) + 0.12 * Math.sin(t * 0.8);
-        add([q * (P.hw + 0.3), P.cy + P.hh + 0.35, 0.3], 0.012, [q * Math.cos(a) * 26, Math.sin(a) * 15 - 2.5, 14], 0.05, q > 0 ? 1.0 : 0.5, (0.35 + 1.6 * this.treb + 0.5 * this.kick) * 0.8, 1, 0);
+      // snare: lasers at the top corners of the wall scissor open over the house
+      const [age, str] = this.snare, open = 1 - 0.7 * (1 - Math.min(1, age / 0.15)) ** 2;
+      const gain = 0.05 + 6 * str * Math.exp(-age * 6);
+      if (gain > 0.1) for (const q of [-1, 1]) add([q * (P.hw + 0.3), P.cy + P.hh + 0.35, 2.2], 1.7, [0, 0, 0], 0, q > 0 ? 1.0 : 0.5, 0.8 * gain, 3, 0);
+      for (const q of [-1, 1]) for (let i = 0; i < 9; i++) {
+        const a = -0.85 + (i - 4) * 0.16 * open;
+        add([q * (P.hw + 0.3), P.cy + P.hh + 0.35, 2.2], 0.05, [q * Math.cos(a) * 20, Math.sin(a) * 20, 14], 0.36, q > 0 ? 1.0 : 0.5, gain, 1, 0);
       }
       scn.jets.forEach((j, i) => {
         const age = this.co2[i % 3 === 1 ? 1 : 0];
-        if (i % 3 !== 0 && age < 1.3) add(j, 0.12, [0, 6.5, 0], 1.25, i, 0.55, 2, age);
+        if (i % 3 !== 0 && age > 0 && age < 1.3) add(j, 0.12, [0, 6.5, 0], 1.25, i, 0.55, 2, age);
       });
     }
     return n;
   }
 
-  frame({ ctx, audio, w, h, dt }, frame, aspect) {
+  frame({ ctx, w, h, dt }, frame, aspect) {
     const { k } = this, gl = k.gl, p = this.p;
     dt = Math.min(0.1, Math.max(0, dt || 0));
     k.begin(w, h, BUDGET);
@@ -1748,7 +1972,6 @@ class Venue {
     // size drawn relative to what the standard level draws on this display
     const { scale } = qualityUsed();
     const px = Math.sqrt(k.W * k.H / Math.min(w * h / (scale * scale), BUDGET));
-    k.audio(audio, dt);
     if (frame && frame !== this.lastFrame) this._upload(frame);
     if (!this.pic) return false;
     // the light the clip gives off
@@ -1780,8 +2003,9 @@ class Venue {
     const [A, B, C] = [0, 1, 2].map(c => RIGS[i][c].map((v, j) => v + (RIGS[(i + 1) % RIGS.length][c][j] - v) * q));
     const u = {
       uVP: cam.vp, uRot: cam.rot, uLens: cam.lens, uPic: [0, P.cy, P.hw, P.hh], uCurve: P.curve, uTime: this.time,
-      uKick: this.kick, uBass: this.bass, uMid: this.mid, uTreb: this.treb, uLevel: this.level, uGlitch: this.glitch, uGlitchBig: this.glitch * Math.min(1, this.level * 1.5) * 0.5,
-      uBeats: this.beats, uColA: A, uColB: B, uColC: C, uTex: this.pic, uGlow: this.glowA, uHist: this.hist, uHistNow: this.histN,
+      uKicks: this.kicks, uBass: [this.bass, this.bassPitch], uLead: [this.pitch, this.pitchWas, this.tone, this.note], uNote: this.notePitch,
+      uSnare: this.snare, uSnareN: this.snareN, uHat: [this.hat, this.hatN], uHigh: this.high, uDrop: this.drop,
+      uColA: A, uColB: B, uColC: C, uTex: this.pic, uGlow: this.glowA, uHist: this.hist, uHistNow: this.histN,
       uFog: [0.00022, 0.0, 0.00055][scn.sky], uStyle: scn.sky, uRect: cam.rect,
       uPx: px, uSuper: Math.max(1, k.W * scale / w), uHistRow: ch, uWet: [2, 3, 5, 7][tier], uBias: Math.log2(px * 2 / tg.div),
     };
@@ -1838,7 +2062,7 @@ class Venue {
     const taps = [7, 9, 13, 17][tier];
     k.pass(p.rays, { uSrc: tg.scene, uVP: vp, uStep: 0.07, uTaps: taps }, tg.r1);
     k.pass(p.rays, { uSrc: tg.r1, uVP: vp, uStep: 0.010, uTaps: taps }, tg.r2);
-    k.pass(p.final, { uSrc: tg.scene, uRays: tg.r2, uColA: A, uHaze: [0.09, 0.03, 0.07][scn.sky] * (1 + 0.35 * this.kick), uFade: 1 }, null);
+    k.pass(p.final, { uSrc: tg.scene, uRays: tg.r2, uColA: A, uHaze: [0.09, 0.03, 0.07][scn.sky] * 1.12, uFade: 1 }, null);
     k.blit(ctx, w, h);
     return true;
   }
@@ -2074,20 +2298,16 @@ export class MemeCycle {
 
     // ---- no WebGL2: the flat layout ----
     // ---- backdrop: the frame's own colours, washed across the screen ----
-    this._drawWash(ctx, frame, cur, audio, w, h, t);
+    this._drawWash(ctx, frame, cur, w, h);
     this._drawSpectrumSkyline(ctx, audio, w, h, t, u);
 
     if (frame) {
-      // ---- layout: as large as the screen allows, with beat squash & bounce ----
+      // ---- layout: as large as the screen allows, still, so that it can be seen ----
       const fit = Math.min((w * 0.9) / cur.w, (h * 0.84) / cur.h);
-      const bounce = Math.abs(Math.sin(phase * Math.PI));
-      const dw = cur.w * fit * (1 - audio.beatPulse * 0.03);
-      const dh = cur.h * fit * (1 + audio.beatPulse * 0.05);
-      const shake = (Math.random() - 0.5) * audio.beatPulse * w * 0.006;
-      const cx = w / 2 + shake;
-      const cy = h / 2 - bounce * h * 0.012 + h * 0.012;
+      const hear = audio.hear || {};
+      const dw = cur.w * fit, dh = cur.h * fit;
+      const cx = w / 2, cy = h / 2;
       const radius = Math.min(dw, dh) * 0.022;
-      const hue = (t * 40) % 360;
 
       ctx.save();
       ctx.translate(cx, cy);
@@ -2103,17 +2323,6 @@ export class MemeCycle {
         ctx.fill();
       }
 
-      // Ghost echoes flanking the image on beats — cheap RGB-split feel
-      if (audio.beatPulse > 0.05) {
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = audio.beatPulse * 0.3;
-        const split = audio.beatPulse * w * 0.012;
-        ctx.drawImage(frame, -dw / 2 - split, -dh / 2, dw, dh);
-        ctx.drawImage(frame, -dw / 2 + split, -dh / 2, dw, dh);
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = 'source-over';
-      }
-
       // the picture, corners rounded
       ctx.save();
       roundRectPath(ctx, -dw / 2, -dh / 2, dw, dh, radius);
@@ -2121,11 +2330,12 @@ export class MemeCycle {
       ctx.drawImage(frame, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
 
-      // edge light that pumps with the bass; the Finisher's bloom turns
-      // this bright line into the glow around the frame
-      roundRectPath(ctx, -dw / 2, -dh / 2, dw, dh, radius);
-      ctx.strokeStyle = `hsla(${hue}, 100%, ${62 + audio.beatPulse * 20}%, ${0.55 + audio.bass * 0.45})`;
-      ctx.lineWidth = (2.5 + audio.beatPulse * 5) * u;
+      // edge light: a kick widens it, the melody's pitch colours it; the
+      // Finisher's bloom turns this bright line into the glow around the frame
+      const g = (1.2 + 5 * (hear.kickEnv || 0)) * u;
+      roundRectPath(ctx, -dw / 2 - g, -dh / 2 - g, dw + g * 2, dh + g * 2, radius + g);
+      ctx.strokeStyle = `hsl(${20 + 260 * (hear.pitch ?? 0.4)}, 90%, 62%)`;
+      ctx.lineWidth = g * 2;
       ctx.stroke();
       ctx.restore();
     }
@@ -2136,7 +2346,7 @@ export class MemeCycle {
    * thumbnail (cover-fit), enlarged once to a mid-size buffer and again to
    * the screen: two rounds of bilinear filtering are a smooth, cheap blur.
    */
-  _drawWash(ctx, frame, meme, audio, w, h, t) {
+  _drawWash(ctx, frame, meme, w, h) {
     if (!frame) {
       ctx.fillStyle = '#020108';
       ctx.fillRect(0, 0, w, h);
@@ -2167,9 +2377,8 @@ export class MemeCycle {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.globalAlpha = 0.5 + audio.beatPulse * 0.22;
-    // slightly overscanned and breathing with the beat
-    const z = 1.12 + audio.beatPulse * 0.04;
+    ctx.globalAlpha = 0.6;
+    const z = 1.12; // slightly overscanned
     ctx.drawImage(this.mid, (w - w * z) / 2, (h - h * z) / 2, w * z, h * z);
     ctx.restore();
     // darken toward the edges so the picture stays the brightest thing
