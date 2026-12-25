@@ -110,9 +110,10 @@ the sharpest result:
 - The Meme Cycle scene rotates through `assets/memes/playlist.json`. Each
   meme is a set of independent frames *scrubbed* to the beat: each loop is
   pinned to an even number of beats and each beat advances it by exactly one
-  beat's worth, so footfalls stay on rhythm even as tempo drifts. Each meme
-  holds for its `beats` count, then the next beat hard-cuts to a random
-  other meme. Small screens play the original GIFs, decoded by a hand-rolled
+  beat's worth, so footfalls stay on rhythm even as tempo drifts. Each visit
+  shows a single meme for up to its `beats` count (whole loops, about half as
+  long as other scenes), then the show moves on; the next visit brings a meme
+  not seen yet. Small screens play the original GIFs, decoded by a hand-rolled
   GIF89a/LZW decoder (`js/lib/gif.js`). Larger ones play **HD frame packs**
   (`assets/memes/hd/`, loaded by `js/lib/framepack.js`): the same loops
   AI-upscaled to about 1280 px, decoded a few frames ahead of the playhead.

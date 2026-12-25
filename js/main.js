@@ -130,6 +130,7 @@ document.addEventListener('visibilitychange', () => {
 // lets Left walk back through what was shown and Right return.
 const BEATS_PER_SCENE = 64;    // 16 bars, about 30 s of house
 const SECONDS_PER_SCENE = 50;  // when no beat is found
+// A scene may ask for a different length with turn(): the memes do.
 const failed = new Set();
 // scenes this GPU cannot draw never enter the rotation
 const { ok, halfRT } = new GLKit();
@@ -381,7 +382,8 @@ function frame(ts) {
       visualizations[history[pos + 1]].warm?.(stage.w, stage.h);
     } catch (err) { console.warn(err); } // draw() will report it
   }
-  if (beats >= BEATS_PER_SCENE || clock > SECONDS_PER_SCENE) next();
+  const turn = visualizations[current].turn?.(audio);
+  if (beats >= (turn?.beats ?? BEATS_PER_SCENE) || clock > (turn?.seconds ?? SECONDS_PER_SCENE)) next();
 
   $('level-fill').style.height = `${Math.min(100, (live ? audio.rms : 0) * 320)}%`;
   if (bpmVisible) {

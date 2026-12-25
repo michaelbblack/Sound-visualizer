@@ -3,8 +3,8 @@ import { FramePack } from '../lib/framepack.js?v=7';
 import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
 
 /**
- * Meme Cycle: one visualizer that rotates through a playlist of memes
- * (assets/memes/playlist.json), keeping everything locked to the beat.
+ * Meme Cycle: one meme per visit from a playlist (assets/memes/playlist.json),
+ * locked to the beat.
  *
  * - Each meme is a set of independent frames SCRUBBED to the beat grid:
  *   each loop is pinned to an even number of beats k (matched to the loop's
@@ -12,9 +12,9 @@ import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
  *   the loop by exactly 1/k, and when beat events lapse but the tempo lock
  *   holds, playback free-runs at the estimated tempo instead of stuttering.
  *   When the music stops, the meme freezes until it returns.
- * - After a meme has held the floor for its `beats` count, the next beat
- *   hard-cuts to the next meme in the playlist with a flash — so cuts land
- *   on the rhythm too.
+ * - A visit shows a single meme and is over when that meme is: `turn()` tells
+ *   the running order how long, in whole loops, up to its `beats` count. The
+ *   next visit brings another meme, and none repeats until all were seen.
  *
  * TWO SOURCES PER MEME, chosen by screen size:
  *   - the original GIF (200-500 px wide) on phones and small windows;
@@ -1851,13 +1851,12 @@ export class MemeCycle {
     this.loading = null;  // set once the first draw decides SD vs HD
     this.error = null;
     this.idx = 0;
-    this.next = -1;       // chosen a few beats early so its frames are ready
+    this.unseen = [];     // memes still to come before any repeats
     this.beatPos = 0;     // beats elapsed within the current meme's dance
     this.k = 4;           // beats per loop for the current meme
     this.lastFrac = 0;
     this.sinceBeat = 999;
-    this.beatsOnMeme = 0;
-    this.switchFlash = 0;
+    this.newClip = false;
     this.lastDrawable = null;
     // wash buffers: a thumbnail of the frame, and a mid-size copy of that
     this.tiny = document.createElement('canvas');
@@ -1880,6 +1879,11 @@ export class MemeCycle {
       } catch {
         entries = [{ file: 'two-step.gif', beats: 32 }]; // playlist missing: signature meme only
       }
+      // the first to arrive opens the show: let that be a different one each time
+      for (let i = entries.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [entries[i], entries[j]] = [entries[j], entries[i]];
+      }
       const one = async (e) => {
         let meme = null;
         if (hd && e.hd) {
@@ -1896,6 +1900,7 @@ export class MemeCycle {
         }
         meme.beats = e.beats || 32;
         this.memes.push(meme); // playable as soon as it lands
+        if (this.memes.length > 1) this.unseen.push(meme);
       };
       // HD packs load one after another (the show starts on the first);
       // GIFs are small and decode fully, so they go in parallel
@@ -1926,12 +1931,26 @@ export class MemeCycle {
     return best;
   }
 
+  /** Move on to a meme not seen yet; when all have been, start over. */
   _pickNext() {
-    if (this.memes.length < 2) return -1;
-    // random order, never the same meme twice in a row
-    let next = this.idx;
-    while (next === this.idx) next = Math.floor(Math.random() * this.memes.length);
-    return next;
+    const old = this.memes[this.idx];
+    if (!this.unseen.length) this.unseen = this.memes.filter((m) => m !== old);
+    if (!this.unseen.length) return;
+    const [m] = this.unseen.splice(Math.floor(Math.random() * this.unseen.length), 1);
+    this.idx = this.memes.indexOf(m);
+    this.beatPos = this.lastFrac = 0;
+    this.sinceBeat = 999;
+    this.newClip = true;
+  }
+
+  /** How long this visit lasts: about half of what other scenes get. */
+  turn(audio) {
+    const meme = this.memes[this.idx];
+    if (!meme) return { beats: 16, seconds: 12 };
+    const k = this._beatsPerLoop(meme, audio.beatInterval);
+    const beats = Math.max(k, Math.floor(meme.beats / k) * k);
+    // the clock only decides when no beat is found
+    return { beats, seconds: audio.tempoLocked ? beats * audio.beatInterval + 3 : 16 };
   }
 
   /** Start loading; the first call decides SD vs HD from the scene size. */
@@ -1962,7 +1981,7 @@ export class MemeCycle {
   release() {
     if (this.venue) this.venue.release();
     this.memes[this.idx]?.release();
-    if (this.next >= 0) this.memes[this.next]?.release();
+    this._pickNext(); // warm() readies it before the next visit
     this.cold = true;
   }
 
@@ -2017,7 +2036,7 @@ export class MemeCycle {
       return;
     }
 
-    // ---- beat bookkeeping: advance the dance, count toward the next cut ----
+    // ---- beat bookkeeping: advance the dance ----
     if (audio.beat) {
       if (this.sinceBeat > 1.2) {
         // resuming after a gap: re-base so the dance continues from the
@@ -2027,23 +2046,6 @@ export class MemeCycle {
         this.beatPos++;
       }
       this.sinceBeat = 0;
-      this.beatsOnMeme++;
-      // choose the next meme a bar early and start decoding its opening
-      // frames, so the cut lands on a ready picture
-      if (this.next < 0 && this.beatsOnMeme >= meme.beats - 4) {
-        this.next = this._pickNext();
-        if (this.next >= 0) this.memes[this.next].prime(0, 8);
-      }
-      if (this.beatsOnMeme >= meme.beats && this.next >= 0) {
-        meme.release();
-        this.idx = this.next;
-        this.next = -1;
-        this.beatsOnMeme = 0;
-        this.beatPos = 0;
-        this.lastFrac = 0;
-        this.switchFlash = 1;
-        this.newClip = true;
-      }
     }
     this.sinceBeat += dt;
 
@@ -2126,13 +2128,6 @@ export class MemeCycle {
       ctx.lineWidth = (2.5 + audio.beatPulse * 5) * u;
       ctx.stroke();
       ctx.restore();
-    }
-
-    // Meme-switch flash: the cut lands on a beat and announces itself
-    if (this.switchFlash > 0.01) {
-      ctx.fillStyle = `hsla(${(t * 90) % 360}, 100%, 80%, ${this.switchFlash * 0.3})`;
-      ctx.fillRect(0, 0, w, h);
-      this.switchFlash = Math.max(0, this.switchFlash - dt * 3);
     }
   }
 
