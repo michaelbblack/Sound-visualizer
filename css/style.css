@@ -146,28 +146,6 @@ html, body {
   letter-spacing: 0.2em;
 }
 
-/* ---------- Viz title flash ---------- */
-
-#viz-title {
-  position: fixed;
-  top: 8%;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 1.6rem;
-  letter-spacing: 0.25em;
-  text-transform: uppercase;
-  color: #fff;
-  text-shadow: 0 0 18px rgba(0, 255, 204, 0.9);
-  z-index: 10;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.5s;
-}
-
-#viz-title.show {
-  opacity: 1;
-}
-
 .hidden {
   display: none !important;
 }
@@ -198,5 +176,4 @@ html, body {
   .slider-label { font-size: 0; gap: 0; } /* the slider keeps its label for screen readers */
   #sensitivity { width: 5.5rem; }
   #fullscreen-btn span { display: none; }
-  #viz-title { width: 90vw; text-align: center; font-size: 1.2rem; }
 }

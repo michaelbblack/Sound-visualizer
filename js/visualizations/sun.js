@@ -15,11 +15,20 @@
  * make-believe black body of three hues, so faint plasma is deep and saturated,
  * hot plasma pale, and the star can cool from gold to violet, blue
  * and emerald without ever clipping to flat white.
+ *
+ * kit.detail (TIERS) sets how finely the loops are divided and how much
+ * `fine` structure is drawn: further octaves in the convection, granules,
+ * rays and spicules, and strands within each loop, all eased in and faded by
+ * pixel footprint. High and ultra also bake the same volume at twice the
+ * resolution, a few slices a frame, and fade over to it once it is complete.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
 
 const TAU = Math.PI * 2;
 const VOL = 96;        // noise volume edge
+const VOL_HI = VOL * 2; // the same noise, sampled finer
+const HI_SLICES = 4;   // baked per frame
+const BUDGET = 1.6e6;  // standard pixel count
 const REGIONS = 9;     // bipolar active regions
 const POLES = REGIONS * 2;
 const FLARES = 5;
@@ -27,8 +36,14 @@ const R_THREADS = 130; // loops per region
 const ARCADES = 110;   // loop groups round the limb
 const A_THREADS = 30;
 const F_THREADS = 110;
-const SEGS = 40;
 const LOOPS = REGIONS * R_THREADS + ARCADES * A_THREADS + FLARES * F_THREADS;
+// by kit.detail. segs: per loop; base: weight of the finest standard octave
+const TIERS = [
+  { segs: 30, base: 0, fine: 0 },
+  { segs: 40, base: 1, fine: 0 },
+  { segs: 60, base: 1, fine: 0.6 },
+  { segs: 84, base: 1, fine: 1 },
+];
 const DIST = 4;        // camera distance in star radii
 const LIMB = DIST / Math.sqrt(DIST * DIST - 1); // silhouette radius at z = 0
 
@@ -106,7 +121,7 @@ vec3 ramp(float i) {
 const SCENE_FRAG = `${FRAG}
 uniform vec2 uRes;
 uniform sampler2D uAudio;
-uniform sampler3D uNoise;
+uniform sampler3D uNoise, uNoiseHi;
 uniform vec3 uFrame;            // star centre, radius (half-heights)
 uniform mat3 uRot;
 uniform vec4 uPole[${POLES}];   // camera space, strength
@@ -117,9 +132,18 @@ uniform vec2 uSpecMap;          // limb angle facing the frame, visible half ran
 uniform vec3 uPlanet;           // q position, radius
 uniform vec3 uBgA, uBgB;
 uniform float uBass, uKick, uLevel, uTwinkle;
+uniform float uHi, uStarPx, uStarDim, uBase, uFine;
 ${COMMON}
 float gLod;
-vec4 N(vec3 p, float s) { return textureLod(uNoise, p * s, max(0.0, gLod + log2(s))); }
+// the standard volume: for whatever bends the picture, so that every tier
+// draws the same one
+vec4 N1(vec3 p, float s) { return textureLod(uNoise, p * s, max(0.0, gLod + log2(s))); }
+// for what is seen directly: the fine volume, faded in once it is baked
+vec4 N(vec3 p, float s) {
+  if (uHi <= 0.0) return N1(p, s);
+  vec4 h = textureLod(uNoiseHi, p * s, max(0.0, gLod + log2(s) + 1.0));
+  return uHi >= 1.0 ? h : mix(N1(p, s), h, uHi);
+}
 
 float hash(vec2 p) {
   uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
@@ -175,9 +199,9 @@ void surface(vec3 hit, float mu, float px, out float heat) {
   }
   pen = min(pen, 1.0);
   vec3 n = uRot * (hit - push);
-  vec4 w1 = N(n + vec3(uPh.x, 0.0, 0.0) * 3.0, 0.3333333);
+  vec4 w1 = N1(n + vec3(uPh.x, 0.0, 0.0) * 3.0, 0.3333333);
   vec3 p = n + (w1.rag - 0.5) * 0.62;
-  vec4 w2 = N(p + vec3(0.0, uPh.y, 0.0), 1.0);
+  vec4 w2 = N1(p + vec3(0.0, uPh.y, 0.0), 1.0);
   p += (w2.arg - 0.5) * 0.17;
   vec3 r = uRot * rad;
   vec3 fp = mix(p, r * 0.55 + n * 0.10, pen * 0.85);
@@ -185,15 +209,27 @@ void surface(vec3 hit, float mu, float px, out float heat) {
   float f1 = N(p + vec3(0.0, 0.0, uPh.w), 1.0).g;
   vec4 f2 = N(fp + vec3(uPh.y, 0.0, 0.0) * 0.5, 2.0);
   vec4 f3 = N(fp + vec3(0.0, uPh.x, 0.0) * 0.2, 5.0);
-  vec4 f4 = N(fp + (f3.rga - 0.5) * 0.02, 13.0);
-  float gran = N(n + (w2.rag - 0.5) * 0.06 + (f3.rga - 0.5) * 0.035 + vec3(0.0, 0.0, uPh.z) / 9.0 * 2.0, 9.0).b;
+  float f4 = 0.447; // its mean effect when left out
+  vec3 fq = fp + (f3.rga - 0.5) * 0.02;
+  if (uBase > 0.01) f4 = mix(f4, N(fq, 13.0).g, uBase);
+  vec3 gp = n + (w2.rag - 0.5) * 0.06 + (f3.rga - 0.5) * 0.035 + vec3(0.0, 0.0, uPh.z) / 9.0 * 2.0;
+  float gran = N(gp, 9.0).b;
+  // finer still, where the pixels can hold it
+  float f5 = 0.0, g5 = 0.0;
+  float texels = ${VOL}.0 * px / sqrt(max(mu, 0.06));
+  float w5 = uFine * (1.0 - smoothstep(0.7, 2.2, texels * 29.0));
+  if (w5 > 0.01) {
+    float g = N(fq + (f3.arg - 0.5) * 0.012, 29.0).g;
+    f5 = w5 * (g * g - 0.2);
+    g5 = w5 * (smoothstep(0.0, 0.40, N(gp, 21.0).b) - 0.6);
+  }
 
   float act = smoothstep(0.40, 0.72, big) + 0.95 * plage;
   float net = f1 * f1 * 1.15;
-  float fib = f2.g * f2.g * 1.25 + 0.95 * (f3.g * f3.g - 0.2) + 0.55 * (f4.g * f4.g - 0.2);
+  float fib = f2.g * f2.g * 1.25 + 0.95 * (f3.g * f3.g - 0.2) + 0.55 * (f4 * f4 - 0.2) + 0.50 * f5;
   float h = 0.13 + 0.27 * net + 0.34 * fib * (0.45 + net);
   h *= 0.35 + 1.05 * act;
-  h *= 0.84 + 0.26 * smoothstep(0.0, 0.40, gran);
+  h *= 0.84 + 0.26 * smoothstep(0.0, 0.40, gran) + 0.16 * g5;
   h += 0.05 * smoothstep(0.02, 0.34, gran) * (0.35 + act);
   h += 0.85 * plage * f2.g * f3.g;
   h += 0.9 * pow(max(f1 * f2.g, 0.0), 4.0) * (0.3 + act); // bright knots where lanes meet
@@ -232,13 +268,17 @@ void main() {
     float sp = textureLod(uAudio, vec2(0.02 + 0.80 * min(ang / uSpecMap.y, 1.0), 0.25), 0.0).r;
 
     gLod = 0.0;
-    vec4 a = N(vec3(dir * 0.42, uPh.x + 0.10 * hs), 1.0);
+    vec4 a = N1(vec3(dir * 0.42, uPh.x + 0.10 * hs), 1.0);
     vec2 bend = (a.ra - 0.5) * (0.05 + 0.20 * hs);
     vec2 dd = dir + vec2(-dir.y, dir.x) * bend.x;
     float str = N(vec3(dd * 0.55, uPh.y - 0.05 * hs), 1.0).r;              // helmet streamers
     float ray = N(vec3(dd * 1.3, uPh.z + 0.03 * hs), 1.0).g;
     float fine = N(vec3(dd * 4.0, uPh.w + 0.05 * hs), 1.0).g;
-    float wisp = N(vec3(q * 0.5 + bend, uPh.x), 1.0).g * (0.4 + 0.8 * fine);
+    if (uFine > 0.01) {
+      float f = 1.0 - smoothstep(0.7, 2.2, ${VOL}.0 * 11.0 * px);
+      fine = clamp(fine + uFine * f * 0.45 * (N(vec3(dd * 11.0, uPh.w * 2.0 + 0.08 * hs), 1.0).g - 0.45), 0.0, 1.0);
+    }
+    float wisp = (uBase > 0.01 ? mix(0.45, N(vec3(q * 0.5 + bend, uPh.x), 1.0).g, uBase) : 0.45) * (0.4 + 0.8 * fine);
     float st = smoothstep(0.34, 0.72, str);
     float rays = ray * ray * (0.45 + 0.9 * fine * fine);
     float inner = exp(-hs * 9.0);
@@ -248,18 +288,22 @@ void main() {
     // spicules: a burning-prairie fringe right on the limb
     float hp = h / (0.010 + 0.026 * fine + 0.030 * sp);
     float grass = N(vec3(dd * 9.0 + bend * h * 6.0, uPh.y * 2.0 + h * 1.5), 1.0).g;
+    if (uFine > 0.01 && hp < 2.5) {
+      float f = 1.0 - smoothstep(0.7, 2.2, ${VOL}.0 * 23.0 * px);
+      grass = clamp(grass + uFine * f * 0.5 * (N(vec3(dd * 23.0 + bend * h * 9.0, uPh.y * 3.0 + h * 3.0), 1.0).g - 0.45), 0.0, 1.0);
+    }
     I += exp(-hp * hp) * (0.16 + 0.80 * grass * grass);
     I = I / (1.0 + 0.5 * I);
     I *= 0.80 + 0.45 * uLevel + 0.16 * uKick;
 
     // nebula and stars behind
     vec2 np = s * 0.13 + uFrame.xy * 0.018;
-    vec4 n1 = N(vec3(np, 0.37 + uPh.w * 0.0), 1.0);
+    vec4 n1 = N1(vec3(np, 0.37 + uPh.w * 0.0), 1.0);
     vec4 n2 = N(vec3(np * 2.3 + (n1.ra - 0.5) * 0.35, 0.71), 1.0);
     float neb = smoothstep(0.30, 0.85, n1.r * 0.6 + n2.r * 0.5);
-    float lane = 0.6 * n2.g + 0.5 * N(vec3(np * 5.5 + (n2.ra - 0.5) * 0.4, 0.13), 1.0).g;
+    float lane = 0.6 * n2.g + 0.5 * (uBase > 0.01 ? mix(0.45, N(vec3(np * 5.5 + (n2.ra - 0.5) * 0.4, 0.13), 1.0).g, uBase) : 0.45);
     vec3 bg = mix(uBgA, uBgB, smoothstep(0.3, 0.7, n1.a)) * (0.55 + 4.6 * neb * (0.25 + lane * lane));
-    bg += stars(s * 0.5 + uFrame.xy * 0.05, 1.0 / uRes.y) * (1.0 - smoothstep(0.05, 0.5, I));
+    bg += stars(s * 0.5 + uFrame.xy * 0.05, uStarPx) * uStarDim * (1.0 - smoothstep(0.05, 0.5, I));
     col = bg + ramp(I * 1.05);
   }
 
@@ -301,7 +345,7 @@ uniform vec4 uPole[${POLES}];
 uniform vec4 uFlare[${FLARES}];  // limb angle, age, strength, seed
 uniform vec2 uSpecMap;
 uniform vec4 uLoopPh;            // sway, flow, life, -
-uniform float uBass, uKick, uLevel;
+uniform float uBass, uKick, uLevel, uSegs, uSkirt, uRefH;
 out vec4 vA;                     // q.xy, z, across
 out vec4 vB;                     // brightness, temperature, along, seed
 flat out float vHalf;
@@ -338,7 +382,7 @@ vec2 proj(vec3 p) { return p.xy * (DIST / (DIST - p.z)); }
 
 void main() {
   int id = gl_InstanceID;
-  float s = float(gl_VertexID >> 1) / ${SEGS}.0;
+  float s = float(gl_VertexID >> 1) / uSegs;
   float side = float(gl_VertexID & 1) * 2.0 - 1.0;
   float bright = 0.0, temp = 0.5, wid = 1.0;
   Twist = 0.0; TwR = 0.0; TwP = 0.0; Lean = 0.0; Sway = 0.0; Bulge = 0.0;
@@ -420,13 +464,15 @@ void main() {
   float asp = uRes.x / uRes.y;
   vec2 d = q1 - q0;
   d = dot(d, d) > 1e-12 ? normalize(d) : vec2(1.0, 0.0);
-  float unit = uRes.y / 720.0;
-  float hw = max(0.55, wid * 0.62 * unit * (0.75 + 0.35 * sqrt(uFrame.z))) + 0.8; // pixels, with a soft skirt
+  float thick = wid * 0.62 / 720.0 * (0.75 + 0.35 * sqrt(uFrame.z));
+  float hw = max(0.55, thick * uRes.y) + 0.8 * uSkirt; // pixels, with a soft skirt
+  // at a reduced size the skirt widens the line: dim it to give the same light
+  if (uRefH > uRes.y) bright *= (max(0.55, thick * uRefH) + 0.8) / uRefH * uRes.y / hw;
   vec2 ndc = (uFrame.xy + uFrame.z * q0 + vec2(-d.y, d.x) * side * hw * 2.0 / uRes.y) / vec2(asp, 1.0);
   vA = vec4(q0, p.z, side * hw);
   vB = vec4(bright, temp, s, r.w * 6.2831853);
   vHalf = hw;
-  gl_Position = bright < 0.004 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);
+  gl_Position = bright < 0.002 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);
 }`;
 
 const LOOP_FRAG = `${HEAD}
@@ -436,14 +482,19 @@ flat in float vHalf;
 out vec4 o;
 uniform vec4 uLoopPh;
 uniform vec3 uPlanet;
+uniform float uFine;
 ${COMMON}
 void main() {
   float x = vA.w / (vHalf * 0.62);
   float line = exp(-x * x * 1.6) * (1.0 - smoothstep(0.8, 1.0, abs(vA.w) / vHalf));
+  float along = clamp(vB.z, 0.0, 1.0);
+  // up close a loop is a braid of finer strands
+  float strands = uFine * smoothstep(1.9, 3.2, vHalf);
+  line *= 1.0 + strands * (0.09 + 0.42 * cos(x * 6.5 + sin(along * 9.0 + vB.w * 5.0) * 2.4 + vB.w * 3.0));
   float rr = length(vA.xy);
   // hidden once behind the body of the star
   float vis = max(smoothstep(-0.004, 0.004, rr - LIMB), smoothstep(0.20, 0.27, vA.z));
-  float s = vB.z, y = sin(3.14159265 * clamp(s, 0.0, 1.0));
+  float s = vB.z, y = sin(3.14159265 * along);
   // plasma draining along the field in knots
   float k = 0.5 + 0.5 * sin(s * 17.0 + vB.w * 3.0 - uLoopPh.y * (vB.w > 3.14 ? 1.0 : -1.0));
   float k2 = 0.5 + 0.5 * sin(s * 41.0 + vB.w * 7.0 + uLoopPh.y * 2.0);
@@ -455,7 +506,7 @@ void main() {
 
 const POST_FRAG = `${FRAG}
 uniform sampler2D uTex;
-uniform float uExposure;
+uniform float uExposure, uFine;
 void main() {
   vec3 c = max(texture(uTex, vUv).rgb, 0.0) * uExposure;
   // a filmic shoulder on luminance keeps the hue, a little per-channel
@@ -465,7 +516,13 @@ void main() {
   vec3 ch = 1.0 - exp(-c);
   c = mix(hue, ch, 0.55);
   c = mix(c, c * c * (3.0 - 2.0 * c), 0.35);
-  o = vec4(pow(max(c, 0.0), vec3(0.80)), 1.0);
+  c = pow(max(c, 0.0), vec3(0.80));
+  // dither the 8-bit step: dark gradients band on a big screen
+  uvec2 q = uvec2(gl_FragCoord.xy) * uvec2(1597334673u, 3812015801u);
+  uint n = (q.x ^ q.y) * 1597334673u;
+  n ^= n >> 15u;
+  n *= 2246822519u;
+  o = vec4(c + (float(n >> 8u) / 16777215.0 - 0.5) * min(uFine * 2.0, 1.0) / 255.0, 1.0);
 }`;
 
 // plasma from faint to hottest, then the two nebula tints behind
@@ -503,6 +560,8 @@ export class SolarCorona {
     this.flareAt = 0;
     this.seed = 1;
     this.specMap = [1, 1.5];
+    this.fine = this.base = -1; // eased towards the tier
+    this.hi = null;             // the fine volume: { tex, z, mix, idle }
     this.poles = [];
     for (let i = 0; i < REGIONS; i++) {
       // spread over the sphere, each pair roughly along its latitude
@@ -538,6 +597,13 @@ export class SolarCorona {
     this.gl.free(this.rt);
     if (this.vol) this.gl.gl.deleteTexture(this.vol);
     this.rt = this.vol = null;
+    this._dropHi();
+    this.fine = this.base = -1;
+  }
+
+  _dropHi() {
+    if (this.hi) this.gl.gl.deleteTexture(this.hi.tex);
+    this.hi = null;
   }
 
   draw({ ctx, audio, w, h, dt }) {
@@ -552,21 +618,44 @@ export class SolarCorona {
       return;
     }
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
-    k.begin(w, h, 1.6e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
-    if (!this.vol) this._bake();
+    const T = TIERS[k.detail] || TIERS[1];
+    const go = (a, b) => (a < 0 || Math.abs(b - a) < 0.005 ? b : a + (b - a) * (1 - Math.exp(-5 * dt)));
+    this.fine = go(this.fine, T.fine);
+    this.base = go(this.base, T.base);
+    if (!this.vol) {
+      this.vol = this._volume(VOL);
+      this._bake(this.vol, VOL, 0, VOL);
+    }
+    this._refine(k.detail >= 2, dt);
+    // drawn pixels per pixel of the standard size
+    const over = Math.max(1, Math.sqrt((k.W * k.H) / Math.min(w * h, BUDGET)));
     if (!this.rt || this.rt.W !== k.W || this.rt.H !== k.H) {
       k.free(this.rt);
       this.rt = k.target(k.W, k.H);
     }
-    const U = this._simulate(audio, dt, k.W / k.H);
+    // the height of the standard picture, to match when drawing a smaller one
+    // (w and h shrink with the scale, so undo that first)
+    const full = h / Math.min(1, qualityUsed().scale || 1);
+    const refH = k.detail > 0 ? 0 : Math.min(full, Math.sqrt(BUDGET * h / w));
+    const U = Object.assign(this._simulate(audio, dt, k.W / k.H), {
+      uHi: this.hi ? this.hi.mix : 0, uFine: this.fine, uBase: this.base,
+      uStarPx: over / k.H, uSkirt: over, uSegs: T.segs,
+      uRefH: refH, uStarDim: refH > k.H ? (k.H / refH) ** 1.5 : 1,
+    });
     const gl = k.gl;
 
     k.use(this.pScene, U, this.rt);
     gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_3D, this.vol);
     gl.uniform1i(this.pScene.u.uNoise.loc, 7);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_3D, this.hi?.mix > 0 ? this.hi.tex : this.vol);
+    gl.uniform1i(this.pScene.u.uNoiseHi.loc, 6);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_3D, null);
     gl.activeTexture(gl.TEXTURE0);
 
@@ -574,37 +663,75 @@ export class SolarCorona {
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
     gl.blendFunc(gl.ONE, gl.ONE);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEGS + 1) * 2, LOOPS);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (T.segs + 1) * 2, LOOPS);
     gl.disable(gl.BLEND);
 
-    k.pass(this.pPost, { uTex: this.rt, uExposure: 1.0 }, null);
+    k.pass(this.pPost, { uTex: this.rt, uExposure: 1.0, uFine: this.fine }, null);
     k.blit(ctx, w, h);
   }
 
-  /** Render the tiling noise volume, slice by slice. */
-  _bake() {
+  /** Bring the fine volume along while it is wanted: a few slices a frame,
+   *  then its mipmaps, then a crossfade from the standard one. */
+  _refine(wanted, dt) {
+    const gl = this.gl.gl;
+    if (!wanted) {
+      // give the memory back once the tier has settled lower
+      if (this.hi) {
+        this.hi.mix = Math.max(0, this.hi.mix - dt * 3);
+        if ((this.hi.idle += dt) > 10) this._dropHi();
+      }
+      return;
+    }
+    if (!this.hi) {
+      this.hi = { tex: this._volume(VOL_HI), z: 0, mix: 0, idle: 0 };
+      return;
+    }
+    const v = this.hi;
+    v.idle = 0;
+    if (v.z < VOL_HI) {
+      const end = Math.min(VOL_HI, v.z + HI_SLICES);
+      this._bake(v.tex, VOL_HI, v.z, end, false);
+      v.z = end;
+    } else if (v.z === VOL_HI) {
+      this._mips(v.tex);
+      v.z++; // ready
+    } else v.mix = Math.min(1, v.mix + dt * 2);
+  }
+
+  _volume(n) {
     const k = this.gl;
     const gl = k.gl;
     const tex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_3D, tex);
-    gl.texStorage3D(gl.TEXTURE_3D, 1 + Math.floor(Math.log2(VOL)), k.floatRT ? gl.RGBA16F : gl.RGBA8, VOL, VOL, VOL);
+    gl.texStorage3D(gl.TEXTURE_3D, 1 + Math.floor(Math.log2(n)), k.floatRT ? gl.RGBA16F : gl.RGBA8, n, n, n);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, a, gl.REPEAT);
     gl.bindTexture(gl.TEXTURE_3D, null);
+    return tex;
+  }
+
+  /** Render slices from..to of the tiling noise volume. */
+  _bake(tex, n, from, to, mips = true) {
+    const k = this.gl;
+    const gl = k.gl;
     const fbo = gl.createFramebuffer();
-    for (let z = 0; z < VOL; z++) {
+    for (let z = from; z < to; z++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, z);
-      k.pass(this.pBake, { uZ: (z + 0.5) / VOL }, { fbo, W: VOL, H: VOL });
+      k.pass(this.pBake, { uZ: (z + 0.5) / n }, { fbo, W: n, H: n });
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(fbo);
+    if (mips) this._mips(tex);
+  }
+
+  _mips(tex) {
+    const gl = this.gl.gl;
     gl.bindTexture(gl.TEXTURE_3D, tex);
     gl.generateMipmap(gl.TEXTURE_3D);
     gl.bindTexture(gl.TEXTURE_3D, null);
-    this.vol = tex;
   }
 
   _simulate(audio, dt, asp) {

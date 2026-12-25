@@ -1,4 +1,4 @@
-import { Finisher } from './finisher.js?v=5';
+import { Finisher } from './finisher.js?v=6';
 
 /**
  * Stage: owns resolution.
@@ -8,32 +8,47 @@ import { Finisher } from './finisher.js?v=5';
  * the canvas was sized in CSS pixels, so a HiDPI laptop driving a TV drew
  * at a half or a third of the panel's resolution and the browser blew it up.
  *
- * Visualizations draw into a separate "scene" canvas whose size is the
- * display size times a render scale. A QUALITY GOVERNOR moves that scale:
- * it steps down when frames run long and probes back up after a stretch of
- * clean ones, remembering per visualization what the machine could hold, so
- * a heavy scene on a weak GPU degrades in sharpness rather than in frame
- * rate. Each step down is checked: if it bought no frame time (a TV on a
- * 30 Hz HDMI link, a CPU-bound scene) it is undone, so resolution is only
- * ever traded for speed it actually delivers. The Finisher resamples the
- * scene to the display.
+ * Visualizations draw into a separate "scene" canvas, which the Finisher
+ * resamples to the display. How much work goes into it is decided by a
+ * QUALITY GOVERNOR that holds a steady 60 frames a second and spends whatever
+ * the computer has left on fidelity. Its ladder runs from less than half
+ * resolution, through each scene's standard budget, up to the display's own
+ * resolution, supersampling and extra scene detail (see glhost.js). It climbs
+ * while frames arrive on time, steps down as soon as they do not, and
+ * remembers per visualization (and between visits) what this computer held on
+ * this display, so the search happens once. Each step down is checked: if it
+ * bought no frame time (a TV on a 30 Hz link, a CPU-bound scene) it is undone.
  *
  * `u` is the scene's unit scale: 1 at 1080p, 2 at 4K. Anything a
  * visualization sizes in pixels (stroke widths, particle radii) is
  * multiplied by it so the picture is the same at every resolution.
  *
- * URL overrides for testing: ?scale=0.5 pins the render scale, ?dpr=1 pins
- * the pixel ratio, ?fx=0 bypasses the Finisher.
+ * URL overrides for testing: ?quality=1 (lowest) to 13 (highest) pins the
+ * level, ?scale=0.5 pins the render scale, ?dpr=1 pins the pixel ratio,
+ * ?fx=0 bypasses the Finisher.
  */
 
 const MAX_PIXELS = 3840 * 2160;
-const STEPS = [1, 0.85, 0.72, 0.6, 0.5, 0.4];
+// scale: of the scene canvas; boost: pixels beyond the scene's standard budget
+const LEVELS = [
+  ...[0.4, 0.5, 0.6, 0.72, 0.85].map((scale) => ({ scale, boost: 1, detail: 0 })),
+  ...[1, 1.35, 1.8, 2.4, 3.2, 4.2, 5.6, 7.5].map((boost) => (
+    { scale: 1, boost, detail: boost < 1.8 ? 1 : boost < 4 ? 2 : 3 })),
+];
+const STANDARD = 5;
+const RATIO = 1.35;            // work between neighbouring levels, about
+const STORE = 'quality-v1';
+// a phone would only turn the extra work into heat
+const TOP = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches
+  ? STANDARD : LEVELS.length - 1;
 
 export class Stage {
   constructor(canvas) {
     this.canvas = canvas;
     const q = new URLSearchParams(window.location.search);
     this.forceScale = q.has('scale') ? Math.max(0.2, Math.min(1, Number(q.get('scale')) || 1)) : 0;
+    const lv = Math.round(Number(q.get('quality')));
+    this.forceLevel = lv >= 1 ? Math.min(LEVELS.length, lv) - 1 : -1;
     this.forceDpr = q.has('dpr') ? Math.max(0.5, Number(q.get('dpr')) || 1) : 0;
 
     this.finisher = q.get('fx') === '0' ? { ok: false } : new Finisher(canvas);
@@ -46,22 +61,26 @@ export class Stage {
       this.ctx = canvas.getContext('2d', { alpha: false });
     }
 
-    this.key = 0;           // which visualization the governor is tuning
-    this.stepByKey = {};    // remembered scale step per visualization
-    this.ceilByKey = {};    // {step, at}: level each visualization failed to hold
-    this.limitByKey = {};   // frame time each visualization is allowed before it counts as slow
+    this.key = '';          // which visualization the governor is tuning
+    this.known = {};        // level each visualization is known to hold
+    this.ceil = {};         // {level, until, fails}: what it failed to hold
+    this.limits = {};       // {dt, until}: frame time accepted where less work does not help
+    this.level = STANDARD;
+    this.base = 1 / 60;     // the frame interval aimed for
+    this.steady = 0;        // interval of a display slower than that, once found
     this.check = null;      // pending did-that-step-help measurement
-    this.step = 0;
     this.fps = 60;
     this.avgDt = 1 / 60;
     this.slowT = 0;
     this.fastT = 0;
     this.probeT = 0;
     this.settle = 0;
+    this.maxed = true;
     this.w = this.h = 2;
     this.u = 1;
 
     this.resize();
+    this._recall();
     window.addEventListener('resize', () => this.resize());
     // devicePixelRatio changes when the window moves to another display
     const watchDpr = () => {
@@ -72,7 +91,40 @@ export class Stage {
   }
 
   get renderScale() {
-    return this.forceScale || STEPS[this.step];
+    return this.forceScale || LEVELS[this.level].scale;
+  }
+
+  /** The settings for glhost.setQuality(). */
+  get quality() {
+    const l = LEVELS[this.level];
+    return this.forceScale ? { scale: this.forceScale, boost: 1, detail: 1 } : l;
+  }
+
+  // What was learned holds for one GPU driving one size of display.
+  _recall() {
+    this.storeKey = `${this.finisher.ok ? this.finisher.gpu : ''}|${this.displayW}x${this.displayH}`;
+    this.known = {};
+    this.ceil = {};
+    this.limits = {};
+    this.steady = 0;
+    this.check = null;
+    try {
+      const all = JSON.parse(localStorage.getItem(STORE)) || {};
+      for (const [k, l] of Object.entries(all[this.storeKey] || {})) {
+        if (Number.isInteger(l) && l >= 0 && l <= TOP) this.known[k] = l;
+      }
+    } catch { /* private mode, or nothing stored */ }
+  }
+
+  _remember() {
+    this.known[this.key] = this.level;
+    try {
+      const all = JSON.parse(localStorage.getItem(STORE)) || {};
+      delete all[this.storeKey];
+      all[this.storeKey] = this.known; // most recent last
+      for (const k of Object.keys(all).slice(0, -6)) delete all[k];
+      localStorage.setItem(STORE, JSON.stringify(all));
+    } catch { /* private mode */ }
   }
 
   resize() {
@@ -83,6 +135,7 @@ export class Stage {
     if (px > MAX_PIXELS) dpr *= Math.sqrt(MAX_PIXELS / px);
     const dw = Math.max(2, Math.round(cssW * dpr));
     const dh = Math.max(2, Math.round(cssH * dpr));
+    const moved = this.displayW && (this.displayW !== dw || this.displayH !== dh);
     this.displayW = dw;
     this.displayH = dh;
     if (this.finisher.ok) {
@@ -90,6 +143,10 @@ export class Stage {
         this.canvas.width = dw;
         this.canvas.height = dh;
       }
+    }
+    if (moved) {
+      this._recall();
+      this.setLevel(this._opening());
     }
     this._sizeScene();
   }
@@ -112,14 +169,31 @@ export class Stage {
 
   /** Switch which visualization the governor is tuning. */
   setKey(key) {
-    this.stepByKey[this.key] = this.step;
     this.key = key;
-    this.step = this.stepByKey[key] ?? 0;
-    this.slowT = this.fastT = 0;
-    this.check = null;
-    this.settle = 1.0; // ignore the first second: shaders compile, assets decode
+    this.probeT = 0;
+    this.maxed = true;
+    this.setLevel(this._opening());
+    this.settle = 1.5; // ignore the opening: shaders compile, assets decode
     this._sizeScene();
     this.clear();
+  }
+
+  /** Level to open a visualization at: what it held before, or for a new one
+   *  a cautious guess from how the others fared. */
+  _opening() {
+    if (this.forceLevel >= 0) return this.forceLevel;
+    if (this.key in this.known) return this.known[this.key];
+    const others = Object.values(this.known).sort((a, b) => a - b);
+    if (others.length < 2) return Math.min(STANDARD, TOP);
+    return Math.max(0, others[(others.length - 1) >> 1] - 1);
+  }
+
+  setLevel(l) {
+    this.level = l;
+    this.slowT = this.fastT = 0;
+    this.check = null;
+    this.settle = Math.max(this.settle, 0.5);
+    this._sizeScene();
   }
 
   clear() {
@@ -130,69 +204,90 @@ export class Stage {
     this.ctx.fillRect(0, 0, this.w, this.h);
   }
 
-  /** Feed the governor one frame interval (seconds). */
-  tick(dt) {
+  /**
+   * Feed the governor one frame interval (seconds). `base` is the interval
+   * the display allows at best; `maxed`: a higher level would change nothing.
+   */
+  tick(dt, base = 1 / 60, maxed = false) {
+    if (dt > 0.4) { // the tab was away, not slow
+      this.settle = 1;
+      return;
+    }
     this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * Math.min(1, dt * 3);
     this.avgDt += (dt - this.avgDt) * Math.min(1, dt * 4);
-    if (this.forceScale || document.hidden) return;
+    this.base = Math.max(base, this.steady);
+    this.maxed = maxed;
+    if (this.forceScale || this.forceLevel >= 0 || document.hidden) return;
     if (this.settle > 0) {
       this.settle -= dt;
+      this.avgDt = Math.min(dt, this.base * 4); // start the average afresh
       return;
     }
-    // "slow" is relative to what this display and scene can do at all: a TV
-    // on a 30 Hz link, or a scene limited by the CPU, never reaches 60 fps
-    // at any resolution (see the efficacy check below)
-    const limit = this.limitByKey[this.key] ?? 1 / 45;
+    // a scene beating the "display's own rate" proves it was not that
+    if (this.steady && this.avgDt < this.steady * 0.85) this.steady = 0;
+    const now = performance.now();
+    const l = this.limits[this.key];
+    const limit = Math.max(this.base * 1.12, l && now < l.until ? l.dt : 0);
 
     // Efficacy check: did the last step down actually buy frame time? If
-    // not, resolution is not the bottleneck — take the step back and accept
-    // this frame time as the scene's normal.
+    // not, resolution is not the bottleneck: take it back and accept this
+    // frame time as normal, for a while.
     if (this.check) {
-      this.check.t -= dt;
-      if (this.check.t <= 0) {
-        if (this.avgDt > this.check.before * 0.9) {
-          this.step = Math.max(0, this.step - 1);
-          this.limitByKey[this.key] = Math.max(limit, this.avgDt * 1.35);
-          this.settle = 0.5;
-          this._sizeScene();
-        }
-        this.check = null;
-        this.slowT = this.fastT = 0;
+      const c = this.check;
+      c.t -= dt;
+      if (c.last) {
+        c.n++;
+        if (Math.abs(dt - c.last) > c.last * 0.12) c.odd++;
       }
+      c.last = dt;
+      if (c.t > 0) return;
+      this.check = null;
+      this.slowT = this.fastT = 0;
+      if (this.avgDt > c.before * 0.92 && this.avgDt > limit) {
+        this.limits[this.key] = { dt: this.avgDt * 1.2, until: now + 300000 };
+        // the same even interval at two workloads is the display's own rate
+        const even = c.n > 10 && c.odd / c.n < 0.05;
+        if (even && this.avgDt < 0.045) this.steady = this.avgDt;
+        this.setLevel(c.from);
+      } else this._remember();
       return;
     }
 
-    // a failed level stays off-limits for three minutes, then may be retried
-    const c = this.ceilByKey[this.key];
-    const ceil = c && performance.now() - c.at < 180000 ? c.step : -1;
-    if (dt > limit) {
-      this.slowT += dt;
-      this.fastT = 0;
-    } else {
-      this.fastT += dt;
-      this.slowT = Math.max(0, this.slowT - dt * 0.5);
-    }
-    // sustained slow frames: drop a step
-    if (this.slowT > 0.9 && this.step < STEPS.length - 1) {
-      // if we only just probed up, this level is this scene's ceiling
-      if (this.probeT > 0) this.ceilByKey[this.key] = { step: this.step, at: performance.now() };
-      this.check = { before: this.avgDt, t: 1.2 };
-      this.step++;
-      this.slowT = this.fastT = 0;
-      this.settle = 0.5;
+    // count lateness, not averages: one long frame in ten is visible
+    const late = dt > limit * 1.25;
+    if (this.probeT > 0) this.probeT -= dt;
+    this.slowT = Math.max(0, this.slowT + (late || this.avgDt > limit ? dt : -dt * 0.35));
+    this.fastT = late ? Math.max(0, this.fastT - 1) : this.fastT + dt;
+
+    if (this.slowT > (this.probeT > 0 ? 0.35 : 0.8) && this.level > 0) {
+      const from = this.level;
+      let n = 1;
+      if (this.probeT > 0) {
+        // the level just tried is out of reach; ask again later, each
+        // time after a longer wait
+        const fails = (this.ceil[this.key]?.fails || 0) + 1;
+        this.ceil[this.key] = { level: from, until: now + 300000 * 2 ** Math.min(5, fails - 1), fails };
+      } else {
+        n = Math.max(1, Math.ceil(Math.log(this.avgDt / this.base) / Math.log(RATIO)));
+      }
+      const before = this.avgDt;
+      const probing = this.probeT > 0;
       this.probeT = 0;
-      this._sizeScene();
+      this.setLevel(Math.max(0, from - n));
+      // going back to a level that held a moment ago needs no proof
+      if (probing) this._remember();
+      else this.check = { from, before, t: 1.2, n: 0, odd: 0, last: 0 };
       return;
     }
-    if (this.probeT > 0) this.probeT -= dt;
-    // a long clean run: try one step sharper, unless it already failed there
-    if (this.fastT > 6 && this.step > 0 && this.step - 1 > ceil) {
-      this.step--;
-      this.fastT = 0;
-      this.settle = 0.5;
-      this.probeT = 4;
-      this._sizeScene();
-    }
+
+    // on time for a while: spend the headroom
+    const c = this.ceil[this.key];
+    const roof = c && now < c.until ? c.level - 1 : TOP;
+    if (this.fastT > 1.1 && this.probeT <= 0 && !this.maxed && this.level < roof) {
+      this._remember();
+      this.setLevel(this.level + 1);
+      this.probeT = 1.4;
+    } else if (this.fastT > 4 && this.known[this.key] !== this.level) this._remember();
   }
 
   /** Present the scene. fx: the visualization's Finisher settings. */
@@ -205,6 +300,8 @@ export class Stage {
       display: `${this.displayW}x${this.displayH}`,
       scene: `${this.w}x${this.h}`,
       scale: this.renderScale,
+      level: this.level + 1,
+      levels: LEVELS.length,
       fps: Math.round(this.fps),
       finisher: !!this.finisher.ok,
     };

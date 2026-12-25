@@ -5,7 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sound Visualizer</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>&#127925;</text></svg>">
-  <link rel="stylesheet" href="css/style.css?v=5">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="assets/icon-512.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#000000">
+  <link rel="stylesheet" href="css/style.css?v=6">
 </head>
 <body>
   <canvas id="viz-canvas"></canvas>
@@ -13,7 +19,7 @@
   <!-- Shown only while the browser is holding the microphone back -->
   <div id="hint" class="hidden" role="status"></div>
 
-  <!-- Appears on mouse move or touch, fades when idle -->
+  <!-- Appears when the pointer reaches the bottom edge, fades when idle -->
   <div id="controls" class="faded">
     <button id="prev-viz" title="Previous (Left arrow)" aria-label="Previous">&#9664;</button>
     <button id="next-viz" title="Next (Right arrow)" aria-label="Next">&#9654;</button>
@@ -36,9 +42,6 @@
   <!-- Render-info readout (toggle with I): output resolution, render scale, fps -->
   <div id="info-display" class="hidden"></div>
 
-  <!-- Brief title flash when switching visualizations -->
-  <div id="viz-title"></div>
-
-  <script type="module" src="js/main.js?v=5"></script>
+  <script type="module" src="js/main.js?v=6"></script>
 </body>
 </html>

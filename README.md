@@ -21,6 +21,13 @@ browser lets the microphone through (some need one click, tap or key press
 first) the scenes run on a silent built-in pattern, and a small hint says what
 is missing.
 
+It runs as a presentation: no names, menus or messages over the picture. The
+first click or key press fills the screen; `Esc` leaves, `F` returns. The
+cursor stays hidden, and a small control bar appears only when the pointer (or
+a finger) goes to the bottom edge of the screen. Installed as an app (Chrome's
+"Install", Safari's "Add to Dock" or "Add to Home Screen"), it opens without
+any browser around it.
+
 ## Visualizations
 
 | # | Name | Vibe |
@@ -51,8 +58,7 @@ is missing.
 | `I` | Toggle the render-info readout: output resolution, render scale, frame rate |
 
 Skipping never stops the automatic cycle. A presentation clicker works, since
-it sends `Page Up` / `Page Down`. A small control bar appears on mouse
-movement and fades, with the cursor, after a moment.
+it sends `Page Up` / `Page Down`.
 
 ## On a TV or projector
 
@@ -62,11 +68,14 @@ the sharpest result:
 - Drive the screen from a computer (HDMI or a wireless display), open the
   page in a browser window on that screen and press `F` for fullscreen.
   Mirroring a phone sends the phone's picture, at the phone's shape.
-- Press `I` to see what is actually being rendered. `3840x2160 · render
-  100%` means native 4K. If frames run long, the render scale steps down
-  automatically (and back up when there is headroom) so motion stays smooth;
-  a lower percentage there means the computer's GPU is the limit.
-- Query parameters for testing: `?scale=0.5` pins the render scale,
+- Quality adjusts itself to the computer, holding a steady 60 frames a second.
+  It has 13 levels: 6 is standard, lower ones trade sharpness for speed, and
+  higher ones add resolution up to native 4K, supersampling, and finer detail
+  inside each scene. A fast computer climbs within the first seconds of a
+  scene. What each scene could hold is remembered, so later runs start there.
+- Press `I` to see the resolution drawn, the quality level and the frame rate.
+- Query parameters for testing: `?quality=1` to `?quality=13` pins the level,
+  `?scale=0.5` pins the render scale,
   `?dpr=1` pins the pixel ratio, `?fx=0` turns the finishing pass off,
   `?memes=sd` / `?memes=hd` forces the meme source.
 
@@ -84,8 +93,8 @@ the sharpest result:
   reliably. Several visualizations pump with the beat phase (tempo-locked)
   rather than a fixed decay.
 - `js/lib/stage.js` — owns resolution. The visible canvas is backed at
-  native pixels; visualizations draw into a separate scene canvas whose size
-  a quality governor adjusts to hold the frame rate.
+  native pixels; a quality governor moves each scene up and down the quality
+  ladder to hold the frame rate.
 - `js/lib/finisher.js` — the WebGL2 pass between the scene and the screen:
   multi-scale bloom (so glow is real light spread, not a canvas shadow),
   dithering that removes the banding dark gradients show on large panels,

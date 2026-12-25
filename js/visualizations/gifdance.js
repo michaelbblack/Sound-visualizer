@@ -1,6 +1,6 @@
-import { loadGif } from '../lib/gif.js?v=5';
-import { FramePack } from '../lib/framepack.js?v=5';
-import { GLKit } from '../lib/glhost.js?v=5';
+import { loadGif } from '../lib/gif.js?v=6';
+import { FramePack } from '../lib/framepack.js?v=6';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
 
 /**
  * Meme Cycle: one visualizer that rotates through a playlist of memes
@@ -35,6 +35,14 @@ import { GLKit } from '../lib/glhost.js?v=5';
  * mirrored below the floor, which is what the wet floor then reflects. The
  * lens is solved every frame so the whole picture is always in view, and the
  * camera cuts to a new angle every eight beats.
+ *
+ * FIDELITY follows the Stage's governor (kit.detail). `uFine` eases from one
+ * tier to the next so nothing pops: above 1 it brings in finer smoke, brick,
+ * wood and asphalt grain, more rain, sparks and dust, and bicubic sampling of
+ * the clip; below 1 it thins them. The lagging televisions' frames, the
+ * antialiasing of the floor reflection and its blur samples follow the tier.
+ * Anything measured in pixels or mip levels is corrected by `uPx`, the size
+ * drawn relative to the standard one, so it covers the same part of the screen.
  *
  * Without WebGL2 the picture sits on a soft, full-screen wash of its own
  * colours instead.
@@ -109,6 +117,9 @@ uniform vec4 uPic;          // picture centre xy, half size
 uniform float uCurve;       // z = uCurve * x^2
 uniform float uTime, uKick, uBass, uMid, uTreb, uLevel, uGlitch, uBeats;
 uniform vec3 uColA, uColB, uColC;
+uniform float uFine;        // detail tier, eased: 0 reduced .. 3 ultra
+uniform float uPx;          // pixels per standard pixel
+uniform float uSuper;       // pixels per display pixel, at least 1: fine grids fade by what the display can show
 uniform sampler2D uTex, uGlow, uAudio;
 float hash(float n) { return fract(sin(mod(n, 971.0) * 12.9898) * 43758.547); }
 float hash2(vec2 p) {
@@ -142,6 +153,21 @@ float vnoise(vec3 p) {
   return mix(x, y, f.z);
 }
 float fbm(vec3 p) { return 0.55 * vnoise(p) + 0.28 * vnoise(p * 2.1 + 7.3) + 0.17 * vnoise(p * 4.3 + 3.1); }
+// fbm with octaves that come and go with the tier. fw: size of a pixel in p
+float fbmD(vec3 p, float fw) {
+  float s = 0.55 * vnoise(p) + 0.28 * vnoise(p * 2.1 + 7.3), k = min(uFine, 1.0);
+  s += 0.17 * (k > 0.01 ? mix(0.5, vnoise(p * 4.3 + 3.1), k) : 0.5);
+  k = clamp(uFine - 1.0, 0.0, 1.0) * fallstep(0.5, 0.15, fw * 8.9);
+  if (k > 0.01) s += k * 0.11 * (vnoise(p * 8.9 + 1.7) - 0.5);
+  k = clamp(uFine - 2.0, 0.0, 1.0) * fallstep(0.5, 0.15, fw * 18.3);
+  if (k > 0.01) s += k * 0.07 * (vnoise(p * 18.3 + 5.1) - 0.5);
+  return s;
+}
+// surface grain for the high tiers, +-0.5, gone before it can alias
+float grain(vec2 p, float fw) {
+  float k = clamp(uFine - 1.0, 0.0, 1.0) * fallstep(0.45, 0.15, fw);
+  return k > 0.01 ? k * (vnoise(vec3(p, 3.7)) - 0.5) : 0.0;
+}
 `;
 
 // Boxes, one instance each: centre + material, three half-axes + parameters
@@ -211,13 +237,16 @@ flat in vec4 vP;
 flat in int vFace;
 uniform vec2 uRes;
 uniform sampler2D uRefl, uHist;
-uniform float uHistNow;
+uniform float uHistNow, uHistRow;   // newest frame; height of one frame in texels
+uniform float uWet, uBias;          // reflection blur: samples each side, mip correction
 out vec4 o;
 
 // tubing: a box shaded as the cylinder it stands for
 vec3 steel(vec3 V, vec3 tint, float rough) {
   vec3 n = normalize(vNx * vL.x + vNz * vL.z + 1e-4);
   vec3 r = reflect(-V, n);
+  // a tube a few pixels wide mirrors half the room in each: blur to match, or it glitters
+  rough = mix(rough, max(rough, min(log2(length(fwidth(n)) * 600.0 + 1.0), 9.0)), clamp(uFine - 1.0, 0.0, 1.0));
   vec3 c = tint * picLight(vW, n) * 1.6;
   c += (0.3 + 0.7 * tint) * picSpec(vW, r, rough) * 0.8;
   float up = 0.5 + 0.5 * n.y;
@@ -244,11 +273,12 @@ vec3 wet(vec3 V, vec3 base, float puddle, vec2 rip, float dist) {
   float rough = mix(1.0, 0.16, puddle);
   float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
   vec3 s = vec3(0.0);
-  float ws = 0.0;
-  for (int i = 0; i < 7; i++) {
-    float f = (float(i) - 3.0 + j) / 3.0;
+  float ws = 0.0, lod = 2.6 * rough + uBias * mix(1.0, 0.35, puddle);
+  for (int i = 0; i < 15; i++) {
+    if (float(i) > 2.0 * uWet + 0.5) break;
+    float f = (float(i) - uWet + j) / uWet;
     float w = exp(-f * f * 1.6);
-    s += textureLod(uRefl, uv + vec2(f * f * f * 0.012, f * 0.085) * rough, 2.6 * rough).rgb * w;
+    s += textureLod(uRefl, uv + vec2(f * f * f * 0.012, f * 0.085) * rough, lod).rgb * w;
     ws += w;
   }
   s /= ws;
@@ -261,7 +291,7 @@ vec3 wet(vec3 V, vec3 base, float puddle, vec2 rip, float dist) {
 const SKY_FEST = `
 vec3 sky(vec3 rd) {
   float y = max(rd.y, 0.0);
-  float n = fbm(vec3(rd.x * 5.0 + uTime * 0.03, y * 7.0 - uTime * 0.02, uTime * 0.04));
+  float n = fbmD(vec3(rd.x * 5.0 + uTime * 0.03, y * 7.0 - uTime * 0.02, uTime * 0.04), 0.0);
   float az = smoothstep(-0.7, 0.7, rd.x);
   vec3 c = mix(uColA, uColB, az) * (0.05 + 0.46 * n * n) * exp(-y * 1.1);
   c += vec3(0.010, 0.014, 0.035);
@@ -271,7 +301,7 @@ vec3 sky(vec3 rd) {
 const MAT_FEST = `
 vec3 leds(vec2 uv, vec2 cells) {           // uv 0..1 over the panel
   vec2 g = uv * cells, id = floor(g);
-  float w = max(fwidth(g.x), fwidth(g.y));
+  float w = max(fwidth(g.x), fwidth(g.y)) * uSuper;
   vec2 pc = (id + 0.5) / cells;
   float asp = uPic.z / uPic.w, pa = vHalf.x / vHalf.y;
   // a portrait crop that slides across the picture, mirrored on the far side
@@ -296,11 +326,13 @@ vec3 material(vec3 V) {
     vec2 pn = abs(fract(p / vec2(2.4, 1.2)) - 0.5);
     float w = fwidth(p.x) + fwidth(p.y);
     float seam = fallstep(0.012 + w, 0.0, min((0.5 - pn.x) * 2.4, (0.5 - pn.y) * 1.2));
-    float pud = smoothstep(0.42, 0.60, fbm(vec3(p * 0.42, 3.0)));
+    float pud = smoothstep(0.42, 0.60, fbmD(vec3(p * 0.42, 3.0), w * 0.42));
     vec2 e = vec2(0.05, 0.0);
     float h = vnoise(vec3(p * 2.6, uTime * 0.9));
     vec2 rip = vec2(vnoise(vec3((p + e.xy) * 2.6, uTime * 0.9)) - h, vnoise(vec3((p + e.yx) * 2.6, uTime * 0.9)) - h) * (1.6 + 3.5 * uKick);
-    vec3 c = wet(V, vec3(0.055) * (0.7 + 0.6 * hash2(floor(p / vec2(2.4, 1.2)))), pud, rip, dist);
+    float scuff = 1.0 + 0.9 * grain(p * vec2(6.0, 48.0), w * 48.0) + 0.7 * grain(p * 27.0 + 5.0, w * 27.0);
+    rip *= scuff;
+    vec3 c = wet(V, vec3(0.055) * (0.7 + 0.6 * hash2(floor(p / vec2(2.4, 1.2)))) * scuff, pud, rip, dist);
     return c * (1.0 - 0.6 * seam);
   }
   if (m == 1) return steel(V, vec3(0.42, 0.44, 0.50), 4.0);
@@ -359,16 +391,20 @@ vec3 sky(vec3 rd) {
   return mix(uColA, uColB, smoothstep(-0.5, 0.5, rd.x)) * (0.015 + 0.03 * n) + vec3(0.006, 0.005, 0.009);
 }`;
 const MAT_CRT = `
-vec3 hist(vec2 uv, float delay) {
+float gPx = 0.0;             // one pixel, as a fraction of the small screen's height
+vec3 hist(vec2 uv, float delay, float zoom) {
   float t = mod(uHistNow - delay + 32.0, 16.0);
   vec2 cell = vec2(mod(t, 4.0), floor(t / 4.0));
-  vec3 c = texture(uHist, (cell + clamp(uv, 0.006, 0.994)) / 4.0).rgb;
+  float lod = clamp(log2(max(gPx * zoom * uHistRow, 1.0)) - 0.3, 0.0, 3.0);   // the big sheet has mips
+  vec3 c = textureLod(uHist, (cell + clamp(uv, 0.007, 0.993)) / 4.0, lod).rgb;
   return c * c;
 }
 // what one of the small sets is showing
 vec3 program(vec2 uv, float seed, float mode, float tint, float asp) {
   float pa = uPic.z / uPic.w;
-  vec2 q = uv - 0.5;
+  // the bulge reaches past the edge of the signal: hold it, or the vertical
+  // roll below would wrap in a sliver of the opposite edge
+  vec2 q = vec2(uv.x, clamp(uv.y, 0.002, 0.998)) - 0.5;
   // beat glitch: some sets lose vertical hold
   float gl = step(0.62, hash(seed + floor(uBeats))) * uGlitch;
   q.y = mod(q.y + gl * gl * 0.7 + 0.5, 1.0) - 0.5;
@@ -379,7 +415,7 @@ vec3 program(vec2 uv, float seed, float mode, float tint, float asp) {
     if (mode >= 3.0 && mode < 4.0) s *= 0.55;                        // zoom
     if (mode >= 2.0 && mode < 3.0) q.x = -q.x;
     vec2 off = mode >= 3.0 && mode < 4.0 ? vec2(0.18 * sin(uTime * 0.3 + seed), 0.12) : vec2(0.0);
-    c = hist(q * s + 0.5 + off * (1.0 - s), 1.0 + floor(hash(seed + 3.0) * 13.0));
+    c = hist(q * s + 0.5 + off * (1.0 - s), 1.0 + floor(hash(seed + 3.0) * 13.0), s.y);
     float y = dot(c, vec3(0.3, 0.59, 0.11));
     if (tint > 0.5) {
       vec3 k = tint < 1.5 ? vec3(0.25, 1.0, 0.45) : (tint < 2.5 ? vec3(1.0, 0.55, 0.14) : (tint < 3.5 ? vec3(0.35, 0.62, 1.0) : vec3(1.0, 0.25, 0.55)));
@@ -398,12 +434,15 @@ vec3 program(vec2 uv, float seed, float mode, float tint, float asp) {
     c = mix(uColA, uColB, uv.y) * (0.04 + 1.5 * on);
   } else {                                 // between stations
     float s = hash2(floor(uv * vec2(110.0, 90.0)) + floor(uTime * 24.0) * 7.0);
+    float k = clamp(uFine - 1.0, 0.0, 1.0) * fallstep(0.7, 0.4, gPx * 180.0);
+    if (k > 0.01) s = mix(s, hash2(floor(uv * vec2(260.0, 180.0)) + floor(uTime * 24.0) * 5.0), k * 0.6);
     c = vec3(0.75, 0.85, 1.0) * s * s * (0.18 + 0.12 * sin(uv.y * 9.0 - uTime * 4.0));
   }
   return c;
 }
-vec3 wood(vec2 p, float s) {
+vec3 wood(vec2 p, float s, float fw) {
   float g = fbm(vec3(p.x * 1.4 + s * 9.0, p.y * 16.0, s)) + 0.35 * sin(p.y * 28.0 + 7.0 * vnoise(vec3(p * vec2(0.9, 2.5), s * 5.0)));
+  g += 0.9 * grain(vec2(p.x * 5.0 + s * 31.0, p.y * 80.0), fw * 80.0);
   return mix(vec3(0.12, 0.045, 0.018), vec3(0.42, 0.19, 0.075), clamp(0.5 + 0.45 * (g - 0.4), 0.0, 1.0));
 }
 vec3 material(vec3 V) {
@@ -432,7 +471,8 @@ vec3 material(vec3 V) {
   bool hero = vP.z > 90.0;
   if (hero) style = 0.0;
   vec2 fp = vFace < 2 ? vL.xy * vHalf.xy : (vFace < 4 ? vL.zy * vHalf.zy : vL.xz * vHalf.xz);
-  vec3 alb = style < 0.5 ? wood(fp, hash(s)) : (style < 1.5 ? vec3(0.055, 0.055, 0.065) : (style < 2.5 ? vec3(0.36, 0.35, 0.34) : mix(vec3(0.55, 0.10, 0.06), vec3(0.08, 0.33, 0.36), step(0.5, hash(s + 2.0)))));
+  float fw = fwidth(fp.x) + fwidth(fp.y);
+  vec3 alb = style < 0.5 ? wood(fp, hash(s), fw) : (style < 1.5 ? vec3(0.055, 0.055, 0.065) : (style < 2.5 ? vec3(0.36, 0.35, 0.34) : mix(vec3(0.55, 0.10, 0.06), vec3(0.08, 0.33, 0.36), step(0.5, hash(s + 2.0)))));
   if (style > 0.5) alb *= 0.9 + 0.2 * vnoise(vec3(fp * 50.0, 0.0));
   float gloss = style < 0.5 ? 0.10 : 0.16;
   if (vFace != 0) {
@@ -496,15 +536,16 @@ vec3 material(vec3 V) {
   float d = box2(q, sh - R) - R;
   vec2 g = q / sh;
   float px = fwidth(fp.y);
+  gPx = px / (2.0 * sh.y);
   if (d < 0.0) {
     vec2 b = g * (1.0 + 0.055 * dot(g.yx, g.yx));
     vec2 uv = b * 0.5 + 0.5;
     vec3 c = program(uv, s, vP.z, vP.w, sh.x / sh.y);
     // scanlines and the shadow mask, fading out before they can alias
-    float ln = 90.0 * uv.y, wl = fwidth(ln);
+    float ln = 90.0 * uv.y, wl = fwidth(ln) * uSuper;
     c *= 1.0 + 0.55 * cos(ln * 6.2832) * fallstep(0.45, 0.15, wl);
     vec3 msk = 1.0 + 0.6 * cos(6.2832 * (uv.x * 100.0 + vec3(0.0, 0.333, 0.667)));
-    c *= mix(vec3(1.0), msk, fallstep(0.45, 0.2, fwidth(uv.x * 100.0)));
+    c *= mix(vec3(1.0), msk, fallstep(0.45, 0.2, fwidth(uv.x * 100.0) * uSuper));
     c *= fallstep(1.35, 0.55, length(g * vec2(0.9, 0.9))) * 1.5;
     c *= fallstep(0.0, -0.05 * mn, d);
     // bulging glass: a window glint, and the big picture reflected
@@ -543,7 +584,7 @@ vec3 material(vec3 V) {
 const SKY_CITY = `
 vec3 sky(vec3 rd) {
   float y = max(rd.y, 0.0);
-  float n = fbm(vec3(rd.x * 3.0 + uTime * 0.012, y * 6.0, uTime * 0.02));
+  float n = fbmD(vec3(rd.x * 3.0 + uTime * 0.012, y * 6.0, uTime * 0.02), 0.0);
   vec3 c = mix(uColB, uColA, smoothstep(0.0, 0.6, y)) * (0.07 + 0.20 * n) * exp(-y * 1.3);
   c += vec3(0.012, 0.014, 0.03);
   c += textureLod(uGlow, vec2(0.5 + rd.x, 0.8), 0.0).rgb * 0.22 * exp(-abs(rd.x) * 2.0) * n;
@@ -582,6 +623,16 @@ vec3 facade(vec2 p, vec3 V, vec3 N, vec3 T, float s) {
   float streak = vnoise(vec3(p.x * 5.0, p.y * 0.35, s));
   float pil = fallstep(0.5, 0.42, abs(f.x)) ;
   vec3 alb = mix(vec3(0.17, 0.13, 0.15), vec3(0.09, 0.11, 0.15), hash(s + 1.0)) * (0.55 + 0.6 * streak) * (0.75 + 0.35 * pil);
+  if (uFine > 1.01) {                      // brick on some walls, render on the rest
+    vec2 pm = pw * cs, bs = vec2(0.27, 0.09);
+    if (shop < 0.5 && hash(s + 21.0) < 0.6) {
+      vec2 bq = p / bs, bw = pm / bs;
+      bq.x += 0.5 * mod(floor(bq.y), 2.0);
+      vec2 jn = smoothstep(vec2(0.44, 0.38) - bw, vec2(0.5, 0.5), abs(fract(bq) - 0.5));
+      alb *= 1.0 + min(uFine - 1.0, 1.0) * fallstep(0.5, 0.2, max(bw.x, bw.y)) * (0.5 * (hash2(floor(bq) + s) - 0.5) - 0.40 * max(jn.x, jn.y));
+    }
+    alb *= 1.0 + 0.6 * grain(p * 31.0, max(pm.x, pm.y) * 31.0);
+  }
   alb *= 0.8 + 0.4 * smoothstep(0.02, 0.05, abs(fract(p.y / cs.y + 0.02) - 0.03));
   vec3 bn = normalize(N + T * (streak - 0.5) * 0.5 + vec3(0.0, 0.2, 0.0));
   vec3 c = alb * (picLight(vW, bn) * 3.0 + accent(s) * 0.55 * exp(-abs(p.y - 4.5) * 0.28) + uColA * 0.05);
@@ -623,7 +674,7 @@ vec3 facade(vec2 p, vec3 V, vec3 N, vec3 T, float s) {
   }
   vec3 gl = picSpec(vW, reflect(-V, N), 3.0) * 0.5 + uColA * 0.015;
   c = mix(c, room + gl, win);
-  c = mix(c, c * 0.35, fallstep(aa * 1.5, 0.0, min(abs(f.x), 1.0)) * win);
+  c = mix(c, c * 0.35, fallstep(aa * 1.5 * max(uPx, 1.0), 0.0, min(abs(f.x), 1.0)) * win);
   if (shop > 0.5) {                        // neon outline over each shop
     float e = abs(box2((f - vec2(0.0, 0.43)) * cs, vec2(cs.x * 0.42, 0.02)));
     c += neon(e, accent(id.x * 0.7 + s + 1.0), 0.03) * (0.6 + 0.6 * uBass);
@@ -636,8 +687,9 @@ vec3 material(vec3 V) {
   vec3 N = vFace < 2 ? vNz * (vFace == 0 ? 1.0 : -1.0) : (vFace < 4 ? vNx * (vFace == 2 ? 1.0 : -1.0) : vNy * (vFace == 4 ? 1.0 : -1.0));
   if (m == 0) {
     vec2 p = vW.xz;
+    float fp = fwidth(p.x) + fwidth(p.y);
     float ash = vnoise(vec3(p * 22.0, 0.0));
-    float pud = smoothstep(0.40, 0.56, fbm(vec3(p * vec2(0.55, 0.30), 5.0)));
+    float pud = smoothstep(0.40, 0.56, fbmD(vec3(p * vec2(0.55, 0.30), 5.0), fp * 0.5));
     // rain rings
     vec2 rip = vec2(0.0);
     for (int i = 0; i < 2; i++) {
@@ -654,6 +706,7 @@ vec3 material(vec3 V) {
     float ln = fallstep(0.12 + w, 0.12, abs(p.x)) * step(0.45, fract(p.y * 0.22)) * step(6.5, p.y);
     float zb = fallstep(0.3 + w, 0.3, abs(fract(p.x / 1.3) - 0.5) * 1.3) * step(3.2, p.y) * step(p.y, 5.6);
     float mark = max(ln, zb) * smoothstep(0.25, 0.6, ash + 0.25);
+    ash += 0.9 * grain(p * 58.0, fp * 58.0);   // aggregate
     vec3 b = mix(vec3(0.05, 0.05, 0.06) * (0.5 + ash), vec3(0.5), mark * 0.7);
     return wet(V, b, pud, rip, dist);
   }
@@ -708,7 +761,8 @@ void main() {
   float t = length(d);
   vec3 V = d / max(t, 1e-3);
   vec3 c = material(V);
-  c = mix(sky(-V), c, exp(-t * t * uFog));
+  float fog = 1.0 - exp(-t * t * uFog);
+  if (fog > 0.002) c = mix(c, sky(-V), fog);
   o = vec4(clamp(c, 0.0, 8.0), 0.0);
 }`;
 
@@ -745,7 +799,23 @@ void main() {
 const PIC_FS = HEAD + UNI + LIGHT + `
 in vec2 vQ;
 out vec4 o;
-uniform float uStyle, uGlitchBig;
+uniform float uStyle, uGlitchBig, uCubic;
+// what bicubic (Catmull-Rom) filtering adds over bilinear, where the clip is
+// enlarged: smoother diagonals and no soft diamond pattern at 4K
+vec3 finer(vec2 uv, vec2 fw) {
+  vec2 z = vec2(textureSize(uTex, 0));
+  float k = uCubic * fallstep(1.0, 0.75, max(fw.x * z.x, fw.y * z.y));
+  if (k < 0.01) return vec3(0.0);
+  vec2 p = uv * z, c = floor(p - 0.5) + 0.5, f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2, t0 = (c - 1.0) / z, t3 = (c + 2.0) / z, t12 = (c + w2 / w12) / z;
+  vec3 s = textureLod(uTex, t12, 0.0).rgb * w12.x * w12.y;
+  s += textureLod(uTex, vec2(t0.x, t12.y), 0.0).rgb * w0.x * w12.y + textureLod(uTex, vec2(t3.x, t12.y), 0.0).rgb * w3.x * w12.y;
+  s += textureLod(uTex, vec2(t12.x, t0.y), 0.0).rgb * w12.x * w0.y + textureLod(uTex, vec2(t12.x, t3.y), 0.0).rgb * w12.x * w3.y;
+  s /= w12.x * w12.y + (w0.x + w3.x) * w12.y + w12.x * (w0.y + w3.y);
+  return (clamp(s, 0.0, 1.0) - textureLod(uTex, uv, 0.0).rgb) * k;
+}
 void main() {
   vec2 q = vQ * 2.0 - 1.0, uv = vQ;
   float asp = uPic.z / uPic.w;
@@ -762,11 +832,12 @@ void main() {
     uv.x += roll * 0.012 * sin(uv.y * 40.0 + uTime * 30.0);
     vec2 e = vec2(0.0009 + 0.004 * uGlitchBig, 0.0);
     c = vec3(texture(uTex, uv + e).r, texture(uTex, uv).g, texture(uTex, uv - e).b);
+    c = clamp(c + finer(uv, fwidth(uv)), 0.0, 1.0);
     c *= c;
-    float rows = 200.0, wl = fwidth(uv.y * rows);
+    float rows = 200.0, wl = fwidth(uv.y * rows) * uSuper;
     c *= 1.0 + 0.30 * cos(uv.y * rows * 6.2832) * fallstep(0.5, 0.22, wl);
     vec3 msk = 1.0 + 0.22 * cos(6.2832 * (uv.x * rows * asp + vec3(0.0, 0.333, 0.667)));
-    c *= mix(vec3(1.0), msk, fallstep(0.5, 0.25, fwidth(uv.x * rows * asp)));
+    c *= mix(vec3(1.0), msk, fallstep(0.5, 0.25, fwidth(uv.x * rows * asp) * uSuper));
     float band_ = fract(uv.y * 0.5 + uTime * 0.07);
     c *= 1.0 + 0.05 * fallstep(0.1, 0.0, abs(band_ - 0.5));
     vec2 in_ = fallstep(vec2(1.004), vec2(0.996), abs(q));
@@ -777,21 +848,21 @@ void main() {
     c *= fallstep(0.0, -0.06, d);
     c *= 1.12;
   } else {
-    c = texture(uTex, uv).rgb;
+    c = clamp(texture(uTex, uv).rgb + finer(uv, fwidth(uv)), 0.0, 1.0);
     c *= c;
     // LED lattice: red, green and blue sit a third of a pixel apart. The
     // picture is not quantised to it, only modulated, and it fades out
     // before it can beat against the display's own pixels
     float rows = uStyle < 0.5 ? 180.0 : 150.0;
     vec2 g = uv * vec2(rows * asp, rows);
-    vec2 w = fwidth(g);
+    vec2 w = fwidth(g) * uSuper;
     vec3 lx = 1.0 + 0.34 * cos(6.2832 * (g.x + vec3(0.167, 0.5, 0.833)));
     float ly = 1.0 + 0.32 * cos(6.2832 * (g.y + 0.5));
     c *= mix(vec3(1.0), lx, fallstep(0.42, 0.24, w.x)) * mix(1.0, ly, fallstep(0.42, 0.24, w.y));
     // cabinet seams
     vec2 cb = uv * vec2(floor(asp * 5.0 + 0.5), 5.0);
     vec2 s = abs(fract(cb - 0.5) - 0.5) / max(fwidth(cb), vec2(1e-5));
-    c *= 1.0 - 0.10 * fallstep(1.0, 0.0, min(s.x, s.y));
+    c *= 1.0 - 0.10 * fallstep(1.0, 0.0, min(s.x, s.y) / max(uPx, 1.0));
     c *= 1.04 + 0.06 * uKick;
   }
   o = vec4(max(c, 0.0), a);
@@ -843,14 +914,14 @@ void main() {
   float x = clamp(vU.x, -1.0, 1.0), y = clamp(vU.y, 0.0, 1.0), a;   // see PART_FS
   vec3 c = vC;
   if (vK.z < 0.5) {
-    float n = 0.45 + 0.9 * fbm(vec3(vW.xy * 0.45 + uTime * vec2(0.10, -0.16), vW.z * 0.4 + uTime * 0.12));
+    float n = 0.45 + 0.9 * fbmD(vec3(vW.xy * 0.45 + uTime * vec2(0.10, -0.16), vW.z * 0.4 + uTime * 0.12), 0.0);
     a = (exp(-x * x * 7.0) * 0.65 + exp(-x * x * 60.0) * 0.5) * (1.0 - x * x) * pow(max(1.0 - y, 0.0), 1.5) * n;
     c = mix(c, vec3(1.0), 0.25 * exp(-y * 9.0));
   } else if (vK.z < 1.5) {
     a = exp(-x * x * 9.0) * (1.0 - x * x) * (1.0 - y) * (0.5 + 0.8 * vnoise(vW * 0.9 + uTime * 0.3));
   } else if (vK.z < 2.5) {
     float age = vK.w;
-    float n = fbm(vec3(vW.x * 1.5, vW.y * 1.0 - age * 9.0, vW.z + vK.x));
+    float n = fbmD(vec3(vW.x * 1.5, vW.y * 1.0 - age * 9.0, vW.z + vK.x), 0.0);
     float top = smoothstep(0.0, 0.25, min(age * 3.0, 1.0) - y + 0.25 * n);
     a = smoothstep(0.35, 0.95, n + 0.75 * (1.0 - x * x) - 0.38 - 0.35 * y) * top * (1.0 - y) * fallstep(1.3, 0.2, age);
     a *= smoothstep(0.0, 0.04, y);
@@ -916,9 +987,14 @@ void main() {
     b = a - vec3(0.0, w * 2.0, 0.0);
     vC = (textureLod(uGlow, p.xy, 0.0).rgb * 0.5 + accent(r4 * 3.0) * 0.12) * smoothstep(0.0, 0.1, p.y) * fallstep(1.0, 0.9, p.y);
   }
+  // the last third leaves with the reduced tier; past uCount come the extra,
+  // finer ones of the high tiers
+  bool more = id >= uCount;
+  if (more) vC *= 0.6 * clamp(uFine - 1.0, 0.0, 1.0);
+  else if (id >= uCount * 0.66) vC *= min(uFine, 1.0);
   vec3 mid = mix(b, a, q.y), e = uEye - mid;
   vec3 s = cross(a - b + vec3(0.0, 1e-4, 0.0), e);
-  w = max(w, 0.0009 * length(e));
+  w = max(w, 0.0009 * length(e)) * (more ? 0.75 : 1.0);
   mid += s / max(length(s), 1e-5) * w * q.x;
   gl_Position = uVP * vec4(mid.x, mid.y * uFlip, mid.z, 1.0);
 }`;
@@ -1011,16 +1087,18 @@ void main() {
   float g = clamp(pow(0.16 / max(dot(m * m, vec3(0.299, 0.587, 0.114)), 0.01), 0.65), 0.28, 2.4);
   o = vec4(mix(texture(uPrev, vUv).rgb, s / ws * g, uEase), 1.0);
 }`;
-const COPY = PASS + `void main() { o = vec4(textureLod(uSrc, vUv, 1.5).rgb, 1.0); }`;
+const COPY = PASS + `uniform float uLod; void main() { o = vec4(textureLod(uSrc, vUv, uLod).rgb, 1.0); }`;
 const RAYS = PASS + `
 uniform vec2 uVP;
-uniform float uStep, uFirst;
+uniform float uStep, uTaps;
 void main() {
   vec3 s = vec3(0.0);
   float ws = 0.0;
-  for (int i = 0; i < 9; i++) {
-    float w = 1.0 - float(i) * 0.09;
-    vec3 c = texture(uSrc, mix(vUv, uVP, float(i) * uStep)).rgb;
+  for (int i = 0; i < 17; i++) {
+    float f = float(i) * 8.0 / (uTaps - 1.0);
+    if (f > 8.01) break;
+    float w = 1.0 - f * 0.09;
+    vec3 c = texture(uSrc, mix(vUv, uVP, f * uStep)).rgb;
     s += min(c, vec3(1.5)) * w; ws += w;
   }
   o = vec4(s / ws, 1.0);
@@ -1039,7 +1117,9 @@ void main() {
   float y = dot(c, vec3(0.299, 0.587, 0.114));
   c = mix(vec3(y), c, 1.22) + uColA * 0.03 * (1.0 - y) * (1.0 - y);
   c = mix(c, sqrt(clamp(s.rgb, 0.0, 1.0)), a);
-  o = vec4(clamp(c, 0.0, 1.0) * uFade, 1.0);
+  // half a step of dither: the canvas is 8 bits, and haze would band on a TV
+  float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  o = vec4(clamp(c + n / 255.0, 0.0, 1.0) * uFade, 1.0);
 }`;
 
 // ---------------------------------------------------------------------------
@@ -1306,6 +1386,8 @@ const SHOTS = [
   { x: -4.2, y: 3.4, d: 2.5, f: 0.94 },
 ];
 
+const BUDGET = 2.1e6;             // pixels drawn at the standard level
+
 /** Everything on the GPU: uploads the frame, builds the sets, draws them. */
 class Venue {
   constructor() {
@@ -1352,18 +1434,14 @@ class Venue {
     if (!gl) return;
     for (const t of Object.values(this.tg || {})) if (t?.tex) k.free(t);
     for (const t of [this.pic, this.glowA, this.glowB, this.hist]) k.free(t);
-    if (this.ms) {
-      gl.deleteFramebuffer(this.ms.fbo);
-      gl.deleteRenderbuffer(this.ms.c);
-      gl.deleteRenderbuffer(this.ms.d);
-    }
+    this._freeMulti();
     if (this.raw) gl.deleteTexture(this.raw);
     if (this.boxBuf) {
       gl.deleteBuffer(this.boxBuf); gl.deleteBuffer(this.beamBuf);
       gl.deleteVertexArray(this.boxVao); gl.deleteVertexArray(this.beamVao);
     }
     this.tg = this.pic = this.glowA = this.glowB = this.hist = this.ms = this.raw = this.boxBuf = null;
-    this.lastFrame = null;
+    this.lastFrame = this.fine = null;
     this.builtKey = '';
     this.snap = true;
   }
@@ -1410,37 +1488,85 @@ class Venue {
     this.lastFrame = frame;
   }
 
+  _freeMulti() {
+    const gl = this.k.gl;
+    for (const m of [this.ms, this.msRefl]) if (m) {
+      gl.deleteFramebuffer(m.fbo);
+      gl.deleteRenderbuffer(m.c);
+      gl.deleteRenderbuffer(m.d);
+    }
+    this.ms = this.msRefl = null;
+  }
+
+  /** A multisampled twin for target t with up to n samples, or null. */
+  _multi(t, n) {
+    const gl = this.k.gl, { W, H } = t;
+    const fmt = t.format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8;
+    const can = [...(gl.getInternalformatParameter(gl.RENDERBUFFER, fmt, gl.SAMPLES) || [])];
+    n = can.find(v => v <= n) || can.pop() || 0;   // listed from most to fewest
+    if (n < 2) return null;
+    const m = { fbo: gl.createFramebuffer(), c: gl.createRenderbuffer(), d: gl.createRenderbuffer(), W, H };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, m.fbo);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, m.c);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, fmt, W, H);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, m.c);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, m.d);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, W, H);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, m.d);
+    const good = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (good) return m;
+    gl.deleteFramebuffer(m.fbo); gl.deleteRenderbuffer(m.c); gl.deleteRenderbuffer(m.d);
+    return null;
+  }
+
+  /** Average a multisampled twin into its target. */
+  _resolve(m, t) {
+    const gl = this.k.gl;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, m.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.fbo);
+    gl.blitFramebuffer(0, 0, t.W, t.H, 0, 0, t.W, t.H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** Buffers the size of the frame. All are redrawn from nothing every frame,
+   *  so replacing them loses no state. */
   _targets() {
-    const { k } = this, gl = k.gl, W = k.W, H = k.H;
-    if (this.tg && this.tg.W === W && this.tg.H === H) return this.tg;
-    for (const t of Object.values(this.tg || {})) if (t?.tex) k.free(t);
-    const half = (n) => [Math.max(2, Math.ceil(W / n)), Math.max(2, Math.ceil(H / n))];
-    this.tg = { W, H, scene: k.target(W, H, { depth: true }), refl: k.target(...half(2), { depth: true }), r1: k.target(...half(5)), r2: k.target(...half(5)) };
+    const { k } = this, W = k.W, H = k.H, tier = k.detail;
+    // the reflection: coarser when reduced, antialiased from "high" up
+    const div = tier < 1 ? 3 : 2, aa = tier < 1 ? 2 : 4, soft = tier > 1;
+    const old = this.tg;
+    if (old && old.W === W && old.H === H && old.div === div && old.aa === aa && old.soft === soft) return old;
+    for (const t of Object.values(old || {})) if (t?.tex) k.free(t);
+    this._freeMulti();
+    const part = (n) => [Math.max(2, Math.ceil(W / n)), Math.max(2, Math.ceil(H / n))];
+    const tg = this.tg = { W, H, div, aa, soft, scene: k.target(W, H, { depth: true }), refl: k.target(...part(div), { depth: true }), r1: k.target(...part(5)), r2: k.target(...part(5)) };
     // four samples per pixel for the thin steelwork, where the GPU can
-    if (this.ms) {
-      gl.deleteFramebuffer(this.ms.fbo);
-      gl.deleteRenderbuffer(this.ms.c);
-      gl.deleteRenderbuffer(this.ms.d);
-      this.ms = null;
+    this.ms = this._multi(tg.scene, aa);
+    if (soft) this.msRefl = this._multi(tg.refl, 4);
+    return tg;
+  }
+
+  /** The sheet of recent frames for the small televisions. It grows with the
+   *  tier, carrying over what it holds, and stays large until released. */
+  _sheet() {
+    const { k } = this, gl = k.gl, old = this.hist;
+    const n = [256, 256, 512, 640][k.detail], W = n * 4, H = n * 3;
+    if (old && old.W >= W) return;
+    const t = this.hist = k.target(W, H, { format: 'rgba8' });
+    if (n > 256) {
+      gl.bindTexture(gl.TEXTURE_2D, t.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);   // a further one would mix neighbouring frames
     }
-    const fmt = this.tg.scene.format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8;
-    const n = Math.min(4, (gl.getInternalformatParameter(gl.RENDERBUFFER, fmt, gl.SAMPLES) || [0])[0] || 0);
-    if (n > 1) {
-      const m = { fbo: gl.createFramebuffer(), c: gl.createRenderbuffer(), d: gl.createRenderbuffer(), W, H };
-      gl.bindFramebuffer(gl.FRAMEBUFFER, m.fbo);
-      gl.bindRenderbuffer(gl.RENDERBUFFER, m.c);
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, fmt, W, H);
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, m.c);
-      gl.bindRenderbuffer(gl.RENDERBUFFER, m.d);
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, W, H);
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, m.d);
-      const good = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    if (old) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, old.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.fbo);
+      gl.blitFramebuffer(0, 0, old.W, old.H, 0, 0, W, H, gl.COLOR_BUFFER_BIT, gl.LINEAR);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      if (good) this.ms = m;
-      else { gl.deleteFramebuffer(m.fbo); gl.deleteRenderbuffer(m.c); gl.deleteRenderbuffer(m.d); }
+      k.free(old);
     }
-    return this.tg;
+    if (n > 256) this._mips(t);
   }
 
   _build(aspect, view) {
@@ -1613,7 +1739,15 @@ class Venue {
   frame({ ctx, audio, w, h, dt }, frame, aspect) {
     const { k } = this, gl = k.gl, p = this.p;
     dt = Math.min(0.1, Math.max(0, dt || 0));
-    k.begin(w, h, 2.1e6);
+    k.begin(w, h, BUDGET);
+    // ease between tiers; a cut to another venue hides the step
+    const tier = k.detail;
+    if (this.fine == null || this.snap) this.fine = tier;
+    else this.fine += Math.max(-dt * 1.6, Math.min(dt * 1.6, tier - this.fine));
+    const fine = this.fine;
+    // size drawn relative to what the standard level draws on this display
+    const { scale } = qualityUsed();
+    const px = Math.sqrt(k.W * k.H / Math.min(w * h / (scale * scale), BUDGET));
     k.audio(audio, dt);
     if (frame && frame !== this.lastFrame) this._upload(frame);
     if (!this.pic) return false;
@@ -1621,8 +1755,9 @@ class Venue {
     if (!this.glowA) {
       this.glowA = k.target(32, 18);
       this.glowB = k.target(32, 18);
-      this.hist = k.target(1024, 768, { format: 'rgba8' });
     }
+    this._sheet();
+    const cw = this.hist.W / 4, ch = this.hist.H / 4;
     k.pass(p.glow, { uSrc: this.pic, uPrev: this.glowA, uEase: this.snap ? 1 : 1 - Math.exp(-dt * 7), uLod: Math.max(0, Math.log2(this.pic.W / 32) + 0.5) }, this.glowB);
     [this.glowA, this.glowB] = [this.glowB, this.glowA];
     // recent frames, sixteen to a sheet, for the sets that lag behind
@@ -1631,10 +1766,11 @@ class Venue {
     if (this.histT > 0.085) { this.histT %= 0.085; writes ||= 1; }
     for (let i = 0; i < writes; i++) {
       this.histN = (this.histN + 1) % 16;
-      k.use(p.copy, { uSrc: this.pic }, this.hist);
-      gl.viewport((this.histN % 4) * 256, Math.floor(this.histN / 4) * 192, 256, 192);
+      k.use(p.copy, { uSrc: this.pic, uLod: Math.max(0, Math.min(1.5, Math.log2(this.pic.W / cw) + 0.2)) }, this.hist);
+      gl.viewport((this.histN % 4) * cw, Math.floor(this.histN / 4) * ch, cw, ch);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+    if (writes && cw > 256) this._mips(this.hist);
     this.snap = false;
 
     const tg = this._targets(), view = w / h;
@@ -1647,7 +1783,7 @@ class Venue {
       uKick: this.kick, uBass: this.bass, uMid: this.mid, uTreb: this.treb, uLevel: this.level, uGlitch: this.glitch, uGlitchBig: this.glitch * Math.min(1, this.level * 1.5) * 0.5,
       uBeats: this.beats, uColA: A, uColB: B, uColC: C, uTex: this.pic, uGlow: this.glowA, uHist: this.hist, uHistNow: this.histN,
       uFog: [0.00022, 0.0, 0.00055][scn.sky], uStyle: scn.sky, uRect: cam.rect,
-      uCount: 0,
+      uPx: px, uSuper: Math.max(1, k.W * scale / w), uHistRow: ch, uWet: [2, 3, 5, 7][tier], uBias: Math.log2(px * 2 / tg.div),
     };
     const nBeam = this._beams();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.beamBuf);
@@ -1657,6 +1793,7 @@ class Venue {
 
     const world = (target, flip) => {
       const e = { ...u, uFlip: flip, uEye: [cam.eye[0], cam.eye[1] * flip, cam.eye[2]], uRefl: flip > 0 ? tg.refl : this.glowA,
+        uFine: flip > 0 ? fine : Math.min(1, fine), uCubic: flip > 0 ? Math.max(0, Math.min(1, fine - 1)) : 0,
         uRect: flip > 0 ? cam.rect : [-1, -1, -1, -1] };
       k.pass(prog.bg, e, target);
       gl.enable(gl.DEPTH_TEST);
@@ -1680,8 +1817,8 @@ class Venue {
         gl.bindVertexArray(k.h.vao);
       }
       const parts = (kind, n, box) => {
-        k.use(p.part, { ...e, uKind: kind, uBox: box, uJets: this.jetData }, target);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
+        k.use(p.part, { ...e, uKind: kind, uBox: box, uJets: this.jetData, uCount: n }, target);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, Math.ceil(n * (fine > 1.01 && flip > 0 ? 1.7 : fine > 0.01 ? 1 : 0.66)));
       };
       if (scn.sky === 0) parts(0, 1500, [1, 1, 1]);
       if (scn.sky === 2) parts(1, 2600, [P.W * 2, 13, P.D - 2]);
@@ -1691,18 +1828,16 @@ class Venue {
       gl.disable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LESS);
     };
-    world(tg.refl, -1);
+    world(this.msRefl || tg.refl, -1);
+    if (this.msRefl) this._resolve(this.msRefl, tg.refl);
     this._mips(tg.refl);
     world(this.ms || tg.scene, 1);
-    if (this.ms) {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.ms.fbo);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tg.scene.fbo);
-      gl.blitFramebuffer(0, 0, k.W, k.H, 0, 0, k.W, k.H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    }
+    if (this.ms) this._resolve(this.ms, tg.scene);
     // haze: the picture's light smeared outwards from its centre
     const vp = [(cam.rect[0] + cam.rect[2]) / 2, (cam.rect[1] + cam.rect[3]) / 2];
-    k.pass(p.rays, { uSrc: tg.scene, uVP: vp, uStep: 0.07 }, tg.r1);
-    k.pass(p.rays, { uSrc: tg.r1, uVP: vp, uStep: 0.010 }, tg.r2);
+    const taps = [7, 9, 13, 17][tier];
+    k.pass(p.rays, { uSrc: tg.scene, uVP: vp, uStep: 0.07, uTaps: taps }, tg.r1);
+    k.pass(p.rays, { uSrc: tg.r1, uVP: vp, uStep: 0.010, uTaps: taps }, tg.r2);
     k.pass(p.final, { uSrc: tg.scene, uRays: tg.r2, uColA: A, uHaze: [0.09, 0.03, 0.07][scn.sky] * (1 + 0.35 * this.kick), uFade: 1 }, null);
     k.blit(ctx, w, h);
     return true;
@@ -1804,8 +1939,9 @@ export class MemeCycle {
     if (!this.loading) {
       const q = new URLSearchParams(window.location.search).get('memes');
       // packs are ~1 MB each and decoded a few frames at a time, so anything
-      // bigger than a small window gets them
-      const hd = q ? q === 'hd' : Math.max(w, h) >= 1100;
+      // bigger than a small window gets them. Judged by the display, not by
+      // what the governor happens to render at when the show starts
+      const hd = q ? q === 'hd' : Math.max(w, h) / qualityUsed().scale >= 1100;
       this.loading = this._load(hd);
     }
     if (this.venue === null) {

@@ -12,14 +12,20 @@
  * Facet normals travel with the colour, so lamps sweep over the unfolded
  * window as one relief, and the spectrum lights it from the centre outwards.
  * A new mirror order arrives as a ring of light opening from the middle.
+ *
+ * With frame time to spare the chamber and its plate grow with the screen, and
+ * `uFine` (0 standard, 0.5 high, 1 ultra; eased, so a change never pops) adds
+ * a smooth spectrum in place of three-colour dispersion, polished facet joints
+ * seen through the stones and a finer engraving under the enamel.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=6';
 
 const N_GEM = 11, N_SHARD = 3, N_BEAD = 4, N_SHOT = 6;
 const PIECES = N_GEM + N_SHARD + N_BEAD + N_SHOT;
 const PLANES = 25;
 const CUTS = 4;
 const RINGS = 3;
+const BUDGET = 2.6e6;       // pixels drawn at the standard level
 const TAU = Math.PI * 2;
 
 const HEAD = `#version 300 es
@@ -41,7 +47,7 @@ uniform vec4 uMat[${PIECES}];
 uniform vec3 uGem[3];
 uniform vec3 uEnA, uEnB, uL0, uL1;
 uniform vec4 uPh;                 // plate spin, caustic, lamp, scroll
-uniform float uBass, uKick;
+uniform float uBass, uKick, uFine, uEdge;   // uEdge: 1, less on a finer plate
 
 vec2 rot(vec2 p, float a) { float c = cos(a), s = sin(a); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }
 
@@ -97,6 +103,11 @@ void main() {
   vec2 lamp = vec2(cos(uPh.z), sin(uPh.z)) * 0.7;
   vec2 dir = q / r;
   vec2 g = dir * (cos(w1) + cos(w2)) * 0.45 + vec2(-dir.y, dir.x) * (cos(w1) - cos(w2)) * 0.35;
+  // a second, much finer cut along the same waves
+  if (uFine > 0.0) {
+    float cut = uFine * smoothstep(0.08, 0.25, r) * 0.30;
+    g += dir * (cos(w1 * 4.0) + cos(w2 * 4.0)) * cut * 0.5;
+  }
   vec3 n = normalize(vec3(g, 1.6));
   vec3 L = normalize(vec3(lamp - p, 0.8));
   vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
@@ -110,10 +121,11 @@ void main() {
 
   // gold wire laid on top, with its own small shadow
   float d = scroll(q);
-  vec2 e = vec2(0.004, 0.0);
-  vec2 gd = vec2(scroll(q + e.xy) - scroll(q - e.xy), scroll(q + e.yx) - scroll(q - e.yx)) / 0.008;
+  float h = 0.004 * uEdge;
+  vec2 e = vec2(h, 0.0);
+  vec2 gd = vec2(scroll(q + e.xy) - scroll(q - e.xy), scroll(q + e.yx) - scroll(q - e.yx)) / (2.0 * h);
   col *= mix(0.30, 1.0, smoothstep(-0.005, 0.045, scroll(q - rot(vec2(0.012, -0.014), uPh.x))));
-  float cov = fallstep(0.0025, -0.0025, d);
+  float cov = fallstep(0.0025 * uEdge, -0.0025 * uEdge, d);
   float hgt = clamp(-d / 0.013, 0.0, 1.0);
   vec3 gn = normalize(vec3(rot(gd, -uPh.x) * (1.0 - hgt) * 1.5, 0.55 + hgt));
   vec3 rl = reflect(vec3(0.0, 0.0, -1.0), gn);
@@ -153,7 +165,7 @@ uniform vec3 uGem[3];
 uniform vec3 uL0, uL1, uEnA;
 uniform vec4 uPh;
 uniform vec2 uSlosh;
-uniform float uPx, uBass;
+uniform float uPx, uBass, uFine;
 
 const float ZB = -0.62;           // where the plate lies
 
@@ -334,6 +346,7 @@ void main() {
     col += thr * rf * mix(tint, vec3(1.0), 0.45) * min(F, 1.0);
     // polished arrises catch the light
     if (mt.x < 3.5) col += thr * (tint * 0.5 + 0.12) * fallstep(0.035, 0.0, be) * (0.25 + 0.75 * max(dot(wn, normalize(vec3(-0.5, 0.6, 0.6))), 0.0));
+    if (mt.x < 3.5) col += thr * (rf * 0.10 + tint * 0.25) * fallstep(0.013, 0.0, be) * uFine;  // and a hairline of polish
     thr *= 1.0 - F;
 
     vec3 lp = bo + bd * (best / R);
@@ -361,14 +374,19 @@ void main() {
       int base = int(mt.x) * ${PLANES};
       vec3 od = d;
       for (int k = 0; k < 5; k++) {
-        float t = 1e3;
+        float t = 1e3, t2 = 1e3;
         int f = 0;
         for (int j = 0; j < ${PLANES}; j++) {
           vec4 pl = uPlane[base + j];
           float dn = dot(pl.xyz, d);
           if (dn < 1e-4) continue;
           float s = max(pl.w - dot(pl.xyz, lp), 0.0) / dn;
-          if (s < t) { t = s; f = j; }
+          if (s < t) { t2 = t; t = s; f = j; } else t2 = min(t2, s);
+        }
+        if (k == 0 && uFine > 0.0) {   // the joints of the back facets, seen through the stone
+          float jn = fallstep(0.030, 0.0, t2 - t) * uFine;
+          col += thr * tint * jn * (0.05 + 0.16 * mt.w);
+          thr *= 1.0 - 0.30 * jn;
         }
         t = min(t, 3.0);
         lp += d * t;
@@ -398,8 +416,18 @@ void main() {
   if (open && cov < 0.999) {
     vec3 c = behind(ro, rd, lod);
     if (dot(disp, disp) > 1e-7) {
-      c.r = behind(ro, normalize(rd - disp), lod).r;
-      c.b = behind(ro, normalize(rd + disp), lod).b;
+      if (uFine <= 0.0) {
+        c.r = behind(ro, normalize(rd - disp), lod).r;
+        c.b = behind(ro, normalize(rd + disp), lod).b;
+      } else {                       // red and blue drawn out about the same centres
+        float w = 0.3 * uFine;
+        vec3 a0 = behind(ro, normalize(rd - disp * (1.0 + w)), lod), a1 = behind(ro, normalize(rd - disp), lod);
+        vec3 a2 = behind(ro, normalize(rd - disp * (1.0 - w)), lod), b0 = behind(ro, normalize(rd + disp * (1.0 - w)), lod);
+        vec3 b1 = behind(ro, normalize(rd + disp), lod), b2 = behind(ro, normalize(rd + disp * (1.0 + w)), lod);
+        c = vec3(a1.r * 0.5 + (a0.r + a2.r) * 0.25,
+                 c.g,
+                 b1.b * 0.5 + (b0.b + b2.b) * 0.25);
+      }
     }
     col += thr * c;
   }
@@ -434,6 +462,7 @@ uniform vec4 uRing[${RINGS}];     // radius, strength
 uniform vec3 uL0, uL1, uEnA;
 uniform vec4 uPh;
 uniform float uGain, uKick, uLive;
+uniform float uLine;              // height in pixels at which the joint is a pixel wide
 
 float spec(float x) { return min(texture(uAudio, vec2(0.02 + 0.8 * clamp(x, 0.0, 1.0), 0.25)).r * uGain, 1.0); }
 
@@ -528,8 +557,9 @@ void main() {
 
   // each bounce costs a little light and leans the colour towards the glass
   body *= pow(vec3(0.945, 0.955, 0.965), vec3(bounce));
-  float px = 2.0 / uRes.y * uView.z;
-  float hair = 1.0 - smoothstep(px * 0.6, px * 2.2, seam);
+  // the same share of the picture at every resolution, only its edge gets crisper
+  float mid = 2.8 / uLine * uView.z, soft = max(1.6 / uRes.y, 0.6 / uLine) * uView.z;
+  float hair = 1.0 - smoothstep(mid - soft, mid + soft, seam);
   body *= 1.0 - 0.45 * hair;
   // the waveform runs along the mirror joints as a thread of light
   float wv = abs(texture(uAudio, vec2(fract(r * 0.42), 0.75)).r * 2.0 - 1.0);
@@ -638,6 +668,7 @@ export class JewelKaleidoscope {
     this.order = 0;
     this.front = 9;                    // the present order fills the screen
     this.hold = 0;
+    this.fine = -1;                    // eased extra detail; < 0: not set yet
     this.beats = 0;
     this.slosh = [0.3, -0.8, 0, 0];
   }
@@ -653,21 +684,24 @@ export class JewelKaleidoscope {
   release() {
     if (!this.gl?.ok) return;
     for (const n of ['plate', 'col', 'nrm']) { this.gl.free(this[n]); this[n] = null; }
+    this.fine = -1;
   }
 
-  _targets(k) {
+  _targets(k, line) {
     const gl = k.gl;
     // about two chamber texels per screen pixel each way
-    const W = Math.max(256, Math.min(1152, Math.round(k.H * 1.0 / 64) * 64 + 64));
+    const cap = 1152 * Math.max(1, k.H / line);
+    const std = Math.max(256, Math.min(cap, Math.round(k.H / 64) * 64 + 64));
+    const W = Math.min(2560, Math.round(std * [0.84, 1, 1.06, 1.15][k.detail] / 32) * 32);
     if (this.col && this.col.W === W) return;
-    this.release();
+    for (const n of ['plate', 'col', 'nrm']) k.free(this[n]);
     const mip = (t) => {
       gl.bindTexture(gl.TEXTURE_2D, t.tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       return t;
     };
     const H = Math.round(W * 0.92 / 1.06);
-    const P = Math.min(1024, W);
+    const P = W <= 1152 ? Math.min(1024, W) : Math.min(2048, Math.round(W / 36) * 32);
     this.plate = mip(k.target(P, P));
     this.col = mip(k.target(W, H));
     this.nrm = mip(k.target(W, H, { format: 'rgba8' }));
@@ -689,10 +723,18 @@ export class JewelKaleidoscope {
       return;
     }
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
-    k.begin(w, h, 2.6e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
-    this._targets(k);
+    // height drawn at the standard level on this display
+    const { scale } = qualityUsed();
+    const line = Math.min(h / scale, Math.sqrt(BUDGET * h / w));
+    this._targets(k, line);
+    const want = Math.max(0, k.detail - 1) / 2;
+    this.fine = this.fine >= 0 ? this.fine + Math.max(-dt * 1.2, Math.min(dt * 1.2, want - this.fine)) : want;
     const U = this._simulate(audio, dt, k.spec);
+    U.uFine = this.fine;
+    U.uLine = line;
+    U.uEdge = Math.min(1, 1024 / this.plate.W);
     const gl = k.gl;
     const mips = (t) => { gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.generateMipmap(gl.TEXTURE_2D); };
     k.pass(this.pPlate, U, this.plate);

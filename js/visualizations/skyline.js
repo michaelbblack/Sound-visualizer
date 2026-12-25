@@ -14,8 +14,12 @@
  * facades, so edges can be multisampled. Passes: the city upside down at half
  * size for the reflection, then sky + water + streets, city, light beams, and
  * a grade.
+ *
+ * kit.detail arrives in the shaders as uQ, eased so a change of tier fades in:
+ * more octaves in the clouds, haze and ripples, more taps in the reflection,
+ * and rooms behind the nearer windows.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit } from '../lib/glhost.js?v=6';
 
 const PITCH = 1.5;                    // one lot
 const COLS = 96;
@@ -26,6 +30,7 @@ const BANDS = 48;
 const SPAN = 36;                      // width of the spectrum in the world
 const WAVES = 4;
 const BEAMS = 9;
+const BUDGET = 1.9e6;                 // pixels drawn as standard
 const NEAR = 0.5;
 const FAR = 220;
 
@@ -38,11 +43,13 @@ uniform vec2 uFov;       // half extents of the view at distance 1
 uniform float uCx;       // where the spectrum is centred, relative to the camera
 uniform float uTime, uKick, uBass, uTreb, uLevel;
 uniform float uDrift;    // distance flown; unlike uCam.x it does not wrap with the city
+uniform float uQ;        // fidelity: 0 reduced, 1 standard, 2 high, 3 ultra; any value between
 uniform vec3 uGlow, uHaze, uTop, uWarm, uCool, uNeonA, uNeonB;
 uniform vec2 uWaves[${WAVES}];
 const float P = ${P.toFixed(1)};
 // smoothstep running downhill: reversed edges are undefined in GLSL
 float fallstep(float hi, float lo, float x) { float t = clamp((hi - x) / max(hi - lo, 1e-7), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+float tier(float n) { return clamp(uQ - n + 1.0, 0.0, 1.0); }   // 1 once tier n is reached
 float h11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float vnoise(vec2 p) {
@@ -68,6 +75,7 @@ vec3 haze(vec3 c, vec3 rel) {
   float inland = max(0.0, (rel.z - uCam.z + 2.0) / max(dir.z, 0.15));
   float y = max(rel.y + uCam.y, 0.0);
   float bank = vnoise(vec2((rel.x + uDrift) * 0.10 + uTime * 0.05, y * 0.22 + rel.z * 0.13));
+  if (uQ > 1.0) bank += tier(2.0) * 0.30 * (vnoise(vec2((rel.x + uDrift) * 0.31 + uTime * 0.08, y * 0.70 + rel.z * 0.37) + 5.0) - 0.5);
   float f = 1.0 - exp(-inland * (0.013 + 0.052 * exp(-y * 0.24)) * (0.55 + 0.9 * bank) - d * 0.0022);
   return mix(c, airglow(dir), f);
 }
@@ -255,6 +263,23 @@ void main() {
       wc = mix(wc, neon * 1.25, hot * 0.9);
       // interiors: brighter towards the ceiling
       float inside = mix(0.65 + 0.7 * (1.0 - fract(g.y)), 1.0, far);
+      // close enough to see into: frames, blinds, lamps and furniture
+      float fine = tier(2.0) * fallstep(0.24, 0.09, max(w.x, w.y));
+      if (fine > 0.0) {
+        vec2 f = fract(g);
+        float r3 = fract(r1 * 57.3 + r2 * 13.7);
+        float bl = 0.15 + 0.6 * r3;                      // how far the blind is down
+        float blind = step(0.55, fract(r1 * 91.7)) * clamp((bl - f.y) / w.y + 0.5, 0.0, 1.0);
+        float slats = 1.0 - 0.30 * tier(3.0) * fallstep(0.10, 0.05, w.y) * (0.5 + 0.5 * cos(f.y * 62.83));
+        float stuff = clamp((f.y - (0.66 + 0.16 * h21(vec2(floor(f.x * 5.0), r3 * 60.0)))) / w.y + 0.5, 0.0, 1.0);
+        vec2 lp = (f - vec2(0.25 + 0.5 * r3, 0.36)) * vec2(1.0, 1.3);
+        float room = (0.90 + 0.75 * exp(-dot(lp, lp) * 26.0)) * (1.0 - 0.55 * stuff);
+        float mull = 1.0 - 0.60 * clamp((0.022 - abs(f.x - 0.5)) / w.x + 0.5, 0.0, 1.0) * step(style, 2.5) * step(0.5, style);
+        inside *= mix(1.0, mix(room, 0.80 * slats, blind) * mull, fine);
+        // joints and weathering between the panes
+        float seam = clamp((0.03 - abs(f.y - 0.5 + 0.5 * sign(0.5 - f.y))) / w.y + 0.5, 0.0, 1.0);
+        col *= mix(1.0, (0.78 + 0.44 * vnoise(vec2(vF.x * 9.0 + seed * 50.0, vF.y * 2.2))) * (1.0 - 0.35 * seam), fine);
+      }
       // glass picks up the sky and its neighbours
       vec3 rd = reflect(view, vN);
       float fr = 0.05 + 0.6 * pow(1.0 - clamp(-dot(view, vN), 0.0, 1.0), 4.0);
@@ -283,9 +308,20 @@ out vec4 o;
 uniform vec2 uRes;
 uniform float uFlip, uTraffic;
 uniform sampler2D uMirror;
-float fbm(vec2 p) {
-  float s = 0.0, a = 0.5;
-  for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3; a *= 0.5; }
+uniform float uLod;       // log2 of the size drawn over the standard size
+uniform float uTaps;
+// five octaves as standard; the reduced tier drops one, the high ones add two
+// where the pixels (foot: size of one) can hold them
+float fbm(vec2 p, float foot) {
+  float s = 0.0, a = 0.5, f = 1.0;
+  for (int i = 0; i < 7; i++) {
+    float k = i < 4 ? 1.0 : tier(float(i - 3));
+    if (i > 4) k *= fallstep(0.9, 0.3, foot * f);
+    if (i < 5) s += a * 0.5;                            // what is left out keeps its mean
+    if (k > 0.0) s += a * k * (vnoise(p) - 0.5);
+    else if (i > 4) break;
+    p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3; a *= 0.5; f *= 2.0;
+  }
   return s;
 }
 vec3 sky(vec3 d) {
@@ -299,9 +335,10 @@ vec3 sky(vec3 d) {
   vec2 so = (vec2(h21(si + 3.0), h21(si + 11.0)) - 0.5) * 0.7;
   float star = step(0.95, sr) * pow(h21(si + 77.0), 3.0) * 1.8 * exp(-dot(sf - so, sf - so) * 60.0) * (0.4 + 0.6 * sin(uTime * (1.0 + sr) + sr * 90.0) * 0.5 + 0.3);
   vec2 q = p * vec2(0.55, 0.75) + vec2(uDrift * 0.02, uTime * 0.012);
-  float wx = fbm(q * 0.8 + 11.0);
-  float n = fbm(q + wx * 1.4);
-  float n2 = fbm(q + wx * 1.4 + vec2(0.05, -0.16));   // offset towards the city: relief
+  float foot = 2.0 * uFov.y / uRes.y / ((y + 0.16) * (y + 0.16));
+  float wx = fbm(q * 0.8 + 11.0, 1e3);
+  float n = fbm(q + wx * 1.4, foot);
+  float n2 = fbm(q + wx * 1.4 + vec2(0.05, -0.16), foot);   // offset towards the city: relief
   float cl = smoothstep(0.36, 0.72, n);
   float rel = clamp((n - n2) * 5.0 + 0.45, 0.0, 1.4);
   float beat = 0.8 + 0.5 * uBass + 0.25 * uKick;
@@ -346,8 +383,9 @@ vec3 water(vec3 d) {
   float a = 1.0, f = 0.9;
   mat2 R = mat2(0.966, 0.259, -0.259, 0.966);
   vec2 q = p * vec2(0.34, 1.25);
-  for (int i = 0; i < 4; i++) {
-    float k = a * fallstep(1.1, 0.25, foot * f);
+  for (int i = 0; i < 6; i++) {
+    float k = a * fallstep(1.1, 0.25, foot * f) * (i < 3 ? 1.0 : tier(float(i - 2)));
+    if (k <= 0.0) break;                               // finer ones are gone as well
     vec2 s = q * f + vec2(uTime * 0.35, -uTime * 0.55) * (1.0 + float(i) * 0.4);
     float n0 = vnoise(s);
     g += k * (vec2(vnoise(s + vec2(0.12, 0.0)), vnoise(s + vec2(0.0, 0.12))) - n0) / 0.12;
@@ -362,11 +400,12 @@ vec3 water(vec3 d) {
   float ws = 0.0;
   // light smears vertically in rough water
   float len = 0.022 + 0.030 * fallstep(30.0, 5.0, t);
-  for (int i = 0; i < 15; i++) {
-    float k = (float(i) - 7.0) / 7.0;
+  for (int i = 0; i < 31; i++) {
+    if (float(i) >= uTaps) break;
+    float k = ((float(i) + 0.5) / uTaps * 2.0 - 1.0) * (15.0 / 14.0);
     float wt = exp(-k * k * 1.6);
     vec2 uv = vUv + off * (0.75 + 0.25 * k) + vec2(0.0, k * len);
-    c += dec(textureLod(uMirror, clamp(uv, 0.002, 0.998), 1.4).rgb) * wt;
+    c += dec(textureLod(uMirror, clamp(uv, 0.002, 0.998), 1.4 + uLod).rgb) * wt;
     ws += wt;
   }
   c /= ws;
@@ -387,7 +426,7 @@ void main() {
   else {
     float t = uCam.y / -d.y;
     if (uFlip > 0.5) c = airglow(vec3(d.x, 0.0, d.z));
-    else c = d.z * t < uCam.z - 2.6 ? water(d) : streets(d);
+    else c = d.z * t < uCam.z - 2.54 ? water(d) : streets(d);
   }
   o = vec4(enc(c), 1.0);
 }`;
@@ -435,6 +474,7 @@ out vec4 o;
 uniform sampler2D uTex;
 uniform float uExp;
 uniform vec3 uTop;
+uniform float uQ;
 vec3 dec(vec3 c) { return c / max(0.02, 1.0 - max(c.r, max(c.g, c.b))); }
 void main() {
   vec3 c = dec(texture(uTex, vUv).rgb) * uExp;
@@ -443,7 +483,9 @@ void main() {
   float y = dot(c, vec3(0.3, 0.6, 0.1));
   c = mix(vec3(y), c, 1.16);
   c = mix(c, c * c * (3.0 - 2.0 * c), 0.45);
-  o = vec4(clamp(c, 0.0, 1.0), 1.0);
+  // the night is all slow gradients: dither away the 8-bit steps
+  float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  o = vec4(clamp(c + n * clamp(uQ - 1.0, 0.0, 1.0) / 255.0, 0.0, 1.0), 1.0);
 }`;
 
 // glow at the horizon, haze, top of the sky, warm and cool windows, neon for
@@ -551,6 +593,7 @@ export class SpectrumCity {
   }
 
   release() {
+    this.q = undefined;
     if (this.tg) {
       const { k } = this, gl = k.gl;
       k.free(this.tg.mirror);
@@ -751,9 +794,13 @@ export class SpectrumCity {
       return;
     }
     const gl = k.gl;
-    k.begin(w, h, 1.9e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
     this._bars(dt);
+    // a new tier fades in over about a second
+    const d = k.detail;
+    this.q = this.q === undefined ? d : this.q + Math.max(-dt * 1.6, Math.min(dt * 1.6, d - this.q));
+    const std = h * Math.sqrt(Math.min(1, BUDGET / (w * h)));
     const tg = this._targets(k.W, k.H);
     const geo = this._geometry();
     gl.activeTexture(gl.TEXTURE0);
@@ -772,6 +819,8 @@ export class SpectrumCity {
       uGlow: glow, uHaze: hz, uTop: top, uWarm: warm, uCool: cool, uNeonA: nA, uNeonB: nB,
       uWaves: this.wbuf, uTraffic: this.traffic, uDrift: this.drift,
       uBars: geo.bars, uMirror: tg.mirror, uBase: this.base, uDir: this.dir,
+      uQ: this.q, uLod: Math.max(0, Math.log2(k.H / std)),
+      uTaps: this.q < 1 ? Math.round(10 + 5 * this.q) : Math.round(15 + 8 * (this.q - 1)),
     };
     const scene = (target, flip) => {
       const v = { ...u, uFlip: flip };
@@ -803,7 +852,7 @@ export class SpectrumCity {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tg.flat.fbo);
     gl.blitFramebuffer(0, 0, k.W, k.H, 0, 0, k.W, k.H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    k.pass(this.final, { uTex: tg.flat, uTop: top, uExp: 0.62 }, null);
+    k.pass(this.final, { uTex: tg.flat, uTop: top, uExp: 0.62, uQ: this.q }, null);
     k.blit(ctx, w, h);
   }
 }

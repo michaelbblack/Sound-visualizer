@@ -12,14 +12,27 @@
  * shadows and subsurface glow, and every jet is a coloured lamp.
  *
  * The solver always advances in 1/60 s steps, whatever the frame rate.
+ *
+ * kit.detail sets the size of the grids (TIERS). When it changes, new buffers
+ * are made over a few frames and the running fluid is resampled into them, so
+ * the storm carries on; the extra shading and particles fade in and out.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit } from '../lib/glhost.js?v=6';
 
 const TAU = Math.PI * 2;
 const STEP = 1 / 60;
 const NE = 16;       // emitters: 6 jets, 2 vortices, 8 sparks
-const PSIDE = 80;    // PSIDE^2 suspended particles
-const PRESSURE_ITERS = 22;
+const PSIDE = 128;   // PSIDE^2 suspended particles are simulated
+// by kit.detail: dye, velocity and injection grids in cells, pressure
+// iterations, particles drawn, parts in which the dye is traced, extra shading
+const DYE_STD = 1.25e6;
+const VEL_STD = 84e3;
+const TIERS = [
+  { dye: 0.9e6, vel: VEL_STD, ink: 180e3, iters: 17, parts: 4600, sub: 1, fine: 0 },
+  { dye: DYE_STD, vel: VEL_STD, ink: 230e3, iters: 22, parts: 6400, sub: 1, fine: 0 },
+  { dye: 2.5e6, vel: 105e3, ink: 340e3, iters: 26, parts: 10000, sub: 2, fine: 0.6 },
+  { dye: 5e6, vel: 130e3, ink: 500e3, iters: 32, parts: 16384, sub: 3, fine: 1 },
+];
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -187,12 +200,21 @@ void main() {
 const DYE = HEAD + BICUBIC + `
 uniform sampler2D uVel, uDye, uInk;
 uniform float uDt, uAspect;
+uniform int uSub;
 void main() {
-  vec2 asp = vec2(uAspect, 1.0);
-  vec2 v = texture(uVel, vUv).xy;
-  v = texture(uVel, vUv - 0.5 * uDt * v / asp).xy;
-  vec4 c = max(sharp(uDye, vUv - uDt * v / asp, uRes), 0.0);
-  c += texture(uInk, vUv) * uDt;
+  // back along the flow. In a single stride, fast jets grow combed edges, which
+  // a fine grid no longer blurs away: there the path is walked in uSub parts,
+  // collecting fresh ink on the way
+  vec2 k = uDt / float(uSub) / vec2(uAspect, 1.0), x = vUv;
+  vec4 ink = vec4(0.0);
+  for (int i = 0; i < 4; i++) {
+    if (i >= uSub) break;
+    ink += texture(uInk, x);
+    vec2 v = texture(uVel, x).xy;
+    x -= k * texture(uVel, x - 0.5 * k * v).xy;
+  }
+  vec4 c = max(sharp(uDye, x, uRes), 0.0);
+  c += ink * uDt / float(uSub);
   // fade, faster where ink has piled up, so it never fills to a flat sheet
   float tot = dot(c, vec4(1.0));
   c *= exp(-uDt * (vec4(0.72, 0.72, 0.72, 0.8) + 1.2 * max(0.0, tot - 0.9)));
@@ -214,7 +236,14 @@ void main() {
   o = s / w;
 }`;
 
-const SHADE = HEAD + `
+// carry a field over to a grid of another size
+const COPY = HEAD + BICUBIC + `
+uniform sampler2D uSrc;
+uniform vec2 uSrcRes;
+uniform float uMul, uSharp;
+void main() { o = (uSharp > 0.5 ? sharp(uSrc, vUv, uSrcRes) : texture(uSrc, vUv)) * uMul; }`;
+
+const SHADE = HEAD + BICUBIC + `
 uniform sampler2D uDye, uSoft, uVel;
 uniform vec2 uDyeRes, uLight;
 uniform vec3 uPal[4];
@@ -222,7 +251,7 @@ uniform vec3 uDeep, uKey;
 uniform vec4 uE[${NE}];
 uniform vec4 uI[${NE}];
 uniform vec4 uPh;
-uniform float uAspect, uPulse, uLevel;
+uniform float uAspect, uPulse, uLevel, uFine;
 vec3 tint(vec4 c) {
   // sharpened weights: where inks meet, one wins, so mixtures stay saturated
   vec4 w = c * c * c + 1e-6;
@@ -234,24 +263,37 @@ float height(float d) { return 1.0 - exp(-1.5 * d); }
 void main() {
   vec2 uv = 0.5 + (vUv - 0.5) * 0.94;  // crop the basin walls
   vec2 asp = vec2(uAspect, 1.0), p = uv * asp;
-  vec2 e = 1.6 / uDyeRes;
-  vec4 c = texture(uDye, uv);
+  vec2 e = mix(1.6, 2.5, uFine) / uDyeRes;  // wider on a finer grid, or every wrinkle would stand out
+  vec4 c = uFine > 0.0 ? mix(texture(uDye, uv), sharp(uDye, uv, uDyeRes), uFine) : texture(uDye, uv);
   vec4 s = texture(uSoft, uv);
   float d = dot(c, vec4(1.0)), sd = dot(s, vec4(1.0));
 
   // normals: crisp folds from the dye, broad roundness from the blurred dye
   vec2 g = vec2(height(dens(uv + vec2(e.x, 0))) - height(dens(uv - vec2(e.x, 0))),
                 height(dens(uv + vec2(0, e.y))) - height(dens(uv - vec2(0, e.y))));
+  float near = 0.0;
+  if (uFine > 0.0) {
+    // diagonal taps round off the grid in the normals
+    float a0 = height(dens(uv + e * 0.8)), a1 = height(dens(uv - e * 0.8));
+    float a2 = height(dens(uv + vec2(e.x, -e.y) * 0.8)), a3 = height(dens(uv + vec2(-e.x, e.y) * 0.8));
+    g = mix(g, 0.5 * g + 0.3125 * vec2(a0 - a1 + a2 - a3, a0 - a1 - a2 + a3), uFine);
+    // contact shadows: folds that stand between this point and the light
+    for (int i = 1; i <= 4; i++) {
+      float x = float(i);
+      near += max(0.0, height(dens(uv + uLight / asp * x * 0.0022)) - height(d) - 0.03 * x);
+    }
+  }
   vec2 b = vec2(0.012) / asp;
   vec2 G = vec2(height(dot(texture(uSoft, uv + vec2(b.x, 0)), vec4(1.0))) - height(dot(texture(uSoft, uv - vec2(b.x, 0)), vec4(1.0))),
                 height(dot(texture(uSoft, uv + vec2(0, b.y)), vec4(1.0))) - height(dot(texture(uSoft, uv - vec2(0, b.y)), vec4(1.0))));
-  vec3 n = normalize(vec3(-g * uDyeRes.y * 0.0055 - G * 2.0, 1.0));
+  vec3 n = normalize(vec3(-g * uDyeRes.y * mix(0.0055, 0.0029, uFine) - G * 2.0, 1.0));
 
   // key light with a soft self-shadow marched through the blurred density
   vec3 L = normalize(vec3(uLight, 0.75));
   float sh = 0.0;
   for (int i = 1; i <= 4; i++) sh += dot(texture(uSoft, uv + uLight / asp * float(i) * 0.028), vec4(1.0));
   sh = exp(-0.42 * sh * (1.0 - 0.45 * height(d)));
+  sh *= 1.0 - 0.32 * uFine * (1.0 - exp(-1.6 * near));
   float dif = max(dot(n, L), 0.0);
   vec3 H = normalize(L + vec3(0, 0, 1));
   float nh = max(dot(n, H), 0.0);
@@ -301,6 +343,8 @@ void main() {
   col *= (1.0 - exp(-1.25 * m)) / max(m, 1e-4);
   col = pow(max(col, 0.0), vec3(1.0 / 2.2));
   col = mix(col, col * col * (3.0 - 2.0 * col), 0.65) * 0.97;
+  // the deep water is a dark, slow gradient: hide its 8-bit steps
+  col += (hash(gl_FragCoord.xy) - 0.5) * uFine / 255.0;
   o = vec4(col, 1.0);
 }`;
 
@@ -333,7 +377,7 @@ uniform sampler2D uPos, uVel, uAudio;
 uniform vec2 uRes;
 uniform vec3 uPal[4];
 uniform vec3 uKey;
-uniform float uTreb, uPulse;
+uniform float uTreb, uPulse, uCount;
 out vec2 vQ;
 out vec3 vC;
 void main() {
@@ -345,6 +389,9 @@ void main() {
   float len = length(v);
   vec2 d = len > 0.01 ? v / len : vec2(1.0, 0.0);
   float r = uRes.y / 1080.0 * (0.75 + 1.2 * a * a * a);
+  // the ones past the standard number are finer
+  float more = step(6400.0, float(id));
+  r *= 1.0 - 0.3 * more;
   float L = r + min(len, uRes.y * 0.022);
   vec2 off = d * q.x * L + vec2(-d.y, d.x) * q.y * r;
   gl_Position = vec4((s.xy * 2.0 - 1.0) / 0.94 + off / uRes * 2.0, 0.0, 1.0);
@@ -352,6 +399,7 @@ void main() {
   float e = textureLod(uAudio, vec2(0.35 + 0.6 * a, 0.25), 0.0).r;
   float life = s.z * (1.0 - s.z) * 4.0;
   float b = life * a * (0.22 + 2.6 * e * e + 0.8 * uTreb) * (0.4 + 1.1 * min(1.0, len / (uRes.y * 0.008)));
+  b *= clamp((uCount - float(id)) / 600.0, 0.0, 1.0) * (1.0 - 0.4 * more);
   vC = mix(uPal[3], uKey, 0.35 * a) * b;
 }`;
 const PART_FRAG = `#version 300 es
@@ -392,6 +440,8 @@ export class InkStorm {
     this.pulse = this.bass = this.mid = this.treb = this.level = 0;
     this.sparkI = 0;
     this.sparkAcc = 0;
+    this.fine = -1;    // eased TIERS values; < 0: not started
+    this.count = 0;
   }
 
   warm() {
@@ -400,7 +450,7 @@ export class InkStorm {
     if (!k.ok) return;
     this.p = {
       vel: k.program(VELOCITY), div: k.program(DIVERGENCE), prs: k.program(PRESSURE), proj: k.program(PROJECT),
-      inj: k.program(INJECT), dye: k.program(DYE), blur: k.program(BLUR), shade: k.program(SHADE),
+      inj: k.program(INJECT), dye: k.program(DYE), blur: k.program(BLUR), copy: k.program(COPY), shade: k.program(SHADE),
       pstep: k.program(PART_STEP), part: k.program(PART_FRAG, PART_VERT),
     };
     this.progs = Object.values(this.p);
@@ -412,30 +462,91 @@ export class InkStorm {
     this.T = null;
   }
 
-  // Grids follow the aspect ratio only, so live render-scale changes keep the fluid.
+  _size(px) {
+    const H = Math.round(Math.sqrt(px / this.aspect));
+    return [Math.round(H * this.aspect), H];
+  }
+
+  /** Replace a pair of buffers, the first of which holds a state, by a larger
+   *  or smaller pair with the same content. */
+  _regrid(a, b, W, H, mul = 1, sharp = 1) {
+    const { k, T } = this;
+    const from = T[a];
+    k.free(T[b]);
+    T[b] = null;
+    const to = k.target(W, H);
+    k.pass(this.p.copy, { uSrc: from, uSrcRes: [from.W, from.H], uMul: mul, uSharp: sharp }, to);
+    k.free(from);
+    T[a] = to;
+    T[b] = k.target(W, H);
+  }
+
+  // Grids follow the aspect ratio and kit.detail only, so live render-scale
+  // changes keep them. Returns true when the fluid has to start from nothing.
   _alloc(w, h) {
+    const { k } = this;
+    const tier = TIERS[k.detail] || TIERS[1];
+    // no more dye than pixels to show it on
+    const dye = Math.min(tier.dye, Math.max(DYE_STD, k.W * k.H * 1.1));
     const asp = Math.max(0.4, Math.min(3.6, w / h));
-    if (this.T && Math.abs(asp / this.aspect - 1) < 0.02) return false;
-    this.release();
-    this.aspect = asp;
-    const k = this.k;
-    const size = (px) => {
-      const H = Math.round(Math.sqrt(px / asp));
-      return [Math.round(H * asp), H];
-    };
-    const [vw, vh] = size(84e3);
-    const [iw, ih] = size(230e3);
-    const [dw, dh] = size(1.25e6);
-    const [sw, sh] = size(36e3);
-    const seed = new Float32Array(PSIDE * PSIDE * 4);
-    for (let i = 0; i < seed.length; i++) seed[i] = Math.random();
-    this.T = {
-      v0: k.target(vw, vh), v1: k.target(vw, vh), p0: k.target(vw, vh), p1: k.target(vw, vh), div: k.target(vw, vh),
-      ink: k.target(iw, ih), d0: k.target(dw, dh), d1: k.target(dw, dh), s0: k.target(sw, sh), s1: k.target(sw, sh),
-      q0: k.floatRT ? k.target(PSIDE, PSIDE, { format: 'rgba32f', filter: 'nearest', data: seed }) : null,
-      q1: k.floatRT ? k.target(PSIDE, PSIDE, { format: 'rgba32f', filter: 'nearest' }) : null,
-    };
-    return true;
+    const turn = !this.T || Math.abs(asp / this.aspect - 1) >= 0.02;
+    if (turn) this.aspect = asp;
+    const want = { v0: this._size(tier.vel), ink: this._size(tier.ink), d0: this._size(dye) };
+    if (!this.T) {
+      const seed = new Float32Array(PSIDE * PSIDE * 4);
+      for (let i = 0; i < seed.length; i++) seed[i] = Math.random();
+      const v = () => k.target(...want.v0), s = () => k.target(...this._size(36e3));
+      this.T = {
+        v0: v(), v1: v(), p0: v(), p1: v(), div: v(),
+        ink: k.target(...want.ink), d0: k.target(...want.d0), d1: k.target(...want.d0), s0: s(), s1: s(), half: null,
+        q0: k.floatRT ? k.target(PSIDE, PSIDE, { format: 'rgba32f', filter: 'nearest', data: seed }) : null,
+        q1: k.floatRT ? k.target(PSIDE, PSIDE, { format: 'rgba32f', filter: 'nearest' }) : null,
+      };
+      return true;
+    }
+    // one kind of buffer per frame, unless the shape of the picture changed
+    const T = this.T;
+    const off = (t, [W, H]) => turn || Math.abs(t.H / H - 1) > 0.04;
+    let done = false;
+    if (off(T.d0, want.d0)) {
+      this._regrid('d0', 'd1', ...want.d0);
+      done = true;
+    }
+    if (off(T.v0, want.v0) && (turn || !done)) {
+      const mul = want.v0[1] / T.p0.H; // pressure is in units of a cell
+      this._regrid('v0', 'v1', ...want.v0);
+      this._regrid('p0', 'p1', ...want.v0, mul, 0);
+      k.free(T.div);
+      T.div = k.target(...want.v0);
+      done = true;
+    }
+    if (off(T.ink, want.ink) && (turn || !done)) {
+      k.free(T.ink);
+      T.ink = k.target(...want.ink);
+    }
+    if (turn) this._regrid('s0', 's1', ...this._size(36e3), 1, 0);
+    return false;
+  }
+
+  /** The blurred dye. It is taken from the standard dye size, or its widely
+   *  spaced taps would miss the finer threads and flicker. */
+  _soften() {
+    const { k, p, T } = this;
+    const [W, H] = this._size(DYE_STD);
+    let src = T.d0;
+    if (src.H > H * 1.1) {
+      if (!T.half || T.half.W !== W || T.half.H !== H) {
+        k.free(T.half);
+        T.half = k.target(W, H);
+      }
+      k.pass(p.copy, { uSrc: src, uSrcRes: [src.W, src.H], uMul: 1, uSharp: 0 }, T.half);
+      src = T.half;
+    } else if (T.half) {
+      k.free(T.half);
+      T.half = null;
+    }
+    k.pass(p.blur, { uSrc: src, uDir: [1.3 / T.s0.W, 0] }, T.s1);
+    k.pass(p.blur, { uSrc: T.s1, uDir: [0, 1.3 / T.s0.H] }, T.s0);
   }
 
   _swap(a, b) {
@@ -549,13 +660,16 @@ export class InkStorm {
   _solve(live) {
     const { k, p, E, F } = this;
     const T = this.T;
+    const { iters } = TIERS[k.detail] || TIERS[1];
+    // the curl is measured per cell: about the same swirl on any grid
+    const cells = Math.pow(T.v0.W * T.v0.H / VEL_STD, 0.25);
     k.pass(p.vel, {
-      uVel: T.v0, uE: E, uF: F, uAspect: this.aspect, uPh: this.ph, uCurl: 2 + 7 * live,
+      uVel: T.v0, uE: E, uF: F, uAspect: this.aspect, uPh: this.ph, uCurl: (2 + 7 * live) * cells,
       uStir: 0.9 + 0.8 * live, uCurtain: 0.35 + live,
     }, T.v1);
     this._swap('v0', 'v1');
     k.pass(p.div, { uVel: T.v0 }, T.div);
-    for (let i = 0; i < PRESSURE_ITERS; i++) {
+    for (let i = 0; i < iters; i++) {
       k.pass(p.prs, { uP: T.p0, uDiv: T.div, uKeep: i ? 1 : 0.9 }, T.p1);
       this._swap('p0', 'p1');
     }
@@ -567,7 +681,7 @@ export class InkStorm {
     const { k, p, E, F, I, ph, aspect: uAspect } = this;
     const T = this.T;
     k.pass(p.inj, { uE: E, uF: F, uI: I, uAspect, uPh: ph, uCurtain: 0.35 + live, uSeep: 0.42 - 0.26 * live }, T.ink);
-    k.pass(p.dye, { uVel: T.v0, uDye: T.d0, uInk: T.ink, uDt: dt, uAspect }, T.d1);
+    k.pass(p.dye, { uVel: T.v0, uDye: T.d0, uInk: T.ink, uDt: dt, uAspect, uSub: (TIERS[k.detail] || TIERS[1]).sub }, T.d1);
     this._swap('d0', 'd1');
     if (T.q0) {
       k.pass(p.pstep, { uPos: T.q0, uVel: T.v0, uE: E, uDt: dt, uAspect, uSeed: Math.floor(Math.random() * 900) }, T.q1);
@@ -607,10 +721,15 @@ export class InkStorm {
     const { p } = this;
     const T = this.T;
     if (n) this._ink(n * STEP, live);
-    if (n || fresh) {
-      k.pass(p.blur, { uSrc: T.d0, uDir: [1.3 / T.s0.W, 0] }, T.s1);
-      k.pass(p.blur, { uSrc: T.s1, uDir: [0, 1.3 / T.s0.H] }, T.s0);
-    }
+    if (n || fresh) this._soften();
+
+    // extra shading and particles come and go gradually
+    const tier = TIERS[k.detail] || TIERS[1];
+    const g = this.fine < 0 ? 1 : 1 - Math.exp(-dt * 5);
+    this.fine = Math.max(0, this.fine) + (tier.fine - Math.max(0, this.fine)) * g;
+    if (Math.abs(this.fine - tier.fine) < 0.01) this.fine = tier.fine;
+    this.count += (tier.parts - this.count) * g;
+    if (Math.abs(this.count - tier.parts) < 20) this.count = tier.parts;
 
     const la = 2.1 + 0.6 * Math.sin(this.ph[3] * 2);
     const uPal = this.pal.subarray(0, 12);
@@ -618,14 +737,14 @@ export class InkStorm {
     k.pass(p.shade, {
       uDye: T.d0, uSoft: T.s0, uDyeRes: [T.d0.W, T.d0.H], uLight: [Math.cos(la), Math.sin(la)],
       uPal, uDeep: this.pal.subarray(12, 15), uKey, uE: this.E, uI: this.I, uPh: this.ph,
-      uAspect: this.aspect, uPulse: this.pulse, uLevel: this.level,
+      uAspect: this.aspect, uPulse: this.pulse, uLevel: this.level, uFine: this.fine,
     });
     if (T.q0) {
       const gl = k.gl;
-      k.use(p.part, { uPos: T.q0, uVel: T.v0, uPal, uKey, uTreb: this.treb, uPulse: this.pulse });
+      k.use(p.part, { uPos: T.q0, uVel: T.v0, uPal, uKey, uTreb: this.treb, uPulse: this.pulse, uCount: this.count >= PSIDE * PSIDE ? 1e6 : this.count + 300 });
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, PSIDE * PSIDE);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, Math.min(PSIDE * PSIDE, Math.ceil(this.count + 300)));
       gl.disable(gl.BLEND);
     }
     k.blit(ctx, w, h);

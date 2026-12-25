@@ -1,4 +1,4 @@
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit } from '../lib/glhost.js?v=6';
 
 /**
  * Aurora Fjord: a night flight low over black water, between snowy ridges,
@@ -15,6 +15,11 @@ import { GLKit } from '../lib/glhost.js?v=5';
  * along them and a band of light down the water. The mountains are a
  * ray-marched height field, built once from ridged noise into a tile and
  * read at several scales whose periods do not line up.
+ *
+ * kit.detail sets the size of the sky map and its depth slices, the step
+ * counts, and how finely the relief and the ripples are read. The first time
+ * it reaches 2 the noise tiles are baked again at twice the size, a strip per
+ * frame, and replace the small ones for good: same landscape, finer texels.
  */
 const HEAD = `#version 300 es
 precision highp float;
@@ -49,6 +54,7 @@ vec3 gn(vec2 x, int per, int s) {
 }`;
 
 const TERRAIN = HEAD + NOISE + `
+uniform float uSplit;
 // ridged multifractal; slopes damp the finer octaves so gullies run down
 // from sharp crests and the valley floors stay smooth
 float height(vec2 uv) {
@@ -69,7 +75,10 @@ float height(vec2 uv) {
   return sum;
 }
 void main() {
-  o = vec4(height(vUv), 0.5 + 0.7 * gn(vUv * 16.0, 16, 40).x, 0.0, 1.0);
+  // half floats are too coarse for slopes between the texels of the big tile:
+  // it carries the rounding error of the height in blue
+  float h = height(vUv), q = uSplit > 0.5 ? floor(h * 512.0) / 512.0 : h;
+  o = vec4(q, 0.5 + 0.7 * gn(vUv * 16.0, 16, 40).x, h - q, 1.0);
 }`;
 
 const WAVES = HEAD + NOISE + `
@@ -88,11 +97,11 @@ void main() {
 }`;
 
 // ---- aurora --------------------------------------------------------------
-const ROWS = 64;
+const MAX_ROWS = 112;
 const SPAN = 1.7;   // half-width of the sky map, in x/z
 const VMAX = 1.15;  // its height, in y/z
 const SKY = `
-#define ROWS ${ROWS}
+#define MAX_ROWS ${MAX_ROWS}
 #define SPAN ${SPAN.toFixed(2)}
 #define VMAX ${VMAX.toFixed(2)}
 #define Z0 1.7
@@ -104,7 +113,7 @@ uniform sampler2D uNoi;
 uniform vec4 uPh;      // curtain phases
 uniform vec4 uDr;      // noise drifts, 0..1
 uniform float uBands[32];
-uniform float uFold, uBeat, uFront, uSurge, uTreb;
+uniform float uRows, uFold, uBeat, uFront, uSurge, uTreb;
 float S(float g, float w) { g /= w; return g / sqrt(1.0 + g * g); }
 vec2 warp(vec2 p) {
   vec2 q = p + (textureLod(uNoi, p * 0.021 + uDr.xy, 0.0).ba - 0.5) * 5.5 * uFold;
@@ -122,7 +131,7 @@ float band(float x) {
 void main() {
   float s = (vUv.x * 2.0 - 1.0) * SPAN;
   float j = floor(gl_FragCoord.y);
-  float za = Z0 * pow(ZR, j / float(ROWS)), zb = Z0 * pow(ZR, (j + 1.0) / float(ROWS));
+  float za = Z0 * pow(ZR, j / uRows), zb = Z0 * pow(ZR, (j + 1.0) / uRows);
   vec2 qa = warp(vec2(s * za, za)), qb = warp(vec2(s * zb, zb));
   float zm = 0.5 * (za + zb);
   vec4 acc = vec4(0.0);
@@ -136,8 +145,8 @@ void main() {
     dg = abs(dg) < 1e-3 ? 1e-3 : dg;
     // the sheet integrated exactly across this depth slice
     float d = max(0.0, (S(ga + dg, w) - S(ga, w)) / dg) * (zb - za);
-    if (d < 0.002) continue;
-    d = min(d, 2.2);
+    if (d < 0.128 / uRows) continue;
+    d = min(d, 140.8 / uRows);
     float a = mix(qa.x, qb.x, 0.5) + 0.25 * zm;
     // vertical rays: coarse bundles, fine filaments, a quick shimmer
     float r1 = textureLod(uNoi, vec2(a * 0.13 / (0.6 + 0.1 * zi) + uDr.z, 0.17 + 0.29 * fi), 0.0).b;
@@ -161,13 +170,15 @@ void main() {
 
 const CURTAIN = HEAD + SKY + `
 uniform sampler2D uFoot;
+uniform float uRows;
 uniform vec3 uC0, uC1, uC2, uC3;
 void main() {
   float v = vUv.y * VMAX;
   vec3 col = vec3(0.0);
-  float k = pow(ZR, 1.0 / float(ROWS)), z = Z0 * sqrt(k);
-  for (int j = 0; j < ROWS; j++) {
-    vec4 f = textureLod(uFoot, vec2(vUv.x, (float(j) + 0.5) / float(ROWS)), 0.0);
+  float k = pow(ZR, 1.0 / uRows), z = Z0 * sqrt(k);
+  for (int j = 0; j < MAX_ROWS; j++) {
+    if (float(j) >= uRows) break;
+    vec4 f = textureLod(uFoot, vec2(vUv.x, (float(j) + 0.5) / uRows), 0.0);
     if (f.x > 0.001) {
       vec3 m = f.yzw / f.x;
       float h = v * z - 1.4 - m.y;
@@ -200,15 +211,24 @@ uniform vec4 uWave;    // distance of the running light bands
 uniform vec4 uWaveA;   // and their strengths
 uniform vec2 uFlow;
 uniform float uTw, uBeat, uBass, uLod;
+uniform vec3 uBig;     // log2 of the size of the terrain, noise and sky maps over their standard
+uniform float uFine;   // 0..1: extra fine relief, ripples and reflection taps
+uniform float uStar;   // size of a star, fixed on screen
+uniform vec3 uSteps;   // reflection march, shadow, skyline refinement
+uniform float uStride; // step length of the main march
 uniform vec3 uGlow;    // colour of the running bands
 const vec3 MOON = vec3(-0.7494, 0.4397, -0.4950);
 
 float path(float z) {
   return 5.2 * sin(z * 0.071 + uPath.x) + 2.3 * sin(z * 0.163 + uPath.y);
 }
+float ter(vec2 uv, float lod) {
+  vec4 s = textureLod(uTer, uv, lod);
+  return s.r + s.b;
+}
 float ground(vec2 p, float lod) {
-  float m = textureLod(uTer, p / 64.0 + vec2(0.0, uOff.x), lod).r;
-  float b = textureLod(uTer, p / 131.0 + vec2(0.37, uOff.y), 3.0).r;
+  float m = ter(p / 64.0 + vec2(0.0, uOff.x), lod);
+  float b = ter(p / 131.0 + vec2(0.37, uOff.y), 3.0 + uBig.x);
   float d = abs(p.x - path(p.y)) + (m - 0.45) * 2.6 - 2.0;
   float e = smoothstep(-1.0, 12.0, d);
   return -0.10 + 0.16 * smoothstep(0.0, 0.7, d) + e * m * (3.4 + 7.6 * b);
@@ -218,7 +238,7 @@ vec3 aurora(vec3 d, float lod) {
   vec2 q = d.xy / z;
   q.x *= 1.0 + 0.13 * max(q.y, 0.0);
   vec2 uv = vec2(q.x / SPAN * 0.5 + 0.5, max(q.y, 0.0) / VMAX);
-  return textureLod(uSky, uv, lod).rgb;
+  return textureLod(uSky, uv, max(0.0, lod + uBig.z)).rgb;
 }
 float h12(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -258,7 +278,7 @@ vec3 haze(vec3 d) {
 }
 // snow, rock and light on the ground at p
 vec3 shade(vec3 p, float t, vec3 rd, bool full) {
-  float lod = max(0.0, log2(t * uLod * 1024.0 / 64.0) + 0.2);
+  float raw = log2(t * uLod * 16.0) + 0.2, lod0 = max(0.0, raw), lod = max(0.0, raw + uBig.x);
   float e = max(0.045, t * uLod * 1.5);
   float h = ground(p.xz, lod);
   vec2 g = vec2(ground(p.xz + vec2(e, 0.0), lod) - h, ground(p.xz + vec2(0.0, e), lod) - h) / e;
@@ -266,39 +286,48 @@ vec3 shade(vec3 p, float t, vec3 rd, bool full) {
   if (full) {
     // close-up relief: the same tile read seven times finer
     vec2 uv = (p.xz / 64.0 + vec2(0.0, uOff.x)) * 7.0;
-    float l2 = lod + 2.807, k = 1.2 / 1024.0 * exp2(max(l2, 0.0));
-    float a = textureLod(uTer, uv, l2).r;
-    vec2 gd = vec2(textureLod(uTer, uv + vec2(k, 0.0), l2).r - a, textureLod(uTer, uv + vec2(0.0, k), l2).r - a) / k * 7.0 / 64.0;
+    // (the standard reading is soft close up; uFine sharpens it to the pixel)
+    float l2 = lod0 + 2.807, l1 = max(mix(l2, max(raw + 2.807, l2 - 1.6), uFine) + uBig.x, 0.0), k = 1.2 / 1024.0 * exp2(l1 - uBig.x);
+    float a = ter(uv, l1);
+    vec2 gd = vec2(ter(uv + vec2(k, 0.0), l1) - a, ter(uv + vec2(0.0, k), l1) - a) / k * 7.0 / 64.0;
     float fade = 1.0 - smoothstep(2.0, 5.5, l2);
-    g += gd * 0.62 * fade;
+    g += gd * (0.62 - 0.26 * uFine) * fade;
     dt = mix(0.5, a, fade);
     // and grain: wind crust on the snow, joints in the rock
     float l3 = log2(t * uLod * 192.0);
-    vec2 w = textureLod(uNoi, vec2(p.x, p.z) * 0.375 + vec2(0.0, uOff.z * 3.0), max(l3, 0.0)).rg;
+    vec2 w = textureLod(uNoi, vec2(p.x, p.z) * 0.375 + vec2(0.0, uOff.z * 3.0), max(l3 + uBig.y, 0.0)).rg;
     float f3 = 1.0 - smoothstep(1.0, 5.0, l3);
     float f4 = 1.0 - smoothstep(0.5, 4.0, l3 + 2.0);
-    vec2 w2 = textureLod(uNoi, vec2(p.x, p.z) * 1.5 + vec2(0.0, uOff.z * 12.0), max(l3 + 2.0, 0.0)).rg;
-    float st = textureLod(uNoi, vec2(p.y * 0.7 + 0.12 * p.x, p.x * 0.1 + p.z / 8.0 + uOff.z), max(l3 + 0.8, 0.0)).r;
+    vec2 w2 = textureLod(uNoi, vec2(p.x, p.z) * 1.5 + vec2(0.0, uOff.z * 12.0), max(l3 + 2.0 + uBig.y, 0.0)).rg;
+    float st = textureLod(uNoi, vec2(p.y * 0.7 + 0.12 * p.x, p.x * 0.1 + p.z / 8.0 + uOff.z), max(l3 + 0.8 + uBig.y, 0.0)).r;
     g += w * 0.17 * f3 + w2 * 0.11 * f4;
     dt += (w.x + w.y) * 0.08 * f3 + (w2.x - w2.y) * 0.07 * f4 + st * 0.07 * f3;
   }
   vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
+  float grit = 1.0;
+  if (full && uFine > 0.0) { // beds and cracks in the rock, finer than the strata
+    float l4 = log2(t * uLod * 192.0) + 2.6;
+    vec2 c = textureLod(uNoi, vec2(p.y * 1.7 + 0.5 * p.x, p.x * 0.8 + (p.z / 8.0 + uOff.z) * 4.0), max(l4 + uBig.y, 0.0)).rg;
+    grit += uFine * (1.0 - smoothstep(1.0, 4.5, l4)) * (0.35 * c.x + 0.30 * c.y);
+  }
   float snow = smoothstep(0.52, 0.64, n.y + (dt - 0.45) * 0.5 + 0.02 * p.y);
   snow *= smoothstep(0.015, 0.09, p.y + 0.05 * (dt - 0.5));
-  vec3 alb = mix(vec3(0.125, 0.128, 0.145) * max(0.1, 0.1 + 2.0 * dt), vec3(0.78, 0.85, 0.96), snow);
+  vec3 alb = mix(vec3(0.125, 0.128, 0.145) * max(0.1, 0.1 + 2.0 * dt) * grit, vec3(0.78, 0.85, 0.96), snow);
   float dif = max(dot(n, MOON), 0.0);
   float sh = 1.0;
   if (full && dif > 0.0) {
-    float s = 0.12 + t * 0.006;
-    for (int i = 0; i < 9; i++) {
+    // the same reach whatever the number of steps
+    float s = 0.12 + t * 0.006, grow = pow(33.3, 1.0 / (uSteps.y - 1.0));
+    for (int i = 0; i < 16; i++) {
+      if (float(i) >= uSteps.y) break;
       vec3 q = p + MOON * s;
-      sh = min(sh, 0.5 + 5.0 * (q.y - ground(q.xz, lod + 0.5)) / s);
+      sh = min(sh, 0.5 + 5.0 * (q.y - ground(q.xz, lod0 + 0.5 + uBig.x)) / s);
       if (sh < 0.0) break;
-      s *= 1.55;
+      s *= grow;
     }
     sh = clamp(sh, 0.0, 1.0);
   }
-  float ao = 0.45 + 0.55 * smoothstep(0.1, 0.65, textureLod(uTer, p.xz / 64.0 + vec2(0.0, uOff.x), 4.0).r + 0.25 * (n.y - 0.5));
+  float ao = 0.45 + 0.55 * smoothstep(0.1, 0.65, ter(p.xz / 64.0 + vec2(0.0, uOff.x), 4.0 + uBig.x) + 0.25 * (n.y - 0.5));
   vec3 al = aurora(normalize(vec3(n.x * 0.9, 0.55, 0.75)), 6.5) + aurora(vec3(0.0, 0.5, 1.0), 8.0) * 0.8;
   vec3 c = alb * (vec3(0.42, 0.55, 0.80) * dif * sh * 0.62
     + vec3(0.016, 0.028, 0.055) * (0.4 + 0.6 * n.y) * ao
@@ -306,33 +335,51 @@ vec3 shade(vec3 p, float t, vec3 rd, bool full) {
   return c;
 }
 // distance to the ground along a ray, or -1; near = closest miss
-float march(vec3 ro, vec3 rd, float t0, float tmax, float eps, int steps, out vec2 near) {
-  float t = t0, pt = t0, ph = 1.0;
+float march(vec3 ro, vec3 rd, float t0, float tmax, float eps, int steps, float stride, out vec2 near) {
+  float t = t0, pt = t0;
   near = vec2(1e3, t0);
-  for (int i = 0; i < 128; i++) {
+  for (int i = 0; i < 160; i++) {
     if (i >= steps) break;
     vec3 p = ro + rd * t;
     if (rd.y > 0.0 && p.y > 10.5) { t = tmax; break; }
-    float h = p.y - ground(p.xz, max(0.0, log2(t * uLod * 16.0)));
+    float h = p.y - ground(p.xz, max(0.0, log2(t * uLod * 16.0) + uBig.x));
     if (h < eps * t) {
       if (h < 0.0) {
         float a = pt, b = t;
         for (int j = 0; j < 5; j++) {
           t = 0.5 * (a + b);
           p = ro + rd * t;
-          if (p.y < ground(p.xz, max(0.0, log2(t * uLod * 16.0)))) b = t; else a = t;
+          if (p.y < ground(p.xz, max(0.0, log2(t * uLod * 16.0) + uBig.x))) b = t; else a = t;
         }
         t = 0.5 * (a + b);
       }
       return t;
     }
     if (h / t < near.x) near = vec2(h / t, t);
-    pt = t; ph = h;
-    t += max(h * mix(0.36, 0.26, smoothstep(0.45, 1.1, p.y)) + t * mix(0.011 + 0.0005 * min(t, 40.0), 0.003, smoothstep(0.45, 1.1, p.y)), 0.01);
+    pt = t;
+    t += stride * max(h * mix(0.36, 0.26, smoothstep(0.45, 1.1, p.y)) + t * mix(0.011 + 0.0005 * min(t, 40.0), 0.003, smoothstep(0.45, 1.1, p.y)), 0.01);
     if (t > tmax) break;
   }
   // out of steps while skimming a crest: it is the crest we are looking at
   if (t < tmax && near.x < 6.0 * eps + 0.002 && near.y > 0.8 * t) return near.y;
+  return -1.0;
+}
+// The march can step over the last few pixels of a crest, which leaves a comb
+// along the skyline: find the true closest approach near a miss.
+float crest(vec3 ro, vec3 rd, float tmax, float eps, inout vec2 near) {
+  float r = near.x * near.y * 0.4 + near.y * 0.03 + 0.01;
+  float a = max(near.y - r, 0.5), b = min(near.y + r, tmax);
+  for (int i = 0; i < 12; i++) {
+    if (float(i) >= uSteps.z) break;
+    float t = mix(a, b, 0.382), u = mix(a, b, 0.618);
+    vec3 p = ro + rd * t, q = ro + rd * u;
+    float f = (p.y - ground(p.xz, max(0.0, log2(t * uLod * 16.0) + uBig.x))) / t;
+    float g = (q.y - ground(q.xz, max(0.0, log2(u * uLod * 16.0) + uBig.x))) / u;
+    if (f < near.x) near = vec2(f, t);
+    if (g < near.x) near = vec2(g, u);
+    if (near.x < eps) return near.y;
+    if (f < g) b = u; else a = t;
+  }
   return -1.0;
 }
 vec3 fog(vec3 c, vec3 p, float t, vec3 rd) {
@@ -351,7 +398,8 @@ void main() {
   float tw = rd.y < -1e-4 ? -ro.y / rd.y : 1e4;
   float tmax = min(tw, 80.0);
   vec2 near;
-  float t = march(ro, rd, 0.9, tmax, px * 0.35, 128, near);
+  float t = march(ro, rd, 0.9, tmax, px * 0.35, uStride < 0.95 ? 160 : 128, uStride, near);
+  if (t < 0.0 && uSteps.z > 0.0 && near.x < 0.02 && near.y < 79.0) t = crest(ro, rd, tmax, px * 0.35, near);
   vec3 col;
   if (t > 0.0) {
     vec3 p = ro + rd * t;
@@ -366,14 +414,17 @@ void main() {
     float foot = tw * px / sqrt(max(-rd.y, 0.004)); // mean pixel footprint
     float l = log2(foot * 64.0);
     vec2 b = p.xz / 8.0 + vec2(0.0, uOff.z);
-    vec2 g = textureLod(uNoi, b + uFlow, max(0.0, l)).rg * 0.30
-      + textureLod(uNoi, b * 3.0 + vec2(-uFlow.y, uFlow.x) * 2.0, max(0.0, l + 1.58)).rg * 0.34
-      + textureLod(uNoi, b.yx * 7.0 + vec2(uFlow.x, -uFlow.y) * 5.0, max(0.0, l + 2.8)).gr * 0.42;
-    float calm = 0.45 + 0.9 * smoothstep(0.35, 0.65, textureLod(uNoi, b * 0.25 + uFlow * 0.25, 0.0).b); // cat's paws
-    float wob = textureLod(uNoi, b * vec2(1.0, 1.0) - uFlow, 2.0).a - 0.5;
+    vec2 g = textureLod(uNoi, b + uFlow, max(0.0, l + uBig.y)).rg * 0.30
+      + textureLod(uNoi, b * 3.0 + vec2(-uFlow.y, uFlow.x) * 2.0, max(0.0, l + 1.58 + uBig.y)).rg * 0.34
+      + textureLod(uNoi, b.yx * 7.0 + vec2(uFlow.x, -uFlow.y) * 5.0, max(0.0, l + 2.8 + uBig.y)).gr * 0.42;
+    float calm = 0.45 + 0.9 * smoothstep(0.35, 0.65, textureLod(uNoi, b * 0.25 + uFlow * 0.25, uBig.y).b); // cat's paws
+    float wob = textureLod(uNoi, b * vec2(1.0, 1.0) - uFlow, 2.0 + uBig.y).a - 0.5;
     vec4 q = (vec4(tw * (1.0 + 0.45 * wob)) - uWave) / (0.14 + 0.07 * uWave);
     float run = dot(exp(-q * q), uWaveA);
     vec2 sl = g * calm * (0.115 + 0.05 * uBass + 0.12 * run) / (1.0 + tw * 0.03);
+    // capillary ripples, gone where a pixel would cover them
+    if (uFine > 0.0) sl += uFine * 0.018 * calm * (1.0 - smoothstep(1.0, 4.5, l + 4.1))
+      * textureLod(uNoi, b * 17.0 + vec2(uFlow.y, -uFlow.x) * 9.0, max(0.0, l + 4.1 + uBig.y)).rg;
     vec3 n = normalize(vec3(-sl.x, 1.0, -sl.y));
     vec3 r = reflect(rd, n);
     r.y = abs(r.y) + 0.004;
@@ -382,10 +433,16 @@ void main() {
     float lod = min(3.0, 0.4 + tw * 0.12);
     vec3 a = aurora(r, lod);
     // rough water smears light vertically
-    a = 0.4 * a + 0.3 * aurora(r + vec3(0.0, 0.05, 0.0), lod + 1.0) + 0.3 * aurora(r + vec3(0.0, 0.13, 0.0), lod + 1.5);
+    vec3 a1 = aurora(r + vec3(0.0, 0.05, 0.0), lod + 1.0), a2 = aurora(r + vec3(0.0, 0.13, 0.0), lod + 1.5);
+    vec3 am = 0.4 * a + 0.3 * a1 + 0.3 * a2;
+    if (uFine > 0.0) { // fill the gaps between the three images
+      vec3 af = 0.28 * a + 0.2 * (a1 + a2) + 0.18 * aurora(r + vec3(0.0, 0.025, 0.0), lod + 0.6) + 0.14 * aurora(r + vec3(0.0, 0.09, 0.0), lod + 1.2);
+      am = mix(am, af, uFine);
+    }
+    a = am;
     vec3 ref = skyBase(r.y / max(r.z, 0.15)) + a * 1.05;
     vec2 nn;
-    float tr = march(p, r, 0.12 + tw * 0.02, 45.0, 0.003, 34, nn);
+    float tr = march(p, r, 0.12 + tw * 0.02, 45.0, 0.003, int(uSteps.x), 1.0, nn);
     if (tr > 0.0) {
       vec3 pr = p + r * tr;
       ref = fog(shade(pr, tr + tw, r, false) * 0.75, pr, tr + tw, r);
@@ -396,7 +453,7 @@ void main() {
     col += uGlow * run * (0.10 + 1.6 * crest * crest) * 0.62 * exp(-tw * 0.025);
     col = fog(col, p, tw, rd);
   } else {
-    col = sky(rd, px);
+    col = sky(rd, uStar);
     vec3 a = aurora(rd, 0.0);
     col = col / (1.0 + 2.5 * dot(a, vec3(0.33))) + a + aurora(rd, 5.0) * 0.16;
     float v = rd.y / max(rd.z, 0.15);
@@ -418,6 +475,16 @@ void main() {
 }`;
 
 const TAU = Math.PI * 2;
+// per kit.detail: sky map width, depth slices, [reflection, shadow, skyline]
+// steps, stride of the main march, fine relief
+const TIERS = [
+  { sky: 1152, rows: 48, steps: [28, 7, 0], stride: 1.15, fine: 0 },
+  { sky: 1536, rows: 64, steps: [34, 9, 0], stride: 1, fine: 0 },
+  { sky: 2048, rows: 96, steps: [38, 12, 9], stride: 1, fine: 0.7 },
+  { sky: 2560, rows: MAX_ROWS, steps: [44, 16, 12], stride: 0.85, fine: 1 },
+];
+const BUDGET = 1.25e6;
+const STRIPS = 16; // the big terrain tile is baked in this many frames
 // hem, body, upper, crown of the curtain (linear light)
 const PALETTES = [
   [[0.95, 0.10, 0.45], [0.06, 1.00, 0.42], [0.62, 0.16, 0.95], [0.34, 0.08, 0.85]], // classic
@@ -447,6 +514,7 @@ export class AuroraFjord {
     this.bass = this.mid = this.treb = this.level = this.pulse = this.surge = 0;
     this.front = 9;
     this.yaw = null;
+    this.fine = -1;
   }
 
   warm() {
@@ -461,7 +529,9 @@ export class AuroraFjord {
   release() {
     if (!this.tex) return;
     for (const n in this.tex) this.gl.free(this.tex[n]);
-    this.tex = null;
+    for (const n in this.big) this.gl.free(this.big[n]);
+    this.tex = this.big = null;
+    this.fine = -1;
   }
 
   _mips(t) {
@@ -476,13 +546,44 @@ export class AuroraFjord {
     this.tex = {
       ter: k.target(1024, 1024, { wrap: 'repeat' }),
       noi: k.target(512, 512, { wrap: 'repeat' }),
-      foot: k.target(1536, ROWS),
-      sky: k.target(1536, 384),
     };
-    k.pass(this.progs.terrain, {}, this.tex.ter);
+    this.baked = 0;
+    k.pass(this.progs.terrain, { uSplit: 0 }, this.tex.ter);
     this._mips(this.tex.ter);
     k.pass(this.progs.waves, {}, this.tex.noi);
     this._mips(this.tex.noi);
+  }
+
+  /** The sky map is redrawn every frame, so a new size needs no copying. */
+  _sizeSky(T) {
+    const { tex, gl: k } = this;
+    if (tex.sky?.W === T.sky && tex.foot.H === T.rows) return;
+    k.free(tex.sky);
+    k.free(tex.foot);
+    tex.foot = k.target(T.sky, T.rows);
+    tex.sky = k.target(T.sky, T.sky / 4);
+  }
+
+  /** One slice of the bake of the double-size tiles; the last swaps them in. */
+  _enlarge() {
+    const k = this.gl, gl = k.gl, i = this.baked++;
+    if (i === 0) this.big = { noi: k.target(1024, 1024, { wrap: 'repeat' }) };
+    else if (i === 1) k.pass(this.progs.waves, {}, this.big.noi);
+    else if (i === 2) this._mips(this.big.noi);
+    else if (i === 3) this.big.ter = k.target(2048, 2048, { wrap: 'repeat' });
+    else if (i < 4 + STRIPS) {
+      const n = 2048 / STRIPS;
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, (i - 4) * n, 2048, n);
+      k.pass(this.progs.terrain, { uSplit: 1 }, this.big.ter);
+      gl.disable(gl.SCISSOR_TEST);
+    } else if (i === 4 + STRIPS) this._mips(this.big.ter);
+    else {
+      k.free(this.tex.ter);
+      k.free(this.tex.noi);
+      Object.assign(this.tex, this.big);
+      this.big = null;
+    }
   }
 
   _listen(audio, dt) {
@@ -532,10 +633,16 @@ export class AuroraFjord {
       return;
     }
     dt = Math.min(0.1, Math.max(0, dt || 0));
-    k.begin(w, h, 1.25e6);
+    k.begin(w, h, BUDGET);
     k.audio(audio, dt);
     this._listen(audio, dt);
     if (!this.tex) this._build();
+    const Q = TIERS[k.detail] || TIERS[1];
+    this._sizeSky(Q);
+    if (k.detail > 1 && k.halfRT && this.tex.ter.W < 2048) this._enlarge();
+    // the fine relief fades in and out, and needs the big tiles
+    const fine = this.tex.ter.W < 2048 ? 0 : Q.fine;
+    this.fine = this.fine < 0 ? fine : this.fine + Math.max(-dt, Math.min(dt, fine - this.fine));
 
     // everything that moves is integrated, and wrapped to its own period
     this.speed += (1.0 + 1.5 * this.level + 0.9 * this.bass - this.speed) * Math.min(1, dt * 1.5);
@@ -566,9 +673,9 @@ export class AuroraFjord {
 
     k.pass(this.progs.foot, {
       uNoi: T.noi, uPh: this.ph, uDr: this.dr, uBands: this.bands, uFold: 0.75 + 0.7 * this.mid,
-      uBeat: this.pulse, uFront: this.front, uSurge: this.surge, uTreb: this.treb,
+      uRows: Q.rows, uBeat: this.pulse, uFront: this.front, uSurge: this.surge, uTreb: this.treb,
     }, T.foot);
-    k.pass(this.progs.curtain, { uFoot: T.foot, uC0: C[0], uC1: C[1], uC2: C[2], uC3: C[3] }, T.sky);
+    k.pass(this.progs.curtain, { uFoot: T.foot, uRows: Q.rows, uC0: C[0], uC1: C[1], uC2: C[2], uC3: C[3] }, T.sky);
     this._mips(T.sky);
     k.pass(this.progs.scene, {
       uTer: T.ter, uNoi: T.noi, uSky: T.sky,
@@ -577,6 +684,9 @@ export class AuroraFjord {
       uOff: [wrap(z / 64, 1), wrap(z / 131, 1), wrap(z / 8, 4)],
       uPath: [p1, p2, 0, 0], uWave: this.wave, uWaveA: this.waveA, uFlow: this.fl,
       uTw: this.tw, uBeat: this.pulse, uBass: this.bass, uLod: 1.2 / k.H,
+      uBig: [Math.log2(T.ter.W / 1024), Math.log2(T.noi.W / 512), Math.log2(T.sky.W / 1536)],
+      uStar: 1.2 / Math.min(k.H, h, Math.sqrt(BUDGET * h / w)),
+      uFine: this.fine, uSteps: Q.steps, uStride: Q.stride,
       uGlow: C[1].map((v, i) => 0.7 * v + 0.3 * C[2][i]),
     });
     k.blit(ctx, w, h);

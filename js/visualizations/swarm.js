@@ -14,13 +14,25 @@
  * Fibres, glints, bokeh and dust are added up in an HDR buffer with a little
  * persistence and sub-pixel jitter (which antialiases the one-pixel lines),
  * and the summed density is mapped to colour so that cores stay saturated.
+ *
+ * At high detail (see TIERS) the fibres become smooth-edged ribbons as wide as
+ * a standard pixel, so the silk does not thin out at 4K, and a finer fibre is
+ * strung between each pair of neighbours. The extras fade in and out.
  */
-import { GLKit } from '../lib/glhost.js?v=5';
+import { GLKit } from '../lib/glhost.js?v=6';
 
 const N = 512;      // particles per fibre
 const ROWS = 512;   // fibres
 const GLINTS = 96;  // glints travelling on each fibre
 const DUST = 9000;
+// by kit.detail. step: points skipped along a fibre; wide: fibres as ribbons;
+// more: finer fibres in between, extra glints and dust, 0..1
+const TIERS = [
+  { step: 2, wide: false, more: 0, haze: [384, 216] },
+  { step: 1, wide: false, more: 0, haze: [384, 216] },
+  { step: 1, wide: true, more: 0, haze: [640, 360] },
+  { step: 1, wide: true, more: 1, haze: [960, 540] },
+];
 
 // ---------------------------------------------------------------- forms ----
 
@@ -263,6 +275,7 @@ vec4 project(vec3 v, vec2 offPx) {
   return vec4(c, (v.z * 1.004 - 0.1), v.z); // near plane 0.05
 }
 float coc(float z) { return min(abs(1.0 / max(z, 0.05) - 1.0 / uFocus) * uRes.y * 0.021, uRes.y * 0.035); }
+float big() { return max(1.0, uRes.y / 1080.0); } // pixels per standard pixel
 vec2 disc(float h) { float a = h * 6.28318; return vec2(cos(a), sin(a)) * sqrt(fract(h * 71.37)); }
 
 vec3 tint(float w, float r, float h) {
@@ -276,18 +289,27 @@ float shell(float r) {
 `;
 
 const LINE_VS = `${COMMON}
-uniform float uVeil;
+uniform float uVeil, uBetween;
+uniform int uStep, uWide;
+out float vOff;
+vec4 fibre(int i, int row, float m) {
+  vec4 a = formAt(i, row, m);
+  return uBetween > 0.0 ? 0.5 * (a + formAt(i, row + 1, m)) : a;
+}
 void main() {
   int row = gl_InstanceID;
-  int i = gl_VertexID;
+  int i = (uWide == 1 ? gl_VertexID >> 1 : gl_VertexID) * uStep;
   float s = float(i) / ${N - 1}.0;
-  float h = hash(float(row) + 3.0), h2 = hash(float(row) * 1.7 + 91.0);
+  float id = float(row) + (uBetween > 0.0 ? 600.0 : 0.0);
+  float h = hash(id + 3.0), h2 = hash(id * 1.7 + 91.0);
   float hr = hash(ribbon(row));
   if (uVeil > 0.0) row = (row * 5 + 7) % ${ROWS};
   float m = smoothstep(0.0, 1.0, uMorph * 1.7 - 0.7 * mix(h, s, 0.35));
-  vec4 a = formAt(i, row, m);
-  int j = i < ${N - 1} ? i + 1 : i - 1;
-  vec3 T = (formAt(j, row, m).xyz - a.xyz) * (i < ${N - 1} ? 1.0 : -1.0);
+  vec4 a = fibre(i, row, m);
+  bool last = i + uStep > ${N - 1};
+  int j = last ? i - uStep : i + uStep;
+  vec3 aj = fibre(j, row, m).xyz;
+  vec3 T = (aj - a.xyz) * (last ? -1.0 : 1.0);
   T = safeN(T + vec3(1e-6));
   vec3 p = stir(a.xyz, T, s, h2, hr, m);
   float r = length(p);
@@ -320,27 +342,51 @@ void main() {
   vec3 col = tint(a.w, r, h);
   col = mix(col, uP2, uVeil > 0.0 ? 0.6 : 0.0);
   col = mix(col, vec3(1.0, 0.93, 0.85), clamp(spec * 0.12 + run * 0.2, 0.0, 0.3));
+  vec2 off = disc(h2) * c * 0.5;
+  vOff = 0.0;
+  if (uBetween > 0.0) {
+    // only where the neighbours still run side by side
+    vec3 gap = (formAt(i, row + 1, m) - formAt(i, row, m)).xyz;
+    I *= uBetween * smoothstep(0.045, 0.015, length(gap));
+  }
+  if (uWide == 1) {
+    // a ribbon across the screen direction of the stirred fibre, holding the
+    // light that a one-pixel line has at the standard size
+    vec3 vj = uRot * stir(aj, T, s + (last ? -1.0 : 1.0) * float(uStep) / ${N - 1}.0, h2, hr, m);
+    if (uVeil > 0.0) vj = vj * uVeil + vec3(0.0, 0.0, 1.6);
+    vj.z += uDist;
+    vec2 dir = (vj.xy * v.z - v.xy * vj.z) * (last ? -1.0 : 1.0);
+    dir /= max(length(dir), 1e-7);
+    float side = (gl_VertexID & 1) == 0 ? -1.0 : 1.0;
+    float half_ = max(0.7 * uRes.y / 1080.0, 1.1);
+    vOff = side;
+    off += vec2(-dir.y, dir.x) * side * half_;
+    I *= 0.94 * uRes.y / 1080.0 / half_;
+  }
   vCol = vec4(col, 1.0) * I * uGain;
-  gl_Position = project(v, disc(h2) * c * 0.5);
+  gl_Position = project(v, off);
 }`;
 
 const LINE_FS = `#version 300 es
 precision highp float;
 in vec4 vCol;
+in float vOff;
 out vec4 o;
-void main() { o = vCol; }`;
+void main() { float p = 1.0 - vOff * vOff; o = vCol * p * p; }`;
 
 const DOT_VS = `${COMMON}
-uniform float uTime;
-uniform int uDust;
-uniform float uPanD;
+uniform int uDust, uStep;
+uniform float uPanD, uMore;
 out float vSoft;
 void main() {
   vec3 v;
   vec3 col;
   float I, size;
+  int id = gl_VertexID * uStep;
+  // the extra ones at high detail are fainter
+  float extra = id >= (uDust == 1 ? ${DUST} : ${GLINTS}) ? 0.4 * uMore : 1.0;
   if (uDust == 1) {
-    float n = float(gl_VertexID);
+    float n = float(id);
     vec3 h = vec3(hash(n), hash(n * 1.31 + 17.0), hash(n * 1.77 + 53.0));
     float h4 = hash(n * 2.1 + 7.0);
     vec3 drift = vec3(uPanD, -uPanD, uPanD) * (h4 < 0.5 ? 1.0 : 2.0);
@@ -357,8 +403,8 @@ void main() {
     int row = gl_InstanceID;
     float h = hash(float(row) + 3.0), h2 = hash(float(row) * 1.7 + 91.0);
     float hr = hash(ribbon(row));
-    float k = hash(float(gl_VertexID) * 3.7 + float(row) * 0.37);
-    float s = fract((float(gl_VertexID) + k) / ${GLINTS}.0 + uFlow * (h2 < 0.5 ? 1.0 : 2.0));
+    float k = hash(float(id) * 3.7 + float(row) * 0.37);
+    float s = fract((float(id % ${GLINTS}) + k) / ${GLINTS}.0 + uFlow * (h2 < 0.5 ? 1.0 : 2.0));
     float x = s * ${N - 2}.0;
     int i = int(x);
     float m = smoothstep(0.0, 1.0, uMorph * 1.7 - 0.7 * mix(h, s, 0.35));
@@ -382,13 +428,13 @@ void main() {
   }
   float c = coc(v.z) * 1.7;
   float px = max(1.0, size * 2.2 / max(v.z, 0.2));
-  float full = clamp(px + c, 1.0, 48.0);
+  float full = clamp(px + c, 1.0, 48.0 * big());
   // energy is conserved as a dot opens into a disc, with a cap on the area drawn
-  I *= px * px / (full * full) * (1.0 + 0.5 * min(c, 12.0));
+  I *= px * px / (full * full) * (1.0 + 0.5 * min(c / big(), 12.0)) * extra * (1.0 + 0.5 * float(uStep - 1));
   I *= smoothstep(0.15, 0.6, v.z);
-  vSoft = clamp(c / 6.0, 0.0, 1.0);
+  vSoft = clamp(c / big() / 6.0, 0.0, 1.0);
   vCol = vec4(col, 1.0) * I * uGain * (uDust == 1 ? 1.6 : 0.9);
-  gl_PointSize = full + 1.0;
+  gl_PointSize = full + big();
   gl_Position = project(v, vec2(0.0));
 }`;
 
@@ -449,8 +495,9 @@ precision highp float;
 in vec2 vUv;
 out vec4 o;
 uniform sampler2D uHdr, uHaze;
-uniform float uUnit;
+uniform float uUnit, uSmooth;
 uniform vec3 uHot;
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 void main() {
   vec4 s = texture(uHdr, vUv) * uUnit;
   vec3 haze = texture(uHaze, vUv).rgb;
@@ -464,6 +511,8 @@ void main() {
   c *= 0.8 + 0.35 * l;
   c += haze * (1.0 - 0.7 * min(l, 1.0));
   c = c / (1.0 + max(0.0, max(c.r, max(c.g, c.b)) - 0.85) * 0.6);
+  // the haze is dark and slow: hide its 8-bit steps
+  c += (hash(gl_FragCoord.xy) - 0.5) * uSmooth / 255.0;
   o = vec4(c, 1.0);
 }`;
 
@@ -496,6 +545,7 @@ export class ParticleSwarm {
     this.harm = [0.12, 0.1, 0.1, 0.05];
     this.pal = PALETTES[this.form % PALETTES.length].map((c) => [...c]);
     this.frame = 0;
+    this.more = -1;       // eased TIERS value; < 0: not started
   }
 
   warm() {
@@ -628,11 +678,19 @@ export class ParticleSwarm {
     else this._trace(this.B, 8);
     this._advance(audio, dt);
 
+    const tier = TIERS[k.detail] || TIERS[1];
+    this.more = this.more < 0 ? tier.more : this.more + (tier.more - this.more) * (1 - Math.exp(-dt * 6));
+    if (Math.abs(this.more - tier.more) < 0.02) this.more = tier.more;
+    let fresh = false;
     if (!this.hdr || this.hdr.W !== k.W || this.hdr.H !== k.H) {
       k.free(this.hdr);
       this.hdr = k.target(k.W, k.H);
+      fresh = true;
     }
-    if (!this.haze) this.haze = k.target(384, 216);
+    if (!this.haze || this.haze.W !== tier.haze[0]) { // holds no state
+      k.free(this.haze);
+      this.haze = k.target(...tier.haze);
+    }
 
     // orbit
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
@@ -643,7 +701,8 @@ export class ParticleSwarm {
     const sp = this.since / bi;
     // the shared 8-bit fallback cannot hold HDR sums: scale into its range
     const unit = this.hdr.format === 'rgba8' ? 8 : 1;
-    const keep = unit > 1 ? 0 : Math.exp(-dt * 38);
+    // a new buffer has nothing to persist: this frame carries all the light
+    const keep = unit > 1 || fresh ? 0 : Math.exp(-dt * 38);
     this.frame = (this.frame + 1) % 8;
     const jx = [0.5, 0.25, 0.75, 0.125, 0.625, 0.375, 0.875, 0.0625][this.frame] - 0.5;
     const jy = [0.333, 0.667, 0.111, 0.444, 0.778, 0.222, 0.556, 0.889][this.frame] - 0.5;
@@ -654,7 +713,7 @@ export class ParticleSwarm {
       uRot: rot, uDist: dist, uFocal: 2.05, uFocus: dist - 0.35,
       uFlow: this.flow, uSway: this.sway, uBurst: this.burst, uShock: 0.1 + sp * 1.35,
       uShockAmt: this.shockAmt * Math.exp(-sp * 2.2),
-      uBass: this.bass, uMid: this.mid, uHarm: this.harm, uJit: [jx, jy],
+      uBass: this.bass, uMid: this.mid, uHarm: this.harm, uJit: tier.wide ? [0, 0] : [jx, jy],
       uP0: p0, uP1: p1, uP2: p2,
     };
 
@@ -676,18 +735,28 @@ export class ParticleSwarm {
     gl.blendFunc(gl.ONE, gl.ONE);
     const gain = (1 - keep) / unit;
     const rows = this.A.tracer.row;
-    k.use(this.pLine, { ...U, uGain: gain * res * 0.5, uVeil: 3.1 }, this.hdr);
+    // a ribbon has its width in it
+    const lineGain = gain * (tier.wide ? 0.93 : res);
+    const uStep = tier.step;
+    const fibres = (uGain, uVeil, uBetween, n) => {
+      if (n <= 0) return;
+      k.use(this.pLine, { ...U, uGain, uVeil, uBetween, uStep, uWide: tier.wide ? 1 : 0 }, this.hdr);
+      if (tier.wide) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * N, n);
+      else gl.drawArraysInstanced(gl.LINE_STRIP, 0, N / uStep, n);
+    };
     // it picks rows from all over the form, so wait until every row is traced
-    if (rows >= ROWS) gl.drawArraysInstanced(gl.LINE_STRIP, 0, N, 150);
-    k.use(this.pLine, { ...U, uGain: gain * res, uVeil: 0 }, this.hdr);
-    gl.drawArraysInstanced(gl.LINE_STRIP, 0, N, rows);
-    k.use(this.pDot, { ...U, uGain: gain, uDust: 0 }, this.hdr);
-    gl.drawArraysInstanced(gl.POINTS, 0, GLINTS, rows);
-    k.use(this.pDot, { ...U, uGain: gain, uDust: 1, uPanD: (this.pan / 4) % 1 }, this.hdr);
-    gl.drawArrays(gl.POINTS, 0, DUST);
+    if (rows >= ROWS) fibres(lineGain * 0.5, 3.1, 0, 150);
+    fibres(lineGain * (1 - 0.06 * this.more), 0, 0, rows);
+    if (this.more > 0) fibres(lineGain, 0, 0.45 * this.more, rows - 1);
+    const count = (n) => Math.round(n * (this.more > 0 ? 1.5 : 1) / uStep);
+    const dots = { ...U, uGain: gain, uStep, uMore: this.more };
+    k.use(this.pDot, { ...dots, uDust: 0 }, this.hdr);
+    gl.drawArraysInstanced(gl.POINTS, 0, count(GLINTS), rows);
+    k.use(this.pDot, { ...dots, uDust: 1, uPanD: (this.pan / 4) % 1 }, this.hdr);
+    gl.drawArrays(gl.POINTS, 0, count(DUST));
     gl.disable(gl.BLEND);
 
-    k.pass(this.pOut, { uHdr: this.hdr, uHaze: this.haze, uUnit: unit, uHot: hot }, null);
+    k.pass(this.pOut, { uHdr: this.hdr, uHaze: this.haze, uUnit: unit, uHot: hot, uSmooth: tier.wide ? 1 : 0 }, null);
     k.blit(ctx, w, h);
   }
 }
