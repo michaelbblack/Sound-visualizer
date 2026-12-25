@@ -1,14 +1,23 @@
 /**
- * Spectrum City: the classic bar spectrum rebuilt as a metropolis at night.
+ * Spectrum City: a metropolis at night that takes the music apart.
  *
- * A drone glides along a bay in front of an endless city. The spectrum stands
- * in the city like a standing wave: bass at the left of the frame, treble at
- * the right, and whichever towers happen to be passing through a band
- * telescope out of the ground to its level, with a slab of light floating at
- * the peak. Each block further inland hears the music a moment later, so every
- * hit rolls away from the shore, and each beat also sends a ring of light out
- * across the facades. Traffic on the bay highway and the avenues surges with
- * the kick; searchlights comb a cloud deck lit from below by the city.
+ * A drone glides along a bay in front of an endless city. Every voice has its
+ * own part of it (see lib/hearing.js):
+ *
+ *   kick      the city jumps. A straight front runs inland from the quay and out
+ *             into the bay; whole buildings leap as it passes, row after row,
+ *             and the water swells
+ *   bass      a district rises behind the shore and stands while the note
+ *             holds: low notes broad at the left, high ones narrow at the right
+ *   snare     the searchlights scissor to the other side, flare, and stay there
+ *   hi-hat    windows glint, other ones each time; brightness in the sound
+ *             makes the bay glitter
+ *   melody    slabs of light lift off the front roofs and write the tune across
+ *             the frame, right to left, coloured by its pitch
+ *   drop      the windows come on in a wave from the centre, the beams stand up
+ *
+ * The rest of the spectrum is only fine relief in the roof line, and each block
+ * inland hears it a moment later. With nothing playing the skyline breathes.
  *
  * It is all instanced geometry (one chamfered, tapering prism) with procedural
  * facades, so edges can be multisampled. Passes: the city upside down at half
@@ -19,7 +28,7 @@
  * more octaves in the clouds, haze and ripples, more taps in the reflection,
  * and rooms behind the nearer windows.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 const PITCH = 1.5;                    // one lot
 const COLS = 96;
@@ -28,8 +37,9 @@ const ROWS = 17;
 const ROWZ = 1.9;
 const BANDS = 48;
 const SPAN = 36;                      // width of the spectrum in the world
-const WAVES = 4;
-const BEAMS = 9;
+const WAVES = 8;                      // fronts under way at once
+const BEAMS = 12;
+const TUNE = 2.5;                     // seconds of melody across the span
 const BUDGET = 1.9e6;                 // pixels drawn as standard
 const NEAR = 0.5;
 const FAR = 220;
@@ -41,11 +51,14 @@ uniform vec3 uCam;       // x offset of the city, height, distance from the shor
 uniform mat3 uRot;       // rows: right, up, forward
 uniform vec2 uFov;       // half extents of the view at distance 1
 uniform float uCx;       // where the spectrum is centred, relative to the camera
-uniform float uTime, uKick, uBass, uTreb, uLevel;
+uniform float uTime, uHigh;
+uniform vec3 uHill;      // the bass line: x relative to the camera, half width, amount
+uniform vec2 uHat;       // glint strength, and which windows
+uniform vec2 uDrop;      // how far the relighting has come, strength
 uniform float uDrift;    // distance flown; unlike uCam.x it does not wrap with the city
 uniform float uQ;        // fidelity: 0 reduced, 1 standard, 2 high, 3 ultra; any value between
 uniform vec3 uGlow, uHaze, uTop, uWarm, uCool, uNeonA, uNeonB;
-uniform vec2 uWaves[${WAVES}];
+uniform vec3 uWaves[${WAVES}];   // distance from the quay, lift, light
 const float P = ${P.toFixed(1)};
 // smoothstep running downhill: reversed edges are undefined in GLSL
 float fallstep(float hi, float lo, float x) { float t = clamp((hi - x) / max(hi - lo, 1e-7), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
@@ -66,7 +79,7 @@ vec3 airglow(vec3 d) {
   float y = max(d.y, 0.0);
   float mid = exp(-pow(abs((d.x / max(d.z, 0.2)) - uCx / uCam.z) * 1.3, 2.0));
   vec3 c = mix(uTop, uHaze, exp(-y * 4.2));
-  return c * 0.8 + uGlow * exp(-y * 8.0) * (0.10 + 0.38 * mid) * (0.7 + 0.5 * uLevel + 0.2 * uKick);
+  return c * 0.8 + uGlow * exp(-y * 8.0) * (0.10 + 0.38 * mid) * 0.85;
 }
 // haze starts at the shore, hugs the ground, and drifts in banks
 vec3 haze(vec3 c, vec3 rel) {
@@ -79,13 +92,16 @@ vec3 haze(vec3 c, vec3 rel) {
   float f = 1.0 - exp(-inland * (0.013 + 0.052 * exp(-y * 0.24)) * (0.55 + 0.9 * bank) - d * 0.0022);
   return mix(c, airglow(dir), f);
 }
-float ring(vec2 p) {
-  float r = length(vec2(p.x - uCx, (p.y) * 1.2)), s = 0.0;
+// the kick's front, by distance from the quay: x = lift, y = light
+vec2 ring(float z) {
+  float r = abs(z);
+  vec2 s = vec2(0.0);
   for (int i = 0; i < ${WAVES}; i++) {
+    if (uWaves[i].y <= 0.0) continue;
     float x = r - uWaves[i].x;
-    s += uWaves[i].y * exp(-x * x * (x > 0.0 ? 1.4 : 0.10));
+    s += uWaves[i].yz * (x > 0.0 ? exp(-1.4 * x * x) : exp(x / 9.0));
   }
-  return s;
+  return min(s, vec2(1.3));
 }
 `;
 
@@ -102,7 +118,8 @@ out vec3 vRel;
 out vec4 vF;                       // along the face, below the roof, half length, below this top
 flat out vec3 vN;
 flat out vec4 vId;                 // seed, kind, style, row
-flat out vec4 vBar;                // level, roof height, band 0..1, width of the tower
+flat out vec4 vBar;                // level, roof height, band 0..1, light of the front
+flat out vec4 vTune;               // pitch, light, how recent a note began, light on the roof below
 vec2 bar(float q, float row) {
   float x = clamp(q, 0.0, 1.0) * ${(BANDS - 1).toFixed(1)};
   int i = int(floor(x)), y = int(row);
@@ -110,11 +127,23 @@ vec2 bar(float q, float row) {
 }
 void main() {
   float x = mod(a0.x - uCam.x + P * 0.5, P) - P * 0.5;
-  float q = (x - uCx) / ${SPAN.toFixed(1)} + 0.5;
-  q = 1.0 - abs(1.0 - abs(q));
-  vec2 b = bar(q, a2.z);
-  float H = a2.w + a3.w * b.x;
-  if (a2.y == 1.0) H = a2.w + a3.w * b.y + 0.32;              // the peak hold
+  float q0 = (x - uCx) / ${SPAN.toFixed(1)} + 0.5, q = 1.0 - abs(1.0 - abs(q0));
+  float row = a2.z;
+  float lvl = bar(q, row).x;
+  vec2 front = ring(a0.y);
+  float hd = (x - uHill.x) / uHill.y;
+  float hill = uHill.z * exp(-hd * hd);
+  float H = a2.w + a3.w * lvl + hill * (row < 1.0 ? 3.0 : 8.0 * exp(-row * 0.12)) + front.x * (row < 2.0 ? 4.0 : 3.2);
+  H = H > 10.0 ? 10.0 + 4.0 * (1.0 - exp((10.0 - H) / 4.0)) : H;   // stay in the frame
+  vTune = vec4(0.0);
+  if (row < 2.0 && a2.y < 4.0) {
+    // the melody runs over the span once; outside it the bars are mirrored
+    vec2 tn = bar(q0, ${ROWS.toFixed(1)});
+    float on = tn.y * smoothstep(-0.02, 0.05, q0) * (1.0 - smoothstep(0.97, 1.02, q0));
+    float air = max(H + 0.32, 4.0 + 8.5 * tn.x), gap = (air - H) * on;
+    vTune = vec4(tn.x, on, bar(q0, ${(ROWS + 1).toFixed(1)}).x, on / (1.0 + 0.35 * gap * gap));
+    if (a2.y == 1.0) H = mix(H, air, on);
+  }
   float y1 = max(H - a1.x, 0.0), y0 = a1.y > 50.0 ? 0.0 : max(H - a1.y, 0.0);
   if (a2.y >= 4.0) { y1 = a1.x; y0 = a1.y; H = y1; }          // roads: fixed heights
   // eight-sided prism: 8 walls (6 verts) and a roof fan (6 tris)
@@ -155,7 +184,7 @@ void main() {
   vF = vec4(along, H - y, len, y1 - y);
   vN = n;
   vId = vec4(a2.x, a2.y, a3.z, a2.z);
-  vBar = vec4(b.x, H, clamp(q, 0.0, 1.0), a0.z);
+  vBar = vec4(min(lvl + 0.45 * hill, 1.0), H, clamp(q, 0.0, 1.0), front.y);
   vec3 w = rel;
   if (uFlip > 0.5) w.y = -y - uCam.y;
   vec3 v = w * uRot;
@@ -171,6 +200,7 @@ in vec4 vF;
 flat in vec3 vN;
 flat in vec4 vId;
 flat in vec4 vBar;
+flat in vec4 vTune;
 uniform float uTraffic;
 out vec4 o;
 // a box-filtered pane of size s (0..1) centred in a cell
@@ -192,12 +222,12 @@ void main() {
   float lvl = vBar.x;
   vec3 neon = mix(uNeonA, uNeonB, smoothstep(0.15, 0.85, vBar.z + (h11(seed * 7.1) - 0.5) * 0.25));
   vec3 view = normalize(vRel);
-  vec2 wv = vec2(vRel.x, vRel.z - uCam.z);
-  float wave = ring(wv);
+  float wave = vBar.w * 0.33;                          // the front is felt more than seen
   vec3 col;
-  if (kind == 1.0) {                                   // peak-hold light
+  if (kind == 1.0) {                                   // a slab of the melody
     float core = 0.55 + 0.45 * fallstep(1.0, 0.6, abs(vF.x) / vF.z);
-    col = neon * (1.25 + 1.0 * uKick) * core * mix(0.35, 1.0, hero);
+    vec3 tune = mix(uNeonA, uNeonB, smoothstep(0.2, 0.7, vTune.x));
+    col = mix(neon * 0.45, mix(tune, vec3(1.0), 0.45 * vTune.z) * (1.6 + 2.6 * vTune.z), vTune.y) * core;
   } else if (kind == 2.0) {                            // mast with a beacon
     float blink = 0.5 + 0.5 * sin(uTime * 2.0 + seed * 40.0);
     col = uHaze * 0.25 + vec3(1.0, 0.10, 0.06) * fallstep(0.16, 0.05, vF.w) * (0.6 + 3.5 * blink * blink);
@@ -208,14 +238,14 @@ void main() {
     float v = 1.0 - abs(vF.w / 0.13 * 2.0 - 1.0);
     a *= clamp(v * 1.6, 0.0, 1.0);
     if (a < 0.04) discard;
-    col = (style > 0.5 ? vec3(1.0, 0.12, 0.07) : vec3(1.0, 0.80, 0.52)) * a * (2.2 + 3.0 * uKick);
+    col = (style > 0.5 ? vec3(1.0, 0.12, 0.07) : vec3(1.0, 0.80, 0.52)) * a * 2.6;
   } else if (kind == 4.0) {                            // road deck, pillars, quay
     float lamps = 0.0;
     float lx = fract(X / 1.5) - 0.5;
     lamps = exp(-lx * lx * 40.0);
     col = uHaze * 0.12 + uWarm * (vN.y > 0.5 ? 0.05 + 0.12 * lamps : 0.03 + 0.35 * lamps * style);
-    // a light line along the parapet that carries the beat
-    if (vN.y < 0.5) col += mix(uNeonA, uNeonB, clamp((vRel.x - uCx) / 36.0 + 0.5, 0.0, 1.0)) * style * fallstep(0.07, 0.03, abs(vF.w - 0.03)) * (0.35 + 1.0 * uKick + 1.6 * wave);
+    // a light line along the parapet
+    if (vN.y < 0.5) col += mix(uNeonA, uNeonB, clamp((vRel.x - uCx) / 36.0 + 0.5, 0.0, 1.0)) * style * fallstep(0.07, 0.03, abs(vF.w - 0.03)) * (0.55 + 1.6 * wave);
   } else {
     float roof = step(0.5, vN.y);
     vec3 key = normalize(vec3(-0.75, 0.25, -0.45));
@@ -231,6 +261,7 @@ void main() {
     col = alb * lit;
     if (roof > 0.5) {
       col = alb * (uHaze * 1.1 + uTop) + neon * 0.06;
+      col += alb * mix(uNeonA, uNeonB, smoothstep(0.2, 0.7, vTune.x)) * vTune.w * (3.0 + 3.0 * vTune.z);
     } else {
       // facade grid, whole windows per wall, hanging from the roof line so it
       // rises with the tower
@@ -248,8 +279,9 @@ void main() {
       float fl = h21(vec2(id.y, seed * 77.0));          // whole floors on or off
       float blk = h21(vec2(floor(id.y / 5.0), seed * 31.0 + 3.0));
       float frac = clamp(1.0 - vF.y / max(vBar.y, 0.5), 0.0, 1.0);
-      // level meter: more floors come on as the band gets louder
-      float p = mix(0.08, 0.32, blk) + hero * 0.50 * smoothstep(0.05, 0.9, lvl) * smoothstep(-0.1, 0.8, frac + lvl * 0.5) + (1.0 - hero) * 0.18 * lvl + 0.5 * wave;
+      // more floors are lit where the city stands tall, and behind the drop
+      float p = mix(0.08, 0.32, blk) + hero * 0.50 * smoothstep(0.05, 0.9, lvl) * smoothstep(-0.1, 0.8, frac + lvl * 0.5) + (1.0 - hero) * 0.22 * lvl + 0.5 * wave
+        + 0.5 * uDrop.y * smoothstep(0.0, 3.0, uDrop.x - abs(vRel.x - uCx));
       float rr = mix(r1, fl, style == 1.0 ? 0.75 : 0.3);
       float on = smoothstep(rr - 0.03, rr + 0.03, p);
       float mean = clamp(p, 0.0, 1.0) * 0.8;
@@ -285,7 +317,12 @@ void main() {
       float fr = 0.05 + 0.6 * pow(1.0 - clamp(-dot(view, vN), 0.0, 1.0), 4.0);
       vec3 env = airglow(normalize(vec3(rd.x, abs(rd.y) + 0.05, abs(rd.z) + 0.3))) * (0.5 + 0.7 * vnoise(vec2(rd.x * 9.0 + seed * 30.0, y * 0.8)));
       col = mix(col, env * (fr * 1.6 + 0.10), m * (1.0 - on * 0.6));
-      col += wc * on * m * inside * side * (0.72 + 0.3 * uLevel + hot * (0.5 + 0.6 * uKick) + 1.6 * wave);
+      col += wc * on * m * inside * side * (0.80 + hot * 0.65 + 1.6 * wave);
+      // hi-hats: a few windows near the shore catch the light, others each time
+      if (uHat.x > 0.01 && row < 3.5) {
+        float glint = step(1.0 - 0.04 * (0.5 + uHigh), h21(id + vec2(seed * 31.0 + fs, uHat.y * 7.0)));
+        col += vec3(1.0, 0.97, 0.92) * glint * m * uHat.x * 7.0 * (1.0 - far);
+      }
       // light strips on the corners and round the crown
       float px = max(fwidth(vF.x), 1e-4), py = max(fwidth(vF.w), 1e-4);
       float eW = 0.022, ed = vF.z - abs(vF.x);
@@ -341,7 +378,9 @@ vec3 sky(vec3 d) {
   float n2 = fbm(q + wx * 1.4 + vec2(0.05, -0.16), foot);   // offset towards the city: relief
   float cl = smoothstep(0.36, 0.72, n);
   float rel = clamp((n - n2) * 5.0 + 0.45, 0.0, 1.4);
-  float beat = 0.8 + 0.5 * uBass + 0.25 * uKick;
+  // lit from below by the district the bass has raised
+  float hx = (d.x / max(d.z, 0.2) * (uCam.z + 9.0) - uHill.x) / (uHill.y * 1.7);
+  float beat = 0.85 + 1.1 * uHill.z * exp(-hx * hx);
   float side = clamp((d.x / max(d.z, 0.2) - uCx / uCam.z) * 0.7 + 0.5, 0.0, 1.0);
   vec3 under = mix(uGlow, mix(uNeonA, uNeonB, side) * 0.35 + uHaze * 0.5, smoothstep(0.05, 0.42, y));
   c += vec3(0.8, 0.9, 1.0) * star * smoothstep(0.08, 0.3, y) * (1.0 - cl) * 0.9;
@@ -367,8 +406,8 @@ vec3 streets(vec3 d) {
   float s = z / 1.5;
   vec3 car = vec3(1.0, 0.13, 0.07) * lane1 * cars(s, uTraffic, av) + vec3(1.0, 0.82, 0.58) * lane2 * cars(-s, uTraffic, av + 4.0);
   c += uWarm * (0.03 + 0.10 * road);
-  c += car * (1.8 + 3.0 * uKick);
-  c += mix(uNeonA, uNeonB, 0.5) * ring(vec2(r.x, z)) * 0.35;
+  c += car * 2.3;
+  c += mix(uNeonA, uNeonB, 0.5) * ring(z).y * 0.12;
   // wet asphalt
   c += dec(textureLod(uMirror, clamp(vUv + vec2(0.0, 0.004 * (vnoise(r.xz * 3.0) - 0.5)), 0.002, 0.998), 0.0).rgb) * (0.22 + 0.3 * road);
   return haze(c, r);
@@ -391,10 +430,14 @@ vec3 water(vec3 d) {
     g += k * (vec2(vnoise(s + vec2(0.12, 0.0)), vnoise(s + vec2(0.0, 0.12))) - n0) / 0.12;
     q = R * q; f *= 2.1; a *= 0.62;
   }
-  // the beat arrives in the bay as a swell
-  float rr = length(vec2(r.x - uCx, (r.z - uCam.z) * 1.2)), sw = 0.0;
-  for (int i = 0; i < ${WAVES}; i++) { float x = rr - uWaves[i].x * 0.8; sw += uWaves[i].y * exp(-x * x * 1.2) * sin(x * 4.0); }
-  g.y += sw * 0.6;
+  // the same front comes out across the bay as a swell
+  float rr = abs(r.z - uCam.z), sw = 0.0;
+  for (int i = 0; i < ${WAVES}; i++) {
+    if (uWaves[i].y <= 0.0) continue;
+    float x = rr - uWaves[i].x;
+    sw += uWaves[i].y * exp(-x * x * 0.30) * sin(x * 2.0);
+  }
+  g.y += sw * 1.6;
   vec2 off = vec2(g.x * 0.006, g.y * 0.034) * (0.55 + 6.0 / (t + 4.0));
   vec3 c = vec3(0.0);
   float ws = 0.0;
@@ -414,8 +457,10 @@ vec3 water(vec3 d) {
   vec3 deep = uTop * 0.35 + uHaze * 0.05;
   c = deep + c * fr * 1.25;
   // facets that catch the glow over the city
-  c += (uHaze * 0.25 + uGlow * 0.10) * smoothstep(0.25, 1.3, g.y) * (0.5 + 0.5 * uLevel);
-  c += mix(uNeonA, uNeonB, clamp((r.x - uCx) / 36.0 + 0.5, 0.0, 1.0)) * max(sw, 0.0) * 0.12;
+  c += (uHaze * 0.25 + uGlow * 0.10) * smoothstep(0.25, 1.3, g.y) * 0.65;
+  // and glitter as the sound gets brighter
+  c += mix(uCool, vec3(1.0), 0.4) * uHigh * 0.42 * smoothstep(1.25 - 0.45 * uHigh, 1.6, g.y - sw * 1.6);
+  c += mix(uNeonA, uNeonB, clamp((r.x - uCx) / 36.0 + 0.5, 0.0, 1.0)) * max(sw, 0.0) * 0.06;
   return c;
 }
 void main() {
@@ -551,7 +596,7 @@ function buildCity() {
       } else {                                         // wedge roof
         B(hw, hd, 0.4, 99); B(hw, hd, -0.5, 0.4, -0.9); crown = 0.5;
       }
-      if (r === 0) B(hw * 0.8, 0.16, -crown - 0.11, -crown, 0, 0, 1);
+      if (r < 2) B(hw * 0.8, 0.16, -crown - 0.14, -crown, 0, 0, 1);
     }
   }
   return new Float32Array(out);
@@ -565,19 +610,24 @@ export class SpectrumCity {
     this.drift = 0;
     this.time = Math.random() * 300;
     this.traffic = 0;
-    this.kick = this.bass = this.treb = this.level = 0;
+    this.act = this.high = this.hat = 0;
+    this.hill = { x: 0.3, a: 0 };
     this.lv = new Float32Array(BANDS);
-    this.pk = new Float32Array(BANDS);
-    this.hold = new Float32Array(BANDS);
-    this.top = new Float32Array(BANDS).fill(0.45);
-    this.rows = new Float32Array(BANDS * ROWS * 2);
-    this.hist = Array.from({ length: ROWS + 2 }, () => new Float32Array(BANDS * 2));
+    this.rows = new Float32Array(BANDS * (ROWS + 2) * 2);   // two more for the melody
+    this.tune = Array.from({ length: BANDS + 1 }, () => [0.4, 0, 0]);   // pitch, tone, note; newest first
+    this.pen = [0.4, 0, 0];
+    this.tuneTick = 0;
+    this.hist = Array.from({ length: ROWS + 2 }, () => new Float32Array(BANDS));
     this.head = 0;
     this.tick = 0;
-    this.waves = Array.from({ length: WAVES }, () => ({ r: 999, s: 0, v: 20 }));
-    this.wbuf = new Float32Array(WAVES * 2);
+    this.waves = Array.from({ length: WAVES }, () => ({ r: 999, s: 0, v: 20, t: 0 }));
+    this.wbuf = new Float32Array(WAVES * 3);
     this.next = 0;
     this.idle = 0;
+    this.sinceKick = 0;
+    this.side = this.swing = 1;       // which way the searchlights lean
+    this.flare = this.upright = 0;
+    this.drop = { r: 0, s: 0 };
     this.base = new Float32Array(BEAMS * 4);
     this.dir = new Float32Array(BEAMS * 4);
     this.sweep = 0;
@@ -665,58 +715,89 @@ export class SpectrumCity {
     gl.bindTexture(gl.TEXTURE_2D, bars);
     for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
       [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, BANDS, ROWS, 0, gl.RG, gl.FLOAT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, BANDS, ROWS + 2, 0, gl.RG, gl.FLOAT, null);
     this.geo = { vao, buf, bars, n: this.data.length / 16 };
     return this.geo;
   }
 
   _advance(audio, dt) {
     const ease = (p, v, up, dn) => p + (v - p) * (1 - Math.exp(-(v > p ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 5);
-    this.treb = ease(this.treb, audio.treb || 0, 14, 6);
-    this.level = ease(this.level, audio.level || 0, 5, 1.5);
-    this.kick = ease(this.kick, audio.beatPulse || 0, 22, 5);
+    const H = audio.hear;
+    this.act = ease(this.act, audio.musicActive ? 1 : 0, 2, 0.7);
+    const on = audio.musicActive ? 1 : 0;      // held voices rest in a silent room
+    this.high = ease(this.high, H.high * on, 14, 6);
     this.time += dt;
-    const v = 0.55 + 1.3 * this.level;
-    this.x = (this.x + v * dt) % P;
-    this.drift = (this.drift + v * dt) % 4096;
-    this.traffic = (this.traffic + (0.8 + 1.6 * this.level + 3.5 * this.kick * this.kick) * dt) % 96;
-    this.sweep = (this.sweep + (0.16 + 0.5 * this.level + 0.5 * this.kick) * dt) % (Math.PI * 2000);
+    this.x = (this.x + 0.8 * dt) % P;
+    this.drift = (this.drift + 0.8 * dt) % 4096;
+    this.traffic = (this.traffic + 1.6 * dt) % 96;
+    this.sweep = (this.sweep + 0.2 * dt) % (Math.PI * 2000);
 
+    // kick: a front leaves the quay. It starts under the second row, so that
+    // the nearest buildings jump on the very frame it is heard
     this.idle += dt;
-    let s = 0;
-    if (audio.beat && this.idle > 0.2) s = 0.55 + 0.6 * Math.min(1, this.bass * 1.4);
-    else if (this.idle > 4) s = 0.4;
+    this.sinceKick = H.kick || !audio.musicActive ? 0 : this.sinceKick + dt;
+    // a snare or a hat alone is sometimes taken for a kick: without any low end
+    // around it, a hit moves the city less
+    const heavy = Math.max(0, Math.min(1, (H.low - 0.35) / 0.25));
+    let s = H.kick ? (0.35 + 0.65 * H.kick) * (0.3 + 0.7 * heavy) : 0, v = 45;
+    if (H.drop) s = 1.3;
+    else if (!s && this.sinceKick > 5 && audio.beat) s = 0.25;   // music without a drum: a hint of the tempo
+    else if (!s && !audio.musicActive && this.idle > 5) { s = 0.12; v = 12; }
     if (s) {
-      this.waves[this.next] = { r: 0, s, v: s < 0.5 ? 8 : 24 };
+      this.waves[this.next] = { r: 1.9, s, v, t: 0 };
       this.next = (this.next + 1) % WAVES;
       this.idle = 0;
     }
     this.waves.forEach((w, i) => {
-      w.r = Math.min(999, w.r + w.v * dt);
-      this.wbuf[i * 2] = w.r;
-      this.wbuf[i * 2 + 1] = w.s * Math.min(1, w.r / 3) * Math.max(0, 1 - w.r / 46) ** 1.5;
+      if (w.t) w.r = Math.min(999, w.r + w.v * dt);
+      w.t += dt;
+      const f = w.s * Math.max(0, 1 - w.r / 60) ** 1.2;
+      this.wbuf.set([w.r, f, f * Math.min(1, w.t / 0.04)], i * 3);
     });
+
+    // bass line: most of them live below 150 Hz, which is 0.7 up the scale
+    const low = Math.min(1, H.bassPitch / 0.65);
+    this.hill.x = ease(this.hill.x, low, 9, 9);
+    // noise reaches down there too, but has no lasting weight; a drum hit may
+    // not raise the district as fast as a note does
+    const weight = H.bass * on * heavy;
+    this.hill.a = ease(this.hill.a, weight, H.kickEnv > 0.4 ? 4 : 12, 4);
+
+    // snare: the searchlights change sides
+    if (H.snare) this.side = -this.side;
+    this.swing += (this.side - this.swing) * (1 - Math.exp(-28 * dt));
+    this.flare = H.snareEnv;
+    if (H.drop) { this.drop = { r: 0, s: 1 }; this.upright = 1.5; }
+    this.upright = Math.max(0, this.upright - dt);
+    this.stand = ease(this.stand || 0, this.upright > 0 ? 1 : 0, 7, 2);
+    this.drop.r += 30 * dt;
+    this.drop.s *= Math.exp(-(this.drop.r > 36 ? 1.6 : 0) * dt);
+
+    if (H.hat) this.hat = (this.hat + 1) % 64;
+    this.glint = H.hatEnv;
+
+    // melody: a pen that writes at the right edge of a scroll
+    const tone = Math.max(0, Math.min(1, (H.tone - 0.2) / 0.3)) * on;
+    this.pen[0] = this.pen[1] < 0.05 ? H.pitch : ease(this.pen[0], H.pitch, 16, 16);
+    this.pen[1] = ease(this.pen[1], tone, 12, 7);
+    this.pen[2] = Math.max(H.note * tone, this.pen[2] * Math.exp(-5 * dt));
+    this.tuneTick += (dt * BANDS) / TUNE;
+    while (this.tuneTick >= 1) {
+      this.tuneTick -= 1;
+      this.tune.unshift(this.pen.slice());
+      this.tune.pop();
+    }
   }
 
-  _bars(dt) {
-    const { spec } = this.k;
-    const calm = Math.max(0, 1 - this.level * 9);
+  _bars(audio, dt) {
+    const bands = audio.hear.bands, n = bands.length, t = this.time;
     for (let i = 0; i < BANDS; i++) {
-      const a = Math.floor((i / BANDS) * 116), b = Math.max(a + 1, Math.floor(((i + 1) / BANDS) * 116));
-      let m = 0;
-      for (let j = a; j < b; j++) m = Math.max(m, spec[j]);
-      // each band is judged partly against its own recent loudness
-      this.top[i] = Math.max(0.22, m, this.top[i] - (this.top[i] - 0.22) * dt * 0.12);
-      let v = Math.pow(m, 1.5) * 0.62 + Math.pow(m / this.top[i], 3.0) * 0.45 * Math.min(1, m * 3);
-      // with nothing playing the skyline breathes
-      const t = this.time;
-      v += calm * (0.30 + 0.16 * Math.sin(i * 0.31 + t * 0.23) + 0.12 * Math.sin(i * 0.83 - t * 0.17) + 0.07 * Math.sin(i * 2.1 + t * 0.11));
-      v = Math.min(1, v);
-      this.lv[i] += (v - this.lv[i]) * (1 - Math.exp(-(v > this.lv[i] ? 17 : 4.2) * dt));
-      this.hold[i] += dt;
-      if (this.lv[i] >= this.pk[i]) { this.pk[i] = this.lv[i]; this.hold[i] = 0; }
-      else if (this.hold[i] > 0.45) this.pk[i] = Math.max(this.lv[i], this.pk[i] - (this.hold[i] - 0.45) * 1.1 * dt);
+      const at = ((i + 0.5) / BANDS) * n - 0.5, a = Math.max(0, Math.floor(at)), f = Math.max(0, at - a);
+      const heard = bands[a] + (bands[Math.min(n - 1, a + 1)] - bands[a]) * f;
+      // the skyline breathes by itself; the spectrum is only its fine relief
+      const calm = 0.30 + 0.16 * Math.sin(i * 0.31 + t * 0.23) + 0.12 * Math.sin(i * 0.83 - t * 0.17) + 0.07 * Math.sin(i * 2.1 + t * 0.11);
+      const v = calm * 0.75 + 0.22 * heard * this.act;
+      this.lv[i] += (v - this.lv[i]) * (1 - Math.exp(-(v > this.lv[i] ? 8 : 4) * dt));
     }
     // each row inland hears it a little later: samples of the past at a fixed
     // rate, interpolated so the frame rate does not matter
@@ -725,21 +806,21 @@ export class SpectrumCity {
     while (this.tick >= 1) {
       this.tick -= 1;
       this.head = (this.head + 1) % N;
-      this._pack(this.hist[this.head], 0);
+      this.hist[this.head].set(this.lv);
     }
-    this._pack(this.rows, 0);
-    this._pack(this.rows, BANDS * 2);
-    for (let r = 2; r < ROWS; r++) {
-      const a = this.hist[(this.head - r + 2 + N) % N], b = this.hist[(this.head - r + 1 + N) % N];
-      const at = r * BANDS * 2;
-      for (let i = 0; i < BANDS * 2; i++) this.rows[at + i] = b[i] + (a[i] - b[i]) * this.tick;
+    for (let r = 0; r < ROWS; r++) {
+      const a = r < 2 ? this.lv : this.hist[(this.head - r + 2 + N) % N], b = r < 2 ? this.lv : this.hist[(this.head - r + 1 + N) % N];
+      for (let i = 0; i < BANDS; i++) this.rows[(r * BANDS + i) * 2] = b[i] + (a[i] - b[i]) * this.tick;
     }
-  }
-
-  _pack(out, at) {
+    // the tune, newest at the right, sliding between samples
     for (let i = 0; i < BANDS; i++) {
-      out[at + i * 2] = this.lv[i];
-      out[at + i * 2 + 1] = this.pk[i];
+      const j = BANDS - 1 - i, a = j ? this.tune[j - 1] : this.pen, b = this.tune[j], m = this.tuneTick;
+      // a rest has no pitch: do not slide towards it
+      const p = a[1] < 0.05 ? b[0] : b[1] < 0.05 ? a[0] : b[0] + (a[0] - b[0]) * m;
+      const at = (ROWS * BANDS + i) * 2;
+      this.rows[at] = p;
+      this.rows[at + 1] = (b[1] + (a[1] - b[1]) * m) * (1 - 0.35 * j / BANDS);
+      this.rows[at + BANDS * 2] = (b[2] + (a[2] - b[2]) * m) * Math.exp((-j / BANDS) * TUNE * 1.6);
     }
   }
 
@@ -763,9 +844,10 @@ export class SpectrumCity {
       const wx = (i + 0.5) * (P / BEAMS);
       const x = ((((wx - this.x + P / 2) % P) + P) % P) - P / 2;
       const a = this.sweep * (0.8 + 0.13 * (i % 4)) + i * 2.4;
-      const dx = 0.62 * Math.sin(a), dz = 0.30 * Math.cos(a * 0.7), n = Math.hypot(dx, 1, dz);
+      const lean = (0.30 * Math.sin(a) + (i % 2 ? -0.42 : 0.42) * this.swing) * (1 - this.stand);
+      const dx = Math.tan(lean), dz = 0.30 * Math.cos(a * 0.7), n = Math.hypot(dx, 1, dz);
       const edge = Math.max(0, Math.min(1, (P / 2 - Math.abs(x)) / 10));
-      this.base.set([x, -cam.y, 5 + (i % 3) * 6 + cam.D, edge * (0.16 + 0.22 * this.level + 0.30 * this.kick)], i * 4);
+      this.base.set([x, -cam.y, 5 + (i % 3) * 6 + cam.D, edge * (0.12 + 1.5 * this.flare + 0.3 * this.stand)], i * 4);
       this.dir.set([dx / n, 1 / n, dz / n, (i % 3) / 2], i * 4);
     }
   }
@@ -795,8 +877,7 @@ export class SpectrumCity {
     }
     const gl = k.gl;
     k.begin(w, h, BUDGET);
-    k.audio(audio, dt);
-    this._bars(dt);
+    this._bars(audio, dt);
     // a new tier fades in over about a second
     const d = k.detail;
     this.q = this.q === undefined ? d : this.q + Math.max(-dt * 1.6, Math.min(dt * 1.6, d - this.q));
@@ -807,7 +888,7 @@ export class SpectrumCity {
     gl.bindTexture(gl.TEXTURE_2D, geo.bars);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BANDS, ROWS, gl.RG, gl.FLOAT, this.rows);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BANDS, ROWS + 2, gl.RG, gl.FLOAT, this.rows);
 
     const cam = this._camera();
     this._beams(cam);
@@ -815,7 +896,9 @@ export class SpectrumCity {
     const fov = 0.52;
     const u = {
       uCam: [this.x, cam.y, cam.D], uRot: cam.rot, uFov: [fov * k.W / k.H, fov], uCx: cam.cx,
-      uTime: this.time % 7200, uKick: this.kick, uBass: this.bass, uTreb: this.treb, uLevel: this.level,
+      uTime: this.time % 7200, uHigh: this.high,
+      uHill: [cam.cx - 15 + 26 * this.hill.x, 8 - 3.5 * this.hill.x, this.hill.a],
+      uHat: [this.glint, this.hat], uDrop: [this.drop.r, this.drop.s],
       uGlow: glow, uHaze: hz, uTop: top, uWarm: warm, uCool: cool, uNeonA: nA, uNeonB: nB,
       uWaves: this.wbuf, uTraffic: this.traffic, uDrift: this.drift,
       uBars: geo.bars, uMirror: tg.mirror, uBase: this.base, uDir: this.dir,

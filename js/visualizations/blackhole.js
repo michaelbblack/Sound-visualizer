@@ -10,19 +10,31 @@
  *
  * The disc is a stack of parallax layers of streaky turbulence, sheared by
  * Keplerian rotation (two copies that reset out of phase, so it never winds
- * up), Doppler beamed and redshifted. Each radius belongs to a band of the
- * spectrum, bass at the inner edge; every beat sends a bright density wave
- * outwards and bass drives the polar jets. The sky (Milky Way, dust, nebulae)
- * is baked once as densities and coloured live; stars are drawn per pixel so
- * they stay sharp however much they are lensed. Dust streaks past the lens.
+ * up), Doppler beamed and redshifted. The sky (Milky Way, dust, nebulae) is
+ * baked once as densities and coloured live; stars are drawn per pixel so they
+ * stay sharp however much they are lensed. Dust streaks past the lens.
+ *
+ * Who plays what (audio.hear, never plain loudness):
+ *  - kick: gravity itself punches. The mass jumps, so the shadow swells and
+ *    the bent sky lurches round it, and a push runs out through the disc;
+ *  - bass line: a two-armed density wave bends the whole disc for as long as
+ *    a note is held, wide open arms for a low note, tightly wound for a high
+ *    one. The polar jets swell with it and reach as high as the note;
+ *  - snare: a fan of the near disc flares up, left and right in turn;
+ *  - hi-hats: a scatter of stars and dust motes glint;
+ *  - melody: a thin ring in the jets' colour sits at the radius of the pitch
+ *    (high is close in), and each note sends a hot spot into orbit there;
+ *  - drop: the hole rings down like after a merger, with three pushes.
+ * In silence it turns slowly with short jets. Nothing follows the beat clock.
  *
  * kit.detail sets the length of an integration step, the finest structure in
  * the disc and how much dust there is. From tier 2 on, larger sky and disc
  * maps are baked a slice per frame and take over when they are complete.
  */
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
-const WAVES = 5;
+const WAVES = 5;       // kick waves in the disc at once
+const NOTES = 3;       // melody hot spots in orbit at once
 const BUDGET = 1.9e6;  // standard pixel budget
 // Maps are baked in slices, one per frame. `extra`: octaves added
 const SKY = { size: 2048, strips: 16, extra: 0 };      // octahedral sky map
@@ -155,9 +167,15 @@ void main() {
 
 const SCENE_FRAG = `${HEAD}${HASH}
 uniform vec2 uRes;
-uniform sampler2D uSky, uTile, uAudio;
+uniform sampler2D uSky, uTile;
 uniform vec3 uCam, uRight, uUp, uFwd;
-uniform float uFocal, uSkyOn, uGain, uKick, uBass, uTreb, uTw;
+uniform float uFocal, uSkyOn, uHigh, uTw;
+uniform float uMass;            // of the hole, 1 at rest
+uniform vec3 uArm;              // bass: strength, winding, phase
+uniform vec3 uFlare;            // snare: angle, front radius, strength
+uniform vec2 uHat;              // hi-hat: which stars, strength
+uniform vec3 uNote[${NOTES}];   // melody: radius, angle, strength
+uniform vec2 uTone;             // and the ring of the held pitch: radius, strength
 uniform float uStep;            // integration step
 uniform float uSkyN;            // texels of the sky map per radian
 uniform float uFine;            // 0..1, extra filaments in the disc
@@ -165,7 +183,7 @@ uniform float uStdY;            // picture height at the standard tier, at most 
 uniform vec4 uSpin;             // rigid turn, shear phase 0..1, cycle ids of the two layers
 uniform vec2 uWave[${WAVES}];   // radius, strength
 uniform vec3 uHot, uMid, uCool, uNebA, uNebB, uMilk, uJetC;
-uniform vec2 uJet;              // strength, knot phase
+uniform vec4 uJet;              // strength, knot phase, height, width
 
 const float TAU = 6.2831853;
 const float PI = 3.14159265;
@@ -181,12 +199,6 @@ float slab(float a, float b, float w, float L) {
   float d = b - a;
   if (abs(d) < 0.02 * w) return L * exp(-a * a / (w * w));
   return L * 0.8862 * w / d * (erfa(b / w) - erfa(a / w));
-}
-
-float band(float r) {
-  float x = clamp((r - RIN) / 10.5, 0.0, 1.0);
-  float s = textureLod(uAudio, vec2(0.02 + 0.80 * x, 0.25), 0.0).r * uGain;
-  return min(s, 1.3);
 }
 
 vec3 ramp(float t) {
@@ -248,10 +260,23 @@ vec4 disc(vec3 p, vec3 dir, vec3 gx, vec3 gy, float order) {
   float ny = max(abs(dir.y), 0.10);
   vec2 slope = dir.xz / ny;
   float H = 0.05 + 0.022 * r;
-  vec2 s = sheet(p.xz, gx.xz, gy.xz, 0.0, order < 0.5);
+  // the kick pushes matter outwards as its wave passes, the bass bunches it
+  // into two arms: both only move the point where the turbulence is read
+  float an = atan(p.z, p.x), wv = 0.0, push = 0.0;
+  for (int i = 0; i < ${WAVES}; i++) {
+    if (uWave[i].y <= 0.0) continue;
+    float x = r - uWave[i].x - 0.30 * sin(an * 2.0 - r * 0.5 + float(i) * 2.0);
+    wv += uWave[i].y * exp(-x * x * (x > 0.0 ? 14.0 : 1.6));
+    push += uWave[i].y * exp(-x * x * 0.7);
+  }
+  float aph = 2.0 * an + uArm.y * (r - 6.0) - uArm.z;
+  float arm = uArm.x * smoothstep(2.8, 4.0, r) * (1.0 - smoothstep(12.0, 15.0, r));
+  float off = min(0.7 * push, 0.9) + 0.55 * arm * sin(aph);
+  vec2 q = p.xz * max(1.0 - off / max(r, 0.5), 0.1);
+  vec2 s = sheet(q, gx.xz, gy.xz, 0.0, order < 0.5);
   if (order < 0.5) {
-    vec2 a = sheet(p.xz - slope * H, gx.xz, gy.xz, 0.31, true);
-    vec2 b = sheet(p.xz + slope * H, gx.xz, gy.xz, 0.67, false);
+    vec2 a = sheet(q - slope * H, gx.xz, gy.xz, 0.31, true);
+    vec2 b = sheet(q + slope * H, gx.xz, gy.xz, 0.67, false);
     s = vec2(a.x * 0.62 + s.x * 0.62 * exp(-a.y * 0.7) + b.x * 0.62 * exp(-(a.y + s.y) * 0.7), (a.y + s.y + b.y) * 0.5);
   }
   // orbital speed, beaming and redshift
@@ -260,21 +285,30 @@ vec4 disc(vec3 p, vec3 dir, vec3 gx, vec3 gy, float order) {
   vec3 vel = vec3(-p.z, 0.0, p.x) / r * v;
   float g = sqrt(1.0 - v * v) / (1.0 + dot(vel, dir)) * sqrt(1.0 - 1.0 / r) * 1.25;
   float beam = g * g * sqrt(g);
-  // music: the band that lives at this radius, and the travelling waves
-  float b = band(r);
-  float blaze = 0.20 + 0.12 * b + 1.9 * b * b;
-  float wv = 0.0;
-  float an = atan(p.z, p.x);
-  for (int i = 0; i < ${WAVES}; i++) {
-    float x = r - uWave[i].x - 0.30 * sin(an * 2.0 - r * 0.5 + float(i) * 2.0);
-    wv += uWave[i].y * exp(-x * x * (x > 0.0 ? 14.0 : 1.6));
-  }
+  float crest = 1.0 + 0.8 * arm * cos(aph);
+  s *= vec2(crest, 0.5 + 0.5 * crest);
   float heat = pow(RIN / r, 0.75);
-  float T = heat * (0.42 + 0.62 * s.x) * mix(1.0, g, 0.85) + 0.14 * b * b + 0.42 * wv;
-  float I = s.x * beam * (0.16 + 1.05 * heat * heat) * (blaze + 2.6 * wv);
+  float T = heat * (0.42 + 0.62 * s.x) * mix(1.0, g, 0.85) + 0.10 * wv + 0.10 * arm * cos(aph);
+  float I = s.x * beam * (0.16 + 1.05 * heat * heat) * (0.47 + 0.65 * wv);
   I *= mix(1.0, min(1.0 / ny, 3.0), 0.30);
   I = 2.5 * I / (I * 1.25 + 1.6);           // shoulder: keep the streaks inside the glare
   vec3 c = ramp(T) * I;
+  float fil = min(s.x, 1.3);
+  if (uFlare.z > 0.004) {
+    // snare: a wedge of the disc sets its own filaments alight
+    float da = abs(mod(an - uFlare.x + PI, TAU) - PI);
+    float fan = (1.0 - smoothstep(0.08, 0.42, da)) * smoothstep(uFlare.y, uFlare.y - 2.0, r) * smoothstep(RIN, RIN + 0.8, r);
+    c += mix(uHot, uMid, 0.35) * 2.6 * uFlare.z * fan * fil * fil * (0.10 + fil);
+  }
+  // melody: the ring at the pitch, and notes that go round it with a tail
+  float x0 = (r - uTone.x) / 0.16, mel = uTone.y * exp(-x0 * x0);
+  for (int i = 0; i < ${NOTES}; i++) {
+    if (uNote[i].z <= 0.0) continue;
+    float x = (r - uNote[i].x) / 0.42, back = mod(uNote[i].y - an + 0.25, TAU);
+    mel += uNote[i].z * exp(-x * x) * smoothstep(0.0, 0.25, back) * (1.0 - smoothstep(0.25, 1.45, back));
+  }
+  mel *= smoothstep(RIN, RIN + 0.5, r);
+  c = mix(c, uJetC * uJetC * (0.25 + 1.9 * fil * fil), 0.85 * min(mel, 1.0));      // recoloured, not brightened
   float al = 1.0 - exp(-s.y * 3.4 / mix(ny, 1.0, 0.45));
   return vec4(c, al);
 }
@@ -307,10 +341,18 @@ vec3 stars(vec3 d, float N, int seed, float size, float foot, float dens, float 
   float x = dot(dl, dl) / (sz * sz);
   float lim = 1.0 - smoothstep(0.7, 1.0, 2.0 * max(abs(q.x - float(c.x) - 0.5), abs(q.y - float(c.y) - 0.5)));
   float mag = 0.07 + 0.93 * pow(h2.x, 9.0);
-  float tw = 1.0 + (0.18 + 0.7 * uTreb) * sin(uTw * (1.0 + floor(h2.z * 4.0)) + h2.y * TAU);
+  float tw = 1.0 + (0.18 + 0.5 * uHigh) * sin(uTw * (1.0 + floor(h2.z * 4.0)) + h2.y * TAU);
   vec3 col = mix(vec3(1.0, 0.62, 0.36), vec3(0.50, 0.70, 1.0), smoothstep(0.15, 0.75, h2.y));
   col = mix(col, vec3(1.0), 0.35);
   float e = size * size / (sz * sz);
+  // hi-hats: one in seven of the larger stars flares, big enough to see
+  if (seed > 2 && uHat.y > 0.01 && fract(h2.y * 31.0 + uHat.x) < 0.14) {
+    float big = max(2.6 * 0.75 / (uStdY * uFocal * 0.5), sz * 1.5);
+    vec2 room = min(s - vec2(c), vec2(c) + 1.0 - s);       // stay round: end inside the cell
+    big = min(big, 0.52 * min(room.x, room.y) / N * m);
+    col = mix(col, vec3(1.0), 0.4);
+    return col * uHat.y * 2.6 * (exp(-dot(dl, dl) / (big * big)) + 0.05 * lim / (1.0 + dot(dl, dl) / (big * big) * 0.5));
+  }
   return col * mag * tw * gain * max(e, 0.12) * (exp(-x) + 0.05 * mag * lim / (1.0 + x * 0.25));
 }
 
@@ -324,7 +366,6 @@ vec3 sky(vec3 d, float foot) {
   c *= mix(ext, 1.0, 0.10);
   // dust lanes glow faintly where a nebula lights them
   c += mix(uCool, uNebB, 0.4) * s.g * (s.r + s.a) * 0.10;
-  c *= 0.85 + 0.35 * uBass;
   float dn = clamp(0.35 + 1.1 * s.r, 0.0, 1.0);
   float px = 0.75 / (uStdY * uFocal * 0.5);        // stars keep their size on a sharper picture
   float st = max(px, 0.00065);
@@ -346,7 +387,7 @@ void main() {
   e2 /= sn;
   float u = 1.0 / rc;
   float v = -u * cr / sn;
-  float ib2 = v * v + u * u - u * u * u;           // 1 / b^2, conserved
+  float ib2 = v * v + u * u - uMass * u * u * u;   // 1 / b^2, conserved
   float f0 = atan(-e1.y, e2.y + 1e-6);
   f0 -= PI * floor(f0 / PI);                        // first cut through the disc plane
 
@@ -357,13 +398,13 @@ void main() {
   bool out_ = false;
   float fEnd = 0.0, f = 0.0;
   vec3 p0 = uCam;
-  float acc = -u + 1.5 * u * u;
+  float acc = -u + 1.5 * uMass * u * u;
   float DP = uStep;
   int steps = int(ceil(${SWEEP.toFixed(2)} / DP - 0.01));
   for (int i = 0; i < ${MAX_STEPS}; i++) {
     if (i >= steps) break;
     float u1 = u + v * DP + 0.5 * acc * DP * DP;
-    float acc1 = -u1 + 1.5 * u1 * u1;
+    float acc1 = -u1 + 1.5 * uMass * u1 * u1;
     float v1 = v + 0.5 * (acc + acc1) * DP;
     float fc = f0 + PI * float(cut);
     if (fc >= f && fc < f + DP && cut < 3) {
@@ -391,7 +432,7 @@ void main() {
       vec3 gl = vec3(0.0);
       if (min(abs(p0.y), abs(p1.y)) < 2.5 && rm < 20.0) {
         float hz = slab(p0.y, p1.y, 0.22 + 0.05 * rm, L) * exp(-rm * 0.24) * smoothstep(1.4, 3.4, rm);
-        gl += mix(uMid, uCool, smoothstep(3.0, 10.0, rm)) * hz * (0.055 + 0.07 * uKick + 0.05 * uBass);
+        gl += mix(uMid, uCool, smoothstep(3.0, 10.0, rm)) * hz * 0.09;
       }
       float A = dot(dl.xz, dl.xz) + 1e-5;
       float sc = -dot(p0.xz, dl.xz) / A;
@@ -399,8 +440,8 @@ void main() {
       float y = abs(pc.y);
       vec2 off = p0.xz + dl.xz * sc;
       float d2 = dot(off, off);
-      float w = 0.16 + 0.085 * y;
-      if (d2 < w * w * 14.0 && y > 0.9) {
+      float w = (0.16 + 0.085 * y) * uJet.w;
+      if (d2 < w * w * 14.0 && y > 0.9 && y < uJet.z * 1.4) {
         float sa = sqrt(A);
         float body = 0.0;
         // bright spine inside a wide sheath
@@ -409,9 +450,11 @@ void main() {
           float I = L * 0.8862 * ww / sa * (erfa((1.0 - sc) * sa / ww) - erfa(-sc * sa / ww));
           body += I * exp(-d2 / (ww * ww)) * (j == 0 ? 0.85 : 0.13);
         }
-        float wave = abs(textureLod(uAudio, vec2(fract(y * 0.045), 0.75), 0.0).r - 0.5) * 2.0;
         float kn = 0.5 + 0.5 * sin(y * 1.35 - uJet.y);
-        float str = 0.30 + 1.5 * kn * kn * kn + 1.2 * wave;
+        float str = 0.30 + 1.5 * kn * kn * kn;
+        // it ends in a bow shock at the height of the note
+        float tip = (y - uJet.z) / (0.10 * uJet.z);
+        str = str * (1.0 - smoothstep(uJet.z * 0.85, uJet.z * 1.05, y)) + 0.8 * exp(-tip * tip);
         gl += uJetC * body * str * uJet.x * smoothstep(0.9, 2.2, y) * exp(-y * 0.13) / (0.35 + w);
       }
       if (cut == 0) glow0 += gl;
@@ -420,7 +463,7 @@ void main() {
     }
     p0 = p1;
     if (u1 <= 0.0) { fEnd = f - DP * u1 / min(u1 - u, -1e-6); out_ = true; break; }
-    if (u1 > 0.66 && v1 > 0.0) break;
+    if (u1 > 0.66 / uMass && v1 > 0.0) break;
     u = u1; v = v1; acc = acc1;
   }
 
@@ -454,12 +497,12 @@ void main() {
   // light piled up on the photon sphere, brighter on the approaching side
   if (cr < 0.0) {
     float b = 1.0 / sqrt(max(ib2, 1e-4));
-    float x = b - 2.62;
+    float x = b - 2.62 * uMass;
     float wd = max(0.016, pix * rc * 0.8);
     vec3 side = cross(vec3(0.0, 1.0, 0.0), e1);
     float ap = 0.55 - 0.45 * dot(e2, normalize(side + 1e-5));
     float rg = exp(-x * x / (wd * wd)) * 1.5 + 0.10 * exp(-abs(x) * (x > 0.0 ? 5.0 : 9.0));
-    col += mix(uMid, uHot, 0.6) * rg * (0.35 + 1.3 * ap) * (0.7 + 0.7 * uKick + 0.4 * uBass) * ringT;
+    col += mix(uMid, uHot, 0.6) * rg * (0.35 + 1.3 * ap) * 1.05 * ringT;
   }
 
   col = max(col, 0.0) * 1.05;
@@ -475,6 +518,7 @@ precision highp int;
 uniform vec2 uRes;
 uniform vec3 uCam, uRight, uUp, uFwd, uVel, uDrift;
 uniform float uFocal, uStdY, uDust;
+uniform vec2 uHat;
 out vec2 vQ;
 out float vA;
 ${HASH}
@@ -497,9 +541,11 @@ void main() {
   float l = length(d);
   d = l > 1e-5 ? d / l : vec2(1.0, 0.0);
   float wd = max((0.0010 + 0.0022 * h2.x * h2.x) / A.z * uFocal, 1.0 / uStdY);
+  float hit = fract(h2.z * 31.0 + uHat.x) < 0.12 ? uHat.y : 0.0;      // glints on a hi-hat
+  wd += hit * 2.2 / uStdY;
   vec2 s = mix(sa - d * wd, sb + d * wd, q.x) + vec2(-d.y, d.x) * wd * q.y;
   float edge = 1.0 - smoothstep(0.30, 0.48, max(abs(p.x), max(abs(p.y), abs(p.z))) / BOX);
-  vA = edge * smoothstep(0.35, 1.2, A.z) * (0.15 + 0.85 * h2.y * h2.y) / (1.0 + l / wd * 0.03);
+  vA = edge * smoothstep(0.35, 1.2, A.z) * (0.15 + 0.85 * h2.y * h2.y) / (1.0 + l / wd * 0.03) + 0.9 * edge * hit;
   vA *= clamp(uDust - float(id), 0.0, 1.0) * (id < ${TIERS[1].dust} ? 1.0 : 0.55);   // extra motes fade in one by one
   gl_Position = vec4(s.x / asp, s.y, 0.0, 1.0);
 }`;
@@ -532,14 +578,20 @@ export class EventHorizon {
   constructor() {
     this.name = 'Event Horizon';
     this.fx = { bloom: 0.55, threshold: 0.5, knee: 0.3, vignette: 0.2, grain: 0, sharpen: 0.1 };
-    this.ph = { orbit: 0.6, inc: 0.4, dist: 2.2, look: 0, spin: 0, shear: 0, jet: 0, tw: 0, rig: 0 };
+    this.ph = { orbit: 0.6, inc: 0.4, dist: 2.2, look: 0, spin: 0, shear: 0, jet: 0, arm: 0, tw: 0, rig: 0 };
     this.cyc = [0, 0];
     this.waves = Array.from({ length: WAVES }, () => ({ r: 99, s: 0 }));
     this.uWave = new Float32Array(WAVES * 2);
     this.waveAt = 0;
-    this.kick = this.kickT = this.bass = this.mid = this.treb = this.level = 0;
-    this.sinceBeat = 9;
-    this.gain = 0.4;
+    this.kick = this.kickT = this.bass = this.tone = this.high = this.hat = this.hatSeed = 0;
+    this.pitchB = 0.3;                   // of the bass line, eased
+    this.ringR = 8;
+    this.flare = { a: 0, t: 9, s: 0, side: 1 };
+    this.notes = Array.from({ length: NOTES }, () => ({ r: 6, a: 0, t: 9, s: 0 }));
+    this.uNote = new Float32Array(NOTES * 3);
+    this.noteAt = 0;
+    this.dropT = 9;
+    this.dropWaves = 0;
     this.drift = [0, 0, 0];
     this.cam = null;
     this.vel = [0, 0, 0];
@@ -621,10 +673,9 @@ export class EventHorizon {
     }
     dt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     k.begin(w, h, BUDGET);
-    k.audio(audio, dt);
     this._bake();
     if (this.maps.sky.final || this.maps.sky.at >= SKY.strips) this.skyOn = Math.min(1, this.skyOn + dt * 1.6);
-    const U = this._simulate(audio, dt, k.spec);
+    const U = this._simulate(audio, dt);
     // tiers glide into each other: a shorter step bends light a hair less
     const q = TIERS[k.detail];
     const m = this.stepNow ? 1 - Math.exp(-3 * dt) : 1;
@@ -649,52 +700,72 @@ export class EventHorizon {
     k.blit(ctx, w, h);
   }
 
-  _simulate(audio, dt, spec) {
+  _simulate(audio, dt) {
     const P = this.ph;
     const ease = (a, b, up, dn) => a + (b - a) * (1 - Math.exp(-(b > a ? up : dn) * dt));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
-    this.mid = ease(this.mid, audio.mid || 0, 8, 3);
-    this.treb = ease(this.treb, audio.treb || 0, 14, 5);
-    this.level = ease(this.level, audio.level || 0, 4, 1.2);
-    let peak = 0;
-    for (let i = 0; i < 110; i++) peak = Math.max(peak, spec[i]);
-    this.gain = ease(this.gain, Math.max(0.25, peak), 6, 0.35);
-
-    this.sinceBeat += dt;
-    if (audio.beat && this.sinceBeat > 0.2) {
-      this.sinceBeat = 0;
-      const s = 0.55 + 0.45 * clamp01(this.bass * 1.6);
-      this.kickT = s;
-      this.waves[this.waveAt++ % WAVES] = { r: 2.3, s };
-    }
-    this.kickT *= Math.exp(-6 * dt);
-    this.kick = ease(this.kick, this.kickT, 40, 30);
-    // a wave crosses the disc in about three beats
-    const bi = Math.min(1, Math.max(0.3, audio.beatInterval || 0.5));
+    const h = audio.hear;
+    // kick: mass, there within a frame or two and gone in a quarter second. Hits
+    // that crowd each other only top it up, so gravity never flutters
+    const wave = (v) => { this.waves[this.waveAt++ % WAVES] = { r: 2.3, s: v }; };
+    if (h.kick) { const v = 0.55 + 0.45 * h.kick; this.kickT = Math.max(this.kickT, v); wave(v); }
+    this.kick = ease(this.kick, this.kickT, 60, 40);
+    this.kickT *= Math.exp(-dt / 0.16);
+    if (h.drop) { this.dropT = 0; this.dropWaves = 3; }
+    if (this.dropWaves && this.dropT >= (3 - this.dropWaves) * 0.12) { this.dropWaves--; wave(1); }
+    const td = this.dropT;
+    this.dropT = Math.min(9, td + dt);
+    const mass = Math.max(0.85, Math.min(1.4, 1 + 0.30 * this.kick + 0.38 * Math.exp(-1.8 * td) * Math.cos(TAU * 1.6 * td)));
     this.waves.forEach((v, i) => {
-      v.r += dt * (3.6 / bi) * (0.75 + 1.2 / v.r);
+      v.r = Math.min(99, v.r + dt * 14);
+      if (i === this.waveAt % WAVES) v.s *= Math.exp(-10 * dt);      // next to be reused: gone by then
       this.uWave[i * 2] = v.r;
       this.uWave[i * 2 + 1] = v.s * Math.max(0, 1 - v.r / 17) * smooth((v.r - 2.2) / 0.8);
     });
 
-    const L = this.level;
-    P.orbit = wrap(P.orbit + dt * (0.045 + 0.05 * L));
+    // bass line (drums stir the low end too, so only what lasts counts)
+    const b0 = smooth((h.bass - 0.22) / 0.38) * (1 - 0.7 * Math.max(h.snareEnv, h.kickEnv));
+    this.bass = ease(this.bass, b0, 11, 3.5);
+    this.pitchB = ease(this.pitchB, h.bassPitch, 7, 7);
+    P.arm = wrap(P.arm + dt * 0.9);
+
+    // snare: the flare falls left and right of the near side in turn
+    const F = this.flare;
+    if (h.snare) { F.side = -F.side; F.a = P.orbit + 0.9 * F.side; F.t = 0; F.s = 0.55 + 0.45 * h.snare; }
+    F.t = Math.min(9, F.t + dt);
+
+    if (h.hat) { this.hat = 0.5 + 0.5 * h.hat; this.hatSeed = (this.hatSeed + 0.381966) % 1; }
+    else this.hat *= Math.exp(-dt / 0.085);
+    this.high = ease(this.high, h.high, 10, 5);
+
+    // melody: high notes are close in, where everything turns faster
+    this.tone = ease(this.tone, clamp01((h.tone - 0.22) / 0.5), 14, 5);
+    const at = 10.5 - 6.7 * h.pitch;
+    this.ringR = ease(this.ringR, at, 10, 10);
+    if (h.note && this.tone > 0.12) this.notes[this.noteAt++ % NOTES] = { r: at, a: P.orbit - 0.7, t: 0, s: 0.5 + 0.5 * h.note };
+    this.notes.forEach((v, i) => {
+      v.t = Math.min(9, v.t + dt * (i === this.noteAt % NOTES ? 5 : 1));      // the oldest makes room
+      v.a += dt * (0.5 + 2.6 * Math.pow(3.8 / v.r, 1.5));
+      this.uNote.set([v.r, wrap(v.a), v.s * smooth(v.t / 0.05) * smooth((0.9 - v.t) / 0.7)], i * 3);
+    });
+
+    const pace = 0.8 + 0.4 * h.low;
+    P.orbit = wrap(P.orbit + dt * 0.062 * pace);
     P.inc = wrap(P.inc + dt * 0.061);
     P.dist = wrap(P.dist + dt * 0.083);
     P.look = wrap(P.look + dt * 0.047);
-    P.spin = (P.spin + dt * (0.008 + 0.012 * L)) % 1;
-    P.jet = wrap(P.jet + dt * (2.5 + 7 * this.bass));
-    P.tw = wrap(P.tw + dt * (0.8 + 2.5 * this.treb));
+    P.spin = (P.spin + dt * 0.013 * pace) % 1;
+    P.jet = wrap(P.jet + dt * 3);
+    P.tw = wrap(P.tw + dt * 1.4);
     P.rig = (P.rig + dt / 26) % RIGS.length;
     // the two shear layers take a new piece of texture whenever they reset
     const s0 = P.shear;
-    P.shear = (P.shear + dt * (0.055 + 0.13 * L + 0.05 * this.kick)) % 1;
+    P.shear = (P.shear + dt * 0.095 * pace) % 1;
     if (P.shear < s0) this.cyc[0] = (this.cyc[0] + 1) % 89;
     if (s0 < 0.5 && P.shear >= 0.5) this.cyc[1] = (this.cyc[1] + 1) % 89;
 
     // camera: a slow orbit, dipping in for a close pass once per distance cycle
     const near = smooth((Math.sin(P.dist) - 0.35) / 0.65);
-    const dist = 16.5 - 2.2 * Math.sin(P.look * 2 + 1) - 6.6 * near - 0.12 * this.kick;
+    const dist = 16.5 - 2.2 * Math.sin(P.look * 2 + 1) - 6.6 * near;
     const inc = 0.215 + 0.17 * Math.sin(P.inc) + 0.04 * Math.sin(P.inc * 2 + 1.3) + 0.05 * near;
     const cam = [Math.cos(P.orbit) * Math.cos(inc) * dist, Math.sin(inc) * dist, Math.sin(P.orbit) * Math.cos(inc) * dist];
     // the hole drifts off centre, towards a third of the frame
@@ -714,7 +785,7 @@ export class EventHorizon {
 
     // dust: the true camera motion exaggerated, plus infall past the lens
     const c0 = this.cam || cam;
-    const sp = 1.6 + 3.5 * L + 2.0 * this.kick;
+    const sp = 2.6;
     for (let i = 0; i < 3; i++) {
       const v = Math.max(-12, Math.min(12, (cam[i] - c0[i]) / dt * 1.6)) + f[i] * sp;
       this.vel[i] = ease(this.vel[i], v, 5, 5);
@@ -726,13 +797,16 @@ export class EventHorizon {
     const m = smooth((P.rig - n - 0.55) / 0.45);
     const c = RIGS[n].map((a, j) => blend(a, RIGS[(n + 1) % RIGS.length][j], m));
 
+    // jets stand as high as the bass note, and at full height after a drop
+    const jet = this.bass, big = Math.exp(-3 * Math.max(0, td - 0.6)) * (1 - this.pitchB * jet);
     return {
       uSky: this.maps.sky.t, uTile: this.maps.tile.t, uSkyOn: smooth(this.skyOn),
-      uCam: cam, uRight: right, uUp: up, uFwd: f, uFocal: 1.55 + 0.02 * this.kick,
-      uGain: 1 / this.gain, uKick: this.kick, uBass: this.bass, uTreb: this.treb, uTw: P.tw,
+      uCam: cam, uRight: right, uUp: up, uFwd: f, uFocal: 1.55, uMass: mass,
+      uArm: [this.bass, 0.5 + 1.1 * this.pitchB, P.arm], uFlare: [F.a, 2.3 + 13 * Math.min(1.3, F.t / 0.09), F.s * Math.exp(-Math.max(0, F.t - 0.06) / 0.075)],
+      uNote: this.uNote, uTone: [this.ringR, 0.6 * this.tone], uHat: [this.hatSeed, this.hat], uHigh: this.high, uTw: P.tw,
       uSpin: [P.spin, P.shear, this.cyc[0], this.cyc[1] + 0.5], uWave: this.uWave,
       uHot: c[0], uMid: c[1], uCool: c[2], uNebA: c[3], uNebB: c[4], uMilk: c[5], uJetC: c[6],
-      uJet: [0.30 + 1.1 * this.bass + 0.7 * this.kick, P.jet],
+      uJet: [0.32 + 1.2 * jet, P.jet, (0.38 + (0.60 * this.pitchB - 0.08) * jet + 0.5 * big) * dist / 1.55, 1 + 0.9 * jet],
       uVel: this.vel.map((v) => v * 0.085), uDrift: this.drift,
       uTint: c[1].map((v, i) => 0.55 * Math.sqrt(0.5 * v + 0.5 * c[5][i])),
     };

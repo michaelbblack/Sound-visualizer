@@ -1,4 +1,4 @@
-import { GLKit } from '../lib/glhost.js?v=6';
+import { GLKit } from '../lib/glhost.js?v=7';
 
 /**
  * Aurora Fjord: a night flight low over black water, between snowy ridges,
@@ -10,11 +10,26 @@ import { GLKit } from '../lib/glhost.js?v=6';
  * view ray, into a sky map with mip levels. The sky, the water and the light
  * on the snow all read that one map, so everything answers the same music.
  *
- * Each stretch of curtain belongs to a frequency band, whose energy sets how
- * high its rays climb; mids fold the curtains, beats send a surge outward
- * along them and a band of light down the water. The mountains are a
- * ray-marched height field, built once from ridged noise into a tile and
- * read at several scales whose periods do not line up.
+ * Who plays what (audio.hear, not loudness):
+ *   kick    the sky falls: every curtain plunges towards the horizon at once
+ *           and springs back, and a swell runs out over the water that buckles
+ *           the reflections as it passes
+ *   bass    the two near curtains are pleated like an accordion for as long as
+ *           the note holds: low notes make one huge bend, high ones tight
+ *           folds; they also stand taller, and the water carries the same swell
+ *   snare   a leaning tear rips open in the curtains, left and right in turn,
+ *           with burning edges, and heals at once
+ *   hats    moonlit glitter on the water, new points for every hit, and a few
+ *           stars that flare
+ *   melody  a line of light drawn across the curtains at the height of the
+ *           note; each new note spreads from a point, the last one lingers
+ *   drop    a corona: all curtains shoot up while their hems sink, four swells
+ *           race out and the palette moves on. In a break only the far arc glows
+ * The spectrum above the bass only textures the height of the rays. With no
+ * music the curtains breathe and fold by themselves.
+ *
+ * The mountains are a ray-marched height field, built once from ridged noise
+ * into a tile and read at several scales whose periods do not line up.
  *
  * kit.detail sets the size of the sky map and its depth slices, the step
  * counts, and how finely the relief and the ripples are read. The first time
@@ -113,14 +128,23 @@ uniform sampler2D uNoi;
 uniform vec4 uPh;      // curtain phases
 uniform vec4 uDr;      // noise drifts, 0..1
 uniform float uBands[32];
-uniform float uRows, uFold, uBeat, uFront, uSurge, uTreb;
+uniform float uRows;
+uniform vec3 uPleat;   // depth, wave number, phase
+uniform vec4 uRip[2];  // place, half-width, strength, lean
+uniform vec4 uShow;    // extra height from the bass and the corona, near curtains, bass
 float S(float g, float w) { g /= w; return g / sqrt(1.0 + g * g); }
 vec2 warp(vec2 p) {
-  vec2 q = p + (textureLod(uNoi, p * 0.021 + uDr.xy, 0.0).ba - 0.5) * 5.5 * uFold;
-  return q + (textureLod(uNoi, p * 0.075 + uDr.yx, 0.0).ab - 0.5) * 1.5 * uFold;
+  vec2 q = p + (textureLod(uNoi, p * 0.021 + uDr.xy, 0.0).ba - 0.5) * 6.0;
+  return q + (textureLod(uNoi, p * 0.075 + uDr.yx, 0.0).ab - 0.5) * 1.65;
 }
-float curve(vec2 q, float ph) {
-  return q.y + 0.75 * sin(q.x * 0.62 + ph) + 0.3 * sin(q.x * 1.63 - ph * 1.0 + 1.3);
+float curve(vec2 q, float ph, float still) {
+  return q.y + still * (0.75 * sin(q.x * 0.62 + ph) + 0.3 * sin(q.x * 1.63 - ph * 1.0 + 1.3));
+}
+// the accordion hinges on the middle of the picture and never folds past the viewer
+float pleat(float x, float room, float amp) {
+  float d = amp * sin(x * uPleat.y + uPleat.z);
+  float h = clamp(0.5 + (room - d) / 1.2, 0.0, 1.0);
+  return mix(room, d, h) - 0.6 * h * (1.0 - h);
 }
 float band(float x) {
   x = clamp(x, 0.0, 1.0) * 30.99;
@@ -139,7 +163,13 @@ void main() {
     float fi = float(i);
     float zi = i == 0 ? 2.9 : i == 1 ? 4.5 : i == 2 ? 6.7 : 9.8;
     float ph = uPh[i];
-    float ga = curve(qa, ph) - zi, gb = curve(qb, ph) - zi;
+    float still = i < 2 ? 1.0 - 0.65 * uShow.w : 1.0;
+    float ga = curve(qa, ph, still) - zi, gb = curve(qb, ph, still) - zi;
+    if (i < 2) {
+      float amp = uPleat.x * (i == 0 ? 0.8 : 1.0);
+      ga += pleat(qa.x, zi - 1.9 - (ga + zi - qa.y), amp);
+      gb += pleat(qb.x, zi - 1.9 - (gb + zi - qb.y), amp);
+    }
     float w = 0.05 + 0.012 * zi;
     float dg = gb - ga;
     dg = abs(dg) < 1e-3 ? 1e-3 : dg;
@@ -152,18 +182,28 @@ void main() {
     float r1 = textureLod(uNoi, vec2(a * 0.13 / (0.6 + 0.1 * zi) + uDr.z, 0.17 + 0.29 * fi), 0.0).b;
     float r2 = textureLod(uNoi, vec2(a * 0.42 / (0.6 + 0.1 * zi) - uDr.w, 0.41 + 0.23 * fi + uDr.z), 0.0).a;
     float rays = smoothstep(0.28, 0.72, r1) * (0.35 + 1.5 * smoothstep(0.34, 0.8, r2));
-    rays = 0.10 + rays * (1.0 + 0.5 * uTreb);
+    rays = 0.10 + rays * 1.2;
     float patchy = smoothstep(0.22, 0.62, textureLod(uNoi, vec2(a * 0.013 + uDr.y, 0.6 + 0.21 * fi), 0.0).b);
     // which band this stretch of curtain plays
     float u = 0.5 + 0.5 * s / 1.15;
     if (i == 1 || i == 3) u = 1.0 - u;
     float e = band(u);
-    float H = (0.16 + 0.10 * r1 + 0.62 * e * (0.55 + 0.9 * r2)) * (0.8 + 0.07 * zi);
-    float fr = (abs(s) - uFront) / 0.16;
-    float surge = uSurge * exp(-fr * fr);
-    d *= rays * (0.3 + 0.7 * patchy) * (0.55 + 1.2 * e + 0.3 * uBeat + 1.1 * surge);
+    float H = (0.26 + 0.16 * r1 + 0.25 * e * (0.55 + 0.9 * r2) + 0.18 * r2) * (0.8 + 0.07 * zi);
+    H = (H + (i < 2 ? uShow.x * (0.5 + r2) : 0.0)) * uShow.y;
+    if (i < 2) patchy = mix(patchy, 1.0, 0.75 * uShow.w);
+    d *= rays * (0.3 + 0.7 * patchy) * (1.0 + 0.35 * e) * (i < 2 ? uShow.z : 1.0);
+    float burn = 0.0;
+    if (i < 3) for (int n = 0; n < 2; n++) {
+      if (uRip[n].z < 0.01) continue;
+      // ragged along the rays, soft over a couple of texels
+      float x = abs(s - uRip[n].x - uRip[n].w * (zm - 4.0) + (r2 - 0.5) * 0.10 + (r1 - 0.5) * 0.06), hw = uRip[n].y;
+      d *= 1.0 - 0.94 * uRip[n].z * smoothstep(hw + 0.006, hw * 0.6, x);
+      float g = (x - hw) / 0.022;
+      burn += uRip[n].z * exp(-g * g);
+    }
+    d *= 1.0 + 1.2 * burn;
     d *= i == 0 ? 0.75 : i == 1 ? 1.0 : i == 2 ? 0.9 : 0.75;
-    acc += d * vec4(1.0, H, 0.35 * (r1 - 0.5) + 0.1 * fi, e + surge);
+    acc += d * vec4(1.0, H, 0.35 * (r1 - 0.5) + 0.1 * fi, 0.25 + 0.4 * e + (i < 2 ? 1.7 * uShow.w : 0.0) + 1.5 * burn);
   }
   o = acc;
 }`;
@@ -172,6 +212,8 @@ const CURTAIN = HEAD + SKY + `
 uniform sampler2D uFoot;
 uniform float uRows;
 uniform vec3 uC0, uC1, uC2, uC3;
+uniform vec2 uFall;    // kick, corona
+uniform vec4 uNote[2]; // start, reach, strength, height
 void main() {
   float v = vUv.y * VMAX;
   vec3 col = vec3(0.0);
@@ -181,8 +223,9 @@ void main() {
     vec4 f = textureLod(uFoot, vec2(vUv.x, (float(j) + 0.5) / uRows), 0.0);
     if (f.x > 0.001) {
       vec3 m = f.yzw / f.x;
-      float h = v * z - 1.4 - m.y;
-      float H = max(m.x, 0.05);
+      // a kick pulls the hems down, the near ones furthest; the tops stay
+      float h = v * z - 1.4 - m.y + 0.75 * uFall.x * mix(1.0, 0.45, (z - Z0) / 8.0) + 0.3 * uFall.y;
+      float H = max(m.x, 0.05) * (1.0 + 0.55 * uFall.x);
       float x = max(h, 0.0) / H;
       float e = smoothstep(-0.05, 0.10, h) * exp(-x * 1.25) + 0.07 * smoothstep(-0.05, 0.25, h) * exp(-x * 0.5);
       vec3 c = mix(uC1, uC2, smoothstep(0.25, 1.35, x));
@@ -193,6 +236,18 @@ void main() {
       col += c * e * f.x * exp(-z * 0.035);
     }
     z *= k;
+  }
+  // the melody: a line drawn where there are rays to carry it
+  float s = (vUv.x * 2.0 - 1.0) * SPAN, l = dot(col, vec3(0.33));
+  float lit = 0.05 + 1.0 * smoothstep(0.02, 0.5, l);
+  for (int n = 0; n < 2; n++) {
+    if (uNote[n].z < 0.01) continue;
+    float y = v - uNote[n].w - 0.050 * sin(s * 2.3 + uNote[n].x * 5.0) - 0.022 * sin(s * 5.3 - uNote[n].x * 9.0);
+    float on = smoothstep(uNote[n].y, uNote[n].y - 0.35, abs(s - uNote[n].x));
+    float g = y / 0.013, e = y > 0.0 ? 0.5 * exp(-y / 0.018) + 0.5 * exp(-y / 0.11) : exp(-g * g);
+    vec3 c = mix(uC2, uC0, smoothstep(0.25, 0.8, uNote[n].w));
+    c = mix(c / max(c.r, max(c.g, c.b)), vec3(1.0), 0.30);
+    col += c * lit * on * uNote[n].z * 1.5 * e;
   }
   // fade towards the map's borders so clamped lookups stay quiet
   col *= smoothstep(0.0, 0.06, vUv.x) * smoothstep(1.0, 0.94, vUv.x) * smoothstep(1.0, 0.85, vUv.y);
@@ -210,7 +265,9 @@ uniform vec4 uPath;    // phases of the fjord's bends
 uniform vec4 uWave;    // distance of the running light bands
 uniform vec4 uWaveA;   // and their strengths
 uniform vec2 uFlow;
-uniform float uTw, uBeat, uBass, uLod;
+uniform float uTw, uLod;
+uniform vec3 uSwell;   // bass on the water: height, wave number, phase
+uniform vec4 uHat;     // glitter: strength, how rare, where
 uniform vec3 uBig;     // log2 of the size of the terrain, noise and sky maps over their standard
 uniform float uFine;   // 0..1: extra fine relief, ripples and reflection taps
 uniform float uStar;   // size of a star, fixed on screen
@@ -254,6 +311,7 @@ vec3 stars(vec2 q, float cells, float px, float amt) {
   float m = c * c * c * c;
   float tw = 0.75 + 0.25 * sin(uTw * (1.0 + floor(3.0 * a)) + b * 6.28);
   float s = exp(-dot(d, d) * (2.6 - 1.7 * m)) * (0.18 + 1.6 * m) * tw;
+  if (uHat.x > 0.01 && fract(c * 7.0 + a + uHat.z) < 0.15) s *= 1.0 + 3.0 * uHat.x;
   return s * mix(vec3(0.65, 0.78, 1.0), vec3(1.0, 0.86, 0.7), a * a);
 }
 vec3 skyBase(float v) {
@@ -406,7 +464,7 @@ void main() {
     col = shade(p, t, rd, true);
     // running light catches the shore
     vec4 q = (vec4(t) - uWave) / (0.3 + 0.08 * uWave);
-    col += uGlow * dot(exp(-q * q), uWaveA) * 0.40 * exp(-max(p.y, 0.0) * 3.0);
+    col += uGlow * dot(exp(-q * q), uWaveA) * 0.10 * exp(-max(p.y, 0.0) * 3.0);
     col = fog(col, p, t, rd);
   } else if (rd.y < -1e-4 && tw < 400.0) {
     // water
@@ -421,7 +479,10 @@ void main() {
     float wob = textureLod(uNoi, b * vec2(1.0, 1.0) - uFlow, 2.0 + uBig.y).a - 0.5;
     vec4 q = (vec4(tw * (1.0 + 0.45 * wob)) - uWave) / (0.14 + 0.07 * uWave);
     float run = dot(exp(-q * q), uWaveA);
-    vec2 sl = g * calm * (0.115 + 0.05 * uBass + 0.12 * run) / (1.0 + tw * 0.03);
+    vec2 sl = g * calm * (0.125 + 0.40 * run) / (1.0 + tw * 0.03);
+    // the passing front tilts the surface as well as roughening it
+    sl.y += 0.09 * dot(q * exp(-q * q), uWaveA) / (1.0 + tw * 0.03);
+    sl.y += uSwell.x * sin(p.z * uSwell.y - uSwell.z + 0.35 * p.x) / (1.0 + tw * 0.03);
     // capillary ripples, gone where a pixel would cover them
     if (uFine > 0.0) sl += uFine * 0.018 * calm * (1.0 - smoothstep(1.0, 4.5, l + 4.1))
       * textureLod(uNoi, b * 17.0 + vec2(uFlow.y, -uFlow.x) * 9.0, max(0.0, l + 4.1 + uBig.y)).rg;
@@ -450,7 +511,15 @@ void main() {
     col = vec3(0.0025, 0.009, 0.015) + aurora(vec3(0.0, 0.5, 1.0), 8.0) * 0.012;
     col = mix(col, ref, fr);
     float crest = smoothstep(0.1, 1.1, g.y * 1.4 + 0.45);
-    col += uGlow * run * (0.10 + 1.6 * crest * crest) * 0.62 * exp(-tw * 0.025);
+    col += uGlow * run * (0.10 + 1.6 * crest * crest) * 0.10 * exp(-tw * 0.025);
+    if (uHat.x > 0.01) {
+      // pinpricks of moonlight, the same size on screen near and far
+      vec2 g = vUv * vec2(uRes.x / uRes.y, 1.0) * 64.0, i = floor(g);
+      float r = h12(i + uHat.zw * 97.0), m = h12(i + uHat.wz * 53.0 + 7.0), wd = max(0.105, uStar * 38.0);
+      vec2 d = (g - i - 0.22 - 0.56 * vec2(m, fract(m * 57.0))) / wd;
+      float s = exp(-dot(d, d)) + 0.45 * exp(-d.y * d.y * 5.0 - abs(d.x) * 0.9);
+      col += vec3(0.80, 0.92, 1.0) * uHat.x * step(uHat.y, r) * smoothstep(0.35, 0.9, crest) * (0.7 + 3.0 * m * m * m) * s * smoothstep(60.0, 25.0, tw);
+    }
     col = fog(col, p, tw, rd);
   } else {
     col = sky(rd, uStar);
@@ -511,8 +580,17 @@ export class AuroraFjord {
     this.wave = [WAVE_END, WAVE_END, WAVE_END, WAVE_END];
     this.waveA = [0, 0, 0, 0];
     this.next = 0;
-    this.bass = this.mid = this.treb = this.level = this.pulse = this.surge = 0;
-    this.front = 9;
+    this.energy = 0;     // slow, for the pace of the flight
+    this.idle = 1;
+    this.since = 9;      // seconds since the last kick
+    this.quiet = 0;      // seconds of music without a kick
+    this.kick = this.kickGoal = 0;
+    this.bass = 0.2; this.wn = 1; this.pleat = 0;
+    this.rip = [{ t: 9 }, { t: 9 }]; this.side = 1; this.ripBuf = new Float32Array(8);
+    this.hat = 0; this.rare = 0.85; this.hatAt = [0, 0];
+    this.pitch = 0.4; this.tone = 0;
+    this.notes = [{ x: 0, t: 9, s: 0, y: 0.5 }, { x: 0, t: 9, s: 0, y: 0.5 }]; this.noteBuf = new Float32Array(8);
+    this.corona = 9; this.queue = []; this.had = this.hush = 0; this.palGo = 0;
     this.yaw = null;
     this.fine = -1;
   }
@@ -586,37 +664,95 @@ export class AuroraFjord {
     }
   }
 
+  _swell(strength) {
+    this.wave[this.next] = 0.4;
+    this.waveA[this.next] = strength;
+    this.next = (this.next + 1) % 4;
+  }
+
   _listen(audio, dt) {
-    const ease = (p, v, up, dn) => p + (v - p) * (1 - Math.exp(-dt * (v > p ? up : dn)));
-    this.bass = ease(this.bass, audio.bass || 0, 14, 4);
-    this.mid = ease(this.mid, audio.mid || 0, 5, 1.6);
-    this.treb = ease(this.treb, audio.treb || 0, 12, 5);
-    this.level = ease(this.level, audio.level || 0, 5, 1.2);
-    this.pulse = ease(this.pulse, audio.beatPulse || 0, 26, 7);
-    const spec = this.gl.spec;
-    const idle = Math.max(0, 1 - this.level * 5); // with no music the curtains breathe
+    const ease = (p, v, up, dn = up) => p + (v - p) * (1 - Math.exp(-dt * (v > p ? up : dn)));
+    const H = audio.hear, music = !!audio.musicActive;
+    this.energy = ease(this.energy, audio.level || 0, 0.25);
+    this.idle = ease(this.idle, music ? 0 : 1, 1.5, 3);
+
+    // kick: down in a couple of frames, back in a third of a second
+    // in a full mix a kick scores 0.3 to 0.5; a lone snare sets one off too, but
+    // with no low end around it and its pitch far up
+    const thump = H.low < 0.35 && H.bassPitch > 0.5 ? 0.25 : 1;
+    let kick = H.kick && thump * (0.35 + 0.65 * Math.min(1, H.kick * 1.5));
+    this.since = kick ? 0 : this.since + dt;
+    this.quiet = kick || !music ? 0 : this.quiet + dt;
+    if (audio.beat && this.quiet > 4) kick = 0.25; // it may just be out of the microphone's reach
+    this.kickGoal = Math.max(kick, this.since > 0.07 ? this.kickGoal * Math.exp(-dt * 8) : this.kickGoal);
+    this.kick = ease(this.kick, this.kickGoal, 60);
+    if (kick) this._swell(kick);
+
+    // bass: a kick's own boom is not a note, so hold back while it sounds
+    const t = this.ph[0] * 3;
+    const held = this.since < 0.14 ? this.bass : Math.min(1, Math.max(0, (H.bass - 0.2) * 2.2));
+    this.bass = ease(this.bass, Math.max(held, 0.2 * this.idle), 8, 3);
+    const low = Math.min(1, Math.max(0, (H.bassPitch - 0.05) * 3.2));
+    this.wn = ease(this.wn, music ? 0.45 + 1.45 * low : 0.9 + 0.35 * Math.sin(t), music ? 6 : 0.5);
+    this.pleat = wrap(this.pleat + 0.25 * dt, TAU);
+
+    // snare: left and right in turn
+    if (H.snare > 0.95 * H.kick) { // or it is the click of a kick
+      this.side = -this.side;
+      this.rip.unshift(this.rip.pop());
+      this.rip[0] = { t: 0, s: 0.6 + 0.4 * H.snare, x: this.side * (0.25 + 0.5 * Math.random()) };
+    }
+    this.rip.forEach((r, i) => {
+      const out = Math.min(1, r.t / 0.09), heal = Math.min(1, Math.max(0, (r.t - 0.12) / 0.2));
+      this.ripBuf.set([r.x || 0, 0.02 + 0.14 * out * (2 - out) * (1 - heal * heal), r.t < 0.32 ? r.s * (1 - heal * heal) : 0, -0.04 * Math.sign(r.x || 1)], i * 4);
+      r.t += dt;
+    });
+
+    // hats: other points every time
+    if (H.hat) this.hatAt = [Math.random(), Math.random()];
+    if (H.snare) this.hat = 0; // the splash of a snare is not a hat
+    else this.hat = Math.max(H.hat && 0.4 + 0.6 * H.hat, this.hat * Math.exp(-dt * 11));
+    this.rare = ease(this.rare, 0.80 - 0.14 * H.high, 6);
+
+    // melody: the newest line follows the pitch, the one before it stays put
+    this.pitch = ease(this.pitch, Math.min(1, Math.max(0, (H.pitch - 0.2) / 0.55)), 10);
+    this.tone = ease(this.tone, H.tone, 10, 4);
+    if (H.note && H.tone > 0.25) { // a hi-hat has no pitch
+      this.notes.unshift(this.notes.pop());
+      this.notes[0] = { x: 1.6 * Math.random() - 0.8, t: 0, s: 0.5 + 0.5 * H.note, y: 0.5 };
+    }
+    this.notes[0].y = 0.28 + 0.48 * this.pitch;
+    this.notes.forEach((n, i) => {
+      const life = Math.max(0, 1 - n.t / 0.8);
+      const s = this.tone * (i ? 0 : 0.45) * Math.min(1, n.t / 0.1) + 0.9 * n.s * life * life * Math.min(1, this.tone * 2.5);
+      this.noteBuf.set([n.x, 0.1 + 3 * Math.min(1, n.t / 0.35), s, n.y], i * 4);
+      n.t = Math.min(9, n.t + dt);
+    });
+
+    // drop: a corona; break: the near curtains step back
+    if (H.drop) {
+      this.corona = 0;
+      this.queue = [0, 0.12, 0.24, 0.36];
+      this.palGo = 1;
+    }
+    this.corona = Math.min(9, this.corona + dt);
+    this.queue = this.queue.map(q => q - dt).filter(q => q > 0 || (this._swell(1), false));
+    this.had = !music ? 0 : H.low > 0.3 ? Math.min(20, this.had + dt) : this.had; // it takes some low end to miss it
+    this.hush = ease(this.hush, music && H.low < 0.2 && this.had > 4 ? 1 : 0, 0.8, 5);
+    const glide = Math.min(this.palGo, dt / 0.6);
+    this.palGo -= glide;
+    this.pal = wrap(this.pal + dt / 45 + glide, PALETTES.length);
+
     for (let i = 0; i < 32; i++) {
-      // each band against its own recent peak, so highs climb as well as lows
-      let s = 0;
-      for (let j = 0; j < 4; j++) s += spec[i * 4 + j] / 4;
-      this.peak[i] = Math.max(0.22, s, this.peak[i] - this.peak[i] * dt * 0.06);
-      const v = Math.max(Math.pow(Math.min(1, s / this.peak[i]), 1.7) * Math.min(1, s * 5),
-        idle * (0.3 + 0.2 * Math.sin(i * 0.55 + this.ph[0] * 3) + 0.12 * Math.sin(i * 0.9 - this.ph[2] * 5)));
+      // everything above the bass, spread over the curtains
+      const x = 6 + i / 31 * 16.99, j = Math.floor(x);
+      const v = Math.max(H.bands[j] + (H.bands[j + 1] - H.bands[j]) * (x - j),
+        this.idle * (0.15 + 0.1 * Math.sin(i * 0.55 + t) + 0.05 * Math.sin(i * 0.9 - this.ph[2] * 5)));
       this.bands[i] = ease(this.bands[i], v, 20, 4.5);
     }
-    if (audio.beat) {
-      this.front = 0;
-      this.surge = 0.5 + 0.5 * Math.min(1, this.bass * 1.8);
-      this.wave[this.next] = 0.4;
-      this.waveA[this.next] = this.surge;
-      this.next = (this.next + 1) % 4;
-    }
-    const beat = Math.min(1, Math.max(0.3, audio.beatInterval || 0.5));
-    this.front += dt * 1.5 / (beat * 1.6);
-    this.surge *= Math.exp(-dt * 1.7);
     for (let i = 0; i < 4; i++) {
-      this.wave[i] = Math.min(WAVE_END, this.wave[i] + dt * (3.5 + this.wave[i] * 1.1) / (beat * 2));
-      this.waveA[i] *= Math.exp(-dt * 1.0);
+      this.wave[i] = Math.min(WAVE_END, this.wave[i] + dt * (9 + this.wave[i] * 2.2));
+      this.waveA[i] *= Math.exp(-dt * 3.2);
     }
   }
 
@@ -645,16 +781,15 @@ export class AuroraFjord {
     this.fine = this.fine < 0 ? fine : this.fine + Math.max(-dt, Math.min(dt, fine - this.fine));
 
     // everything that moves is integrated, and wrapped to its own period
-    this.speed += (1.0 + 1.5 * this.level + 0.9 * this.bass - this.speed) * Math.min(1, dt * 1.5);
-    this.z += dt * (this.speed + 0.7 * this.pulse);
+    this.speed += (1.6 + 0.4 * this.energy - this.speed) * Math.min(1, dt * 1.5);
+    this.z += dt * this.speed;
     const z = this.z;
-    const sp = 1 + 1.6 * this.mid;
+    const sp = 1.5;
     [0.11, -0.083, 0.062, -0.05].forEach((v, i) => { this.ph[i] = wrap(this.ph[i] + v * sp * dt, TAU); });
-    [0.0016, 0.0023, 0.0035, 0.009].forEach((v, i) => { this.dr[i] = wrap(this.dr[i] + v * (i === 3 ? 1 + 3 * this.treb : sp) * dt, 1); });
+    [0.0016, 0.0023, 0.0035, 0.009].forEach((v, i) => { this.dr[i] = wrap(this.dr[i] + v * (i === 3 ? 2 : sp) * dt, 1); });
     this.fl[0] = wrap(this.fl[0] + 0.012 * dt, 4);
     this.fl[1] = wrap(this.fl[1] + 0.021 * dt, 4);
     this.tw = wrap(this.tw + dt * 2.2, TAU);
-    this.pal = wrap(this.pal + dt / 45, PALETTES.length);
 
     const a = PALETTES[Math.floor(this.pal)];
     const b = PALETTES[(Math.floor(this.pal) + 1) % PALETTES.length];
@@ -670,12 +805,17 @@ export class AuroraFjord {
     this.yaw = yaw0 + (aim - yaw0) * Math.min(1, dt * 1.2);
     const roll = (aim - this.yaw) * 0.5 + 0.012 * Math.sin(z * 0.21);
     const T = this.tex;
+    // up in a tenth of a second, down over the rest of 1.8
+    const c1 = Math.max(0, 1 - this.corona / 1.8), corona = Math.min(1, this.corona / 0.1) * c1 * (2 - c1);
 
     k.pass(this.progs.foot, {
-      uNoi: T.noi, uPh: this.ph, uDr: this.dr, uBands: this.bands, uFold: 0.75 + 0.7 * this.mid,
-      uRows: Q.rows, uBeat: this.pulse, uFront: this.front, uSurge: this.surge, uTreb: this.treb,
+      uNoi: T.noi, uPh: this.ph, uDr: this.dr, uBands: this.bands, uRows: Q.rows,
+      uPleat: [this.bass * Math.min(1.45, 1.8 / this.wn), this.wn, this.pleat], uRip: this.ripBuf,
+      uShow: [0.45 * this.bass, 1 + 1.3 * corona, 1 - 0.4 * this.hush, this.bass],
     }, T.foot);
-    k.pass(this.progs.curtain, { uFoot: T.foot, uRows: Q.rows, uC0: C[0], uC1: C[1], uC2: C[2], uC3: C[3] }, T.sky);
+    k.pass(this.progs.curtain, {
+      uFoot: T.foot, uRows: Q.rows, uFall: [this.kick, corona], uNote: this.noteBuf, uC0: C[0], uC1: C[1], uC2: C[2], uC3: C[3],
+    }, T.sky);
     this._mips(T.sky);
     k.pass(this.progs.scene, {
       uTer: T.ter, uNoi: T.noi, uSky: T.sky,
@@ -683,7 +823,8 @@ export class AuroraFjord {
       uTurn: [this.yaw, roll],
       uOff: [wrap(z / 64, 1), wrap(z / 131, 1), wrap(z / 8, 4)],
       uPath: [p1, p2, 0, 0], uWave: this.wave, uWaveA: this.waveA, uFlow: this.fl,
-      uTw: this.tw, uBeat: this.pulse, uBass: this.bass, uLod: 1.2 / k.H,
+      uTw: this.tw, uSwell: [0.05 * this.bass, this.wn * 1.4, wrap(this.pleat * 4, TAU)],
+      uHat: [this.hat, this.rare, ...this.hatAt], uLod: 1.2 / k.H,
       uBig: [Math.log2(T.ter.W / 1024), Math.log2(T.noi.W / 512), Math.log2(T.sky.W / 1536)],
       uStar: 1.2 / Math.min(k.H, h, Math.sqrt(BUDGET * h / w)),
       uFine: this.fine, uSteps: Q.steps, uStride: Q.stride,

@@ -33,12 +33,12 @@ any browser around it.
 | # | Name | Vibe |
 |---|------|------|
 | 1 | Meme Cycle | A playlist of dance memes, each scrubbed to the beat and played inside a rendered venue it lights up: a festival LED stage, a wall of old televisions, a rainy neon street |
-| 2 | Spectrum City | A night skyline whose towers are the spectrum, bass to treble, with floating peak lights, traffic and a bay that mirrors it |
-| 3 | Laser Hall | A laser show in a hazy concrete hall; the beams scan the live waveform in mid-air and change pattern every 16 beats |
-| 4 | Solar Corona | A boiling star whose magnetic loops rise round the limb with the spectrum, throwing flares on beats |
+| 2 | Spectrum City | A night skyline: kicks make the whole city jump, the bass line raises a district that follows its pitch, snares scissor the searchlights, hi-hats glint in windows, melodies float over the roofs |
+| 3 | Laser Hall | Lasers in a hazy concrete hall: kicks slam the light sheets down, bass holds them in one big wave, snares crack the beams to new places, melodies climb the walls |
+| 4 | Solar Corona | A boiling star: kicks swell it and send a dark shock through the plasma, bass raises a hill of fire that walks round the limb, snares ignite filaments, notes throw ropes |
 | 5 | Jewel Kaleidoscope | Ray-traced gems and gold tumbling in a mirrored chamber, folded into an endless rose window |
-| 6 | Harbour Fireworks | Shells that open exactly on the beat, lighting smoke, skyline and rippling water; barge fountains follow the spectrum |
-| 7 | Event Horizon | A black hole with real light bending: spectrum bands ring its disc and beats send waves through it |
+| 6 | Harbour Fireworks | Kicks open the shells, bass holds a golden curtain along the barges, snares cross silver blades low over the water, melodies draw a comet's stroke |
+| 7 | Event Horizon | A black hole with real light bending: kicks add mass, bass bends the whole disc and drives the jets, snares flare on one side, notes light a ring |
 | 8 | Spectre Mosaic | A real aperiodic Spectre tiling (the 2023 monotile) as moving 3D slabs of enamel, gold and glass over molten light |
 | 9 | Liquid Chrome | Raymarched ferrofluid in a dark studio: spikes follow the spectrum, softboxes and neon reflect in its surface and in the rippling floor |
 | 10 | Aurora Fjord | Low flight over dark water between snowy ridges, under volumetric aurora curtains drawn by the spectrum |
@@ -81,6 +81,12 @@ the sharpest result:
 
 ## How it works
 
+- `js/lib/hearing.js` — tells the instruments apart instead of measuring
+  loudness: kick, snare, hi-hat and new notes as separate hits, plus the held
+  bass line and lead with their pitch, each judged against that part of the
+  spectrum's own recent range. Every scene gives each of them its own kind of
+  motion, with most of the weight on kick and bass. `node
+  tools/hearing/test.mjs` scores it against a synthetic band.
 - `js/audio.js` — Web Audio `AnalyserNode` over the mic stream (behind an
   auto-gain stage so quiet real-world mics still drive the visuals); derives
   smoothed bass/mid/treble/level bands plus **tempo tracking by envelope
@@ -88,10 +94,9 @@ the sharpest result:
   flux); every 2s the last ~8s of that envelope is autocorrelated over the
   70–180 BPM range (with harmonic scoring and parabolic refinement) to find
   the tempo, and a comb filter finds the beat *phase*. A phase-locked
-  metronome then fires perfectly regular beats on that grid — robust with
-  real microphones, where individual kick attacks are too smeared to detect
-  reliably. Several visualizations pump with the beat phase (tempo-locked)
-  rather than a fixed decay.
+  metronome then fires perfectly regular beats on that grid. It times the
+  meme loops and the scene changes; what is actually played comes from
+  `hearing.js`.
 - `js/lib/stage.js` — owns resolution. The visible canvas is backed at
   native pixels; a quality governor moves each scene up and down the quality
   ladder to hold the frame rate.
@@ -110,9 +115,10 @@ the sharpest result:
 - The Meme Cycle scene rotates through `assets/memes/playlist.json`. Each
   meme is a set of independent frames *scrubbed* to the beat: each loop is
   pinned to an even number of beats and each beat advances it by exactly one
-  beat's worth, so footfalls stay on rhythm even as tempo drifts. Each meme
-  holds for its `beats` count, then the next beat hard-cuts to a random
-  other meme. Small screens play the original GIFs, decoded by a hand-rolled
+  beat's worth, so footfalls stay on rhythm even as tempo drifts. Each visit
+  shows a single meme for up to its `beats` count (whole loops, about half as
+  long as other scenes), then the show moves on; the next visit brings a meme
+  not seen yet. Small screens play the original GIFs, decoded by a hand-rolled
   GIF89a/LZW decoder (`js/lib/gif.js`). Larger ones play **HD frame packs**
   (`assets/memes/hd/`, loaded by `js/lib/framepack.js`): the same loops
   AI-upscaled to about 1280 px, decoded a few frames ahead of the playhead.
