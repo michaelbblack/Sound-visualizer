@@ -1,23 +1,23 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=8';
-import { Autopilot } from './lib/autopilot.js?v=8';
-import { Stage } from './lib/stage.js?v=8';
-import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=8';
-import { MemeCycle } from './visualizations/gifdance.js?v=8';
-import { SpectrumCity } from './visualizations/skyline.js?v=8';
-import { LaserHall } from './visualizations/lasers.js?v=8';
-import { SolarCorona } from './visualizations/sun.js?v=8';
-import { JewelKaleidoscope } from './visualizations/kaleido.js?v=8';
-import { HarborFireworks } from './visualizations/fireworks.js?v=8';
-import { EventHorizon } from './visualizations/blackhole.js?v=8';
-import { SpectreMosaic } from './visualizations/mosaic.js?v=8';
-import { LiquidChrome } from './visualizations/chrome.js?v=8';
-import { AuroraFjord } from './visualizations/aurora.js?v=8';
-import { ParticleSwarm } from './visualizations/swarm.js?v=8';
-import { InkStorm } from './visualizations/ink.js?v=8';
-import { FractalCathedral } from './visualizations/cathedral.js?v=8';
+import { AudioEngine } from './audio.js?v=9';
+import { Autopilot } from './lib/autopilot.js?v=9';
+import { Stage } from './lib/stage.js?v=9';
+import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=9';
+import { MemeCycle } from './visualizations/gifdance.js?v=9';
+import { SpectrumCity } from './visualizations/skyline.js?v=9';
+import { LaserHall } from './visualizations/lasers.js?v=9';
+import { SolarCorona } from './visualizations/sun.js?v=9';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=9';
+import { HarborFireworks } from './visualizations/fireworks.js?v=9';
+import { EventHorizon } from './visualizations/blackhole.js?v=9';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=9';
+import { LiquidChrome } from './visualizations/chrome.js?v=9';
+import { AuroraFjord } from './visualizations/aurora.js?v=9';
+import { ParticleSwarm } from './visualizations/swarm.js?v=9';
+import { InkStorm } from './visualizations/ink.js?v=9';
+import { FractalCathedral } from './visualizations/cathedral.js?v=9';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random

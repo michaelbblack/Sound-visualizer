@@ -1,5 +1,5 @@
-import { Hearing } from './hearing.js?v=8';
-import { Spectrum } from './fft.js?v=8';
+import { Hearing } from './hearing.js?v=9';
+import { Spectrum } from './fft.js?v=9';
 
 /**
  * Autopilot: a silent stand-in for the AudioEngine.

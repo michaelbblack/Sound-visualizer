@@ -41,7 +41,7 @@
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=8';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=9';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;
@@ -69,6 +69,10 @@ const PLATES = {
   foreAC: { file: 'fw-left.webp' }, foreAL: { file: 'fw-left-l.webp', tiles: 4, use: [0, 1, 2, 3] },
   foreBC: { file: 'fw-right.webp' }, foreBL: { file: 'fw-right-l.webp', tiles: 4, use: [0, 1, 2, 3] },
 };
+// phones get smaller copies of the grey plates (name-s.webp) and less room
+const PHONE = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+const SMALL = new Set(['fw-sky.webp', 'fw-far-l.webp', 'fw-town-l.webp', 'fw-left-l.webp', 'fw-right-l.webp']);
+const ROOM = PHONE ? 0 : 48e6;
 const LIGHTHOUSE = '-0.898, 0.093';   // where its lantern is on the town plate
 const FORE_L = '-0.93, -0.33, -0.12, 0.44', FORE_R = '0.28, 0.93, -0.21, 0.20';   // the windows the foreground plates were rendered through
 const WATER_L = '-0.064 + 0.0435 * (qa.x + 0.715)', WATER_R = '-0.042 - 0.2385 * (qb.x - 0.368)';
@@ -78,6 +82,8 @@ const FOUNTAIN = [0.75, 1, 1.3, 1.6]; // and in the fountains
 const FRAG = `${HEAD}in vec2 vUv;
 uniform float uQ;         // fidelity: 0 reduced, 1 standard, 2 high, 3 ultra; any value between
 float tier(float n) { return clamp(uQ - n + 1.0, 0.0, 1.0); }   // 1 once tier n is reached
+// mip levels a plate is short of its full width: phones load smaller ones
+float shy(sampler2D s, float full) { return log2(float(textureSize(s, 0).x) / full); }
 out vec4 o;
 const float HOR = ${HOR.toFixed(3)};
 `;
@@ -253,7 +259,7 @@ void main() {
   vec2 tu = vec2((z.x + uZoom.y + uPan * 0.50 + 1.1) / 2.2, 1.0 - z.y / 0.43);
   float ta = 0.0;
   vec4 tl = vec4(0.0);
-  if (z.y < 0.428 && uHas.z > 0.0) { tl = textureLod(uTownL, vec2(tu.x, 1.0 - tu.y), max(px + 10.45, 0.0)); ta = tl.a * uHas.z; }
+  if (z.y < 0.428 && uHas.z > 0.0) { tl = textureLod(uTownL, vec2(tu.x, 1.0 - tu.y), max(px + 10.45 + shy(uTownL, 3072.0), 0.0)); ta = tl.a * uHas.z; }
   bool seen = ta < 0.996;                              // what lies behind the town
   vec3 L, C, R;
   shells(vUv, 0.0, L, C, R);
@@ -268,7 +274,7 @@ void main() {
   vec2 zs = p / uZoom.z, cu = zs + vec2(uHas.w, 0.0);
   cu += (textureLod(uNoise, zs * 0.45 + uDrift.zx, 1.0).rg - 0.5) * 0.035;
   cu = vec2(cu.x / 2.4 + 0.5, cu.y / 0.80);
-  float lodS = max(log2(aa / uZoom.z) + 9.54, 0.0);
+  float lodS = max(log2(aa / uZoom.z) + 9.54 + shy(uSkyL, 2048.0), 0.0);
   vec4 cl = textureLod(uSkyL, cu, lodS);
   float moon = textureLod(uSkyM, cu, lodS).r;
   // torn edges and small billows, finer than the plate holds
@@ -304,7 +310,7 @@ void main() {
     mn = textureLod(uNoise, z * vec2(0.55, 1.9) + vec2(uDrift.y, 0.3), 0.0).r * 0.6 + textureLod(uNoise, z * vec2(1.6, 4.6) + vec2(-uDrift.x, 0.1), 0.0).g * 0.4;
     if (seen) {
     vec2 fu = vec2((z.x + uPan * 0.10 + 1.2) / 2.4, 1.0 - z.y / 0.440);
-    vec4 fl = textureLod(uFarL, vec2(fu.x, 1.0 - fu.y), max(px + 9.74, 0.0));
+    vec4 fl = textureLod(uFarL, vec2(fu.x, 1.0 - fu.y), max(px + 9.74 + shy(uFarL, 2048.0), 0.0));
     float ha = uHas.y * step(z.y, 0.436);
     fl.rgb *= fl.rgb;
     col = mix(col, dec(textureLod(uFarC, fu, max(px + 9.74, 0.0)).rgb) + (L * fl.r + C * fl.g + R * fl.b) * 0.55, fl.a * ha);
@@ -757,11 +763,11 @@ vec3 tone(vec3 c) {
 const vec4 BL = vec4(${FORE_L}), BR = vec4(${FORE_R});
 vec3 fL, fC, fR;
 bool weighed = false;
-vec4 plate(sampler2D c, sampler2D l, vec4 b, vec2 q) {
-  float lod = max(log2(1870.0 / (uRes.y * uFore)) - 0.4, 0.0);   // 1870 texels to the frame height
+vec4 plate(sampler2D c, sampler2D l, float wide, vec4 b, vec2 q) {
+  float lod0 = log2(1870.0 / (uRes.y * uFore)) - 0.4, lod = max(lod0, 0.0);   // 1870 texels to the frame height
   vec2 u = (q - b.xz) / (b.yw - b.xz);
   if (u.x <= 0.0 || u.x >= 1.0 || u.y <= 0.0 || u.y >= 1.0) return vec4(0.0);
-  vec4 r = textureLod(l, u, lod);
+  vec4 r = textureLod(l, u, max(lod0 + shy(l, wide), 0.0));
   if (r.a < 0.004) return vec4(0.0);
   if (!weighed) {                             // the lights, only where something stands
     shells(vUv, 1.0, fL, fC, fR);
@@ -840,11 +846,11 @@ void main() {
     wat *= 1.0 - 0.55 * exp(-d * 700.0);
     // the near boats and the mole stand on their own reflections
     if (inA && qa.y < wa) {
-      vec4 f = plate(uForeAC, uForeAL, BL, vec2(qa.x + dx * 0.35, 2.0 * wa - qa.y + dy * 0.22));
+      vec4 f = plate(uForeAC, uForeAL, 1071.0, BL, vec2(qa.x + dx * 0.35, 2.0 * wa - qa.y + dy * 0.22));
       wat = mix(wat, f.rgb * 0.34 + body * 0.6, f.a * uHasF.x * 0.86);
     }
     if (inB && qb.y < wb) {
-      vec4 f = plate(uForeBC, uForeBL, BR, vec2(qb.x + dx * 0.35, 2.0 * wb - qb.y + dy * 0.22));
+      vec4 f = plate(uForeBC, uForeBL, 1268.0, BR, vec2(qb.x + dx * 0.35, 2.0 * wb - qb.y + dy * 0.22));
       wat = mix(wat, f.rgb * 0.34 + body * 0.6, f.a * uHasF.y * 0.86);
     }
     // barges: a low hull, racks of mortars, a deckhouse, a lamp; the fountains light their decks
@@ -887,8 +893,8 @@ void main() {
     }
     col += max(g * 0.1 - 0.10, 0.0) * 0.05 * lit;
   }
-  if (inA) { vec4 f = plate(uForeAC, uForeAL, BL, qa); col = mix(col, f.rgb, f.a * uHasF.x); }
-  if (inB) { vec4 f = plate(uForeBC, uForeBL, BR, qb); col = mix(col, f.rgb, f.a * uHasF.y); }
+  if (inA) { vec4 f = plate(uForeAC, uForeAL, 1071.0, BL, qa); col = mix(col, f.rgb, f.a * uHasF.x); }
+  if (inB) { vec4 f = plate(uForeBC, uForeBL, 1268.0, BR, qb); col = mix(col, f.rgb, f.a * uHasF.y); }
   // the night is all slow gradients: dither away the 8-bit steps
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
   o = vec4(tone(col) + n * tier(2.0) / 255.0, 1.0);
@@ -986,23 +992,41 @@ export class HarborFireworks {
     this._load();
   }
 
-  /** Fetch and decode the plates off the main thread; draw() uploads them one per frame. */
-  _load() {
+  /** Fetch the plates, then decode them off the main thread, no more than ROOM
+   *  bytes waiting at a time: a phone closes a page that holds them all.
+   *  draw() uploads one picture per frame. */
+  async _load() {
     if (this.queue) return;
-    const queue = this.queue = [], got = {};
-    for (const [name, p] of Object.entries(PLATES)) {
-      got[p.file] ||= fetch(`assets/scenes/${p.file}?v=8`)
-        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(r.status))))
-        .then((b) => createImageBitmap(b));
-      got[p.file].then((img) => { if (this.queue === queue) queue.push([name, img]); })
-        .catch(() => { /* the scene plays without it */ });
+    const queue = this.queue = [];
+    queue.held = 0;
+    const files = [...new Set(Object.values(PLATES).map((p) => p.file))].map((file) => {
+      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=9`)
+        .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+      return [file, got];
+    });
+    for (const [file, got] of files) {
+      const blob = await got;
+      while (this.queue === queue && queue.held > ROOM) await new Promise((r) => { queue.room = r; });
+      if (this.queue !== queue) return;                       // released meanwhile
+      const img = blob && await createImageBitmap(blob).catch(() => null);
+      if (!img) continue;                                     // the scene plays without it
+      if (this.queue !== queue) { img.close(); return; }
+      queue.held += img.width * img.height * 4;
+      queue.push([file, img]);
     }
   }
 
+  /** Every plate made from the next picture, which is then let go. */
   _upload(k, gl) {
-    const [name, img] = this.queue.shift(), p = PLATES[name];
-    // two plates can share a picture: the last to use it lets it go
-    const done = () => { if (!Object.keys(PLATES).some((n) => PLATES[n].file === p.file && !this.plates[n])) img.close(); };
+    const queue = this.queue, [file, img] = queue.shift();
+    queue.held -= img.width * img.height * 4;
+    for (const name in PLATES) if (PLATES[name].file === file) this._plate(k, gl, name, img);
+    img.close();
+    queue.room?.();
+  }
+
+  _plate(k, gl, name, img) {
+    const p = PLATES[name];
     const tex = gl.createTexture(), set = (a, v) => gl.texParameteri(gl.TEXTURE_2D, a, v);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1015,7 +1039,6 @@ export class HarborFireworks {
       this.plates[name] = { tex, W: img.width, H: img.height };
       set(gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       this._mip(this.plates[name]);
-      done();
       return;
     }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, img);
@@ -1025,7 +1048,6 @@ export class HarborFireworks {
     k.pass(this.pPack, { uSrc: tex, uTile: p.use, uTiles: p.tiles }, t);
     this._mip(t);
     gl.deleteTexture(tex);
-    done();
   }
 
   release() {
@@ -1033,8 +1055,10 @@ export class HarborFireworks {
     for (const t of Object.values(this.plates)) t.fbo ? this.gl.free(t) : this.gl.gl.deleteTexture(t.tex);
     this.plates = {};
     this.has = {};
-    this.queue?.forEach(([, img]) => img.close());
+    const queue = this.queue;
+    queue?.forEach(([, img]) => img.close());
     this.queue = null;       // fetched again, from the cache, next time
+    queue?.room?.();         // a loader waiting for room sees that and stops
     this.q = undefined;
     this.strip = 0;
     for (const n of ['noise', 'bake', 'smoke', 'scene', 'none', 'light']) {
