@@ -100,6 +100,10 @@ the sharpest result:
 - `js/lib/stage.js` — owns resolution. The visible canvas is backed at
   native pixels; a quality governor moves each scene up and down the quality
   ladder to hold the frame rate.
+  Phones draw at most 1.2 megapixels and never queue more than two frames.
+- `js/lib/crashguard.js` — phones only: notes which scene was playing when the
+  browser closed the page. That scene comes back at low quality, and after a
+  second time sits out for a week or until the next version.
 - `js/lib/finisher.js` — the WebGL2 pass between the scene and the screen:
   multi-scale bloom (so glow is real light spread, not a canvas shadow),
   dithering that removes the banding dark gradients show on large panels,

@@ -1,4 +1,4 @@
-import { Finisher } from './finisher.js?v=9';
+import { Finisher } from './finisher.js?v=10';
 
 /**
  * Stage: owns resolution.
@@ -39,8 +39,11 @@ const STANDARD = 5;
 const RATIO = 1.35;            // work between neighbouring levels, about
 const STORE = 'quality-v1';
 // a phone would only turn the extra work into heat
-const TOP = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches
-  ? STANDARD : LEVELS.length - 1;
+export const PHONE = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+const TOP = PHONE ? STANDARD : LEVELS.length - 1;
+// and its browser closes a page that asks for too much memory: every canvas
+// and render target follows from this
+const PHONE_PIXELS = 1.2e6;
 
 export class Stage {
   constructor(canvas) {
@@ -61,6 +64,7 @@ export class Stage {
       this.ctx = canvas.getContext('2d', { alpha: false });
     }
 
+    this.fences = [];       // frames the GPU has yet to finish (phones)
     this.key = '';          // which visualization the governor is tuning
     this.known = {};        // level each visualization is known to hold
     this.ceil = {};         // {level, until, fails}: what it failed to hold
@@ -132,7 +136,8 @@ export class Stage {
     const cssH = Math.max(1, window.innerHeight);
     let dpr = this.forceDpr || window.devicePixelRatio || 1;
     const px = cssW * cssH * dpr * dpr;
-    if (px > MAX_PIXELS) dpr *= Math.sqrt(MAX_PIXELS / px);
+    const most = PHONE && !this.forceDpr ? PHONE_PIXELS : MAX_PIXELS;
+    if (px > most) dpr *= Math.sqrt(most / px);
     const dw = Math.max(2, Math.round(cssW * dpr));
     const dh = Math.max(2, Math.round(cssH * dpr));
     const moved = this.displayW && (this.displayW !== dw || this.displayH !== dh);
@@ -167,9 +172,11 @@ export class Stage {
     this.u = Math.min(h, (w * 9) / 16 * 1.6) / 1080;
   }
 
-  /** Switch which visualization the governor is tuning. */
-  setKey(key) {
+  /** Switch which visualization the governor is tuning. `cap`: the highest
+   *  level it may use, when it has brought the browser down before. */
+  setKey(key, cap) {
     this.key = key;
+    this.cap = cap;
     this.probeT = 0;
     this.maxed = true;
     this.setLevel(this._opening());
@@ -181,6 +188,10 @@ export class Stage {
   /** Level to open a visualization at: what it held before, or for a new one
    *  a cautious guess from how the others fared. */
   _opening() {
+    return Math.min(this.cap ?? TOP, this._guess());
+  }
+
+  _guess() {
     if (this.forceLevel >= 0) return this.forceLevel;
     if (this.key in this.known) return this.known[this.key];
     const others = Object.values(this.known).sort((a, b) => a - b);
@@ -282,7 +293,7 @@ export class Stage {
 
     // on time for a while: spend the headroom
     const c = this.ceil[this.key];
-    const roof = c && now < c.until ? c.level - 1 : TOP;
+    const roof = Math.min(this.cap ?? TOP, c && now < c.until ? c.level - 1 : TOP);
     if (this.fastT > 1.1 && this.probeT <= 0 && !this.maxed && this.level < roof) {
       this._remember();
       this.setLevel(this.level + 1);
@@ -292,7 +303,24 @@ export class Stage {
 
   /** Present the scene. fx: the visualization's Finisher settings. */
   present(fx, time) {
-    if (this.finisher.ok) this.finisher.render(this.scene, fx, time);
+    if (!this.finisher.ok) return;
+    this.finisher.render(this.scene, fx, time);
+    if (!PHONE) return;
+    const gl = this.finisher.gl, sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    if (sync) this.fences.push({ sync, at: performance.now() });
+  }
+
+  /** On a phone: is the GPU still two frames behind? Then the next one should
+   *  wait, or unfinished frames pile up in memory until the page is closed. */
+  behind() {
+    const gl = this.finisher.gl, q = this.fences;
+    while (q.length) {
+      // give up on a fence after a while: a lost context never signals
+      if (gl.getSyncParameter(q[0].sync, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() - q[0].at < 1000) break;
+      gl.deleteSync(q.shift().sync);
+    }
+    return q.length >= 2;
   }
 
   info() {
