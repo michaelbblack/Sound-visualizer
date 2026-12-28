@@ -1,4 +1,4 @@
-import { GLKit } from '../lib/glhost.js?v=10';
+import { GLKit } from '../lib/glhost.js?v=11';
 
 /**
  * Aurora Fjord: a night flight low over black water, between snowy ridges,

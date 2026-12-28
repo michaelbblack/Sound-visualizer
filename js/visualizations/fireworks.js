@@ -41,7 +41,7 @@
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=10';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=11';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;
@@ -361,7 +361,7 @@ uniform float uAge, uR, uK, uG, uLife, uTail, uW, uGain, uGlit, uSink, uWind;
 uniform vec2 uJet;                   // the bass line: weight, pitch
 uniform vec4 uBarge[${BARGES}];         // x, z, height, kind of fountain
 uniform int uBn;
-uniform vec4 uTune[${TUNE}];         // x, y, age, strength; the newest is the head
+uniform vec4 uTune[${TUNE}];         // the comet's path: x, y, age, strength at even steps of age, the head first
 uniform vec3 uFC[2];
 out vec3 vC;
 out vec4 vP;                         // across, cap, shed time, lag
@@ -407,37 +407,9 @@ vec2 proj(vec3 p) {
   return vec2(p.x - uCam.x, p.y - uCam.y) * uCam.z / p.z;
 }
 
-// the comet's tail: one ribbon through the points it passed, smooth through each of them
-vec4 tune(float u) {
-  int j = min(int(u), ${TUNE - 3});
-  float f = u - float(j);
-  vec4 b = uTune[j], c = uTune[j + 1], a = j > 0 ? uTune[j - 1] : b * 2.0 - c, d = uTune[j + 2];
-  vec2 p = 0.5 * (2.0 * b.xy + f * (c.xy - a.xy + f * (2.0 * a.xy - 5.0 * b.xy + 4.0 * c.xy - d.xy + f * (3.0 * (b.xy - c.xy) + d.xy - a.xy))));
-  return vec4(p, mix(b.zw, c.zw, f));
-}
-void ribbon(int row, float sd) {
-  float fr = clamp(float(row - 1) / float(uSegs), 0.0, 1.0), u = fr * ${(TUNE - 2).toFixed(1)};
-  vec4 t = tune(u);
-  vec3 k = vec3(uCam.z / uPos.z * uRes.y);
-  vec2 P = (t.xy - uCam.xy) * k.xy, tg = (tune(max(u - 0.15, 0.0)).xy - tune(u + 0.15).xy) * k.xy;
-  tg = dot(tg, tg) > 1e-5 ? normalize(tg) : vec2(1.0, 0.0);
-  float old = clamp(t.z / uTail, 0.0, 1.0), left = 1.0 - old;
-  float want = uW * k.x * (0.14 + 0.86 * left * sqrt(left)), sig = max(want, 0.5 * max(uPt * uRes.y, 1.0));
-  vec3 col = mix(uA, uB, clamp((t.y - uPos.x) / uPos.y, 0.0, 1.0));
-  col = mix(col, vec3(1.0, 0.90, 0.74), 0.12 + 0.68 * exp(-t.z * 7.0));
-  vC = col * uGain * t.w * left * (0.26 + 0.74 * exp(-t.z * 2.2)) * want / sig;
-  float hw = sig * 2.6 + 0.5, cp = row == 0 ? 1.0 : 0.0;
-  P += tg * hw * cp + vec2(-tg.y, tg.x) * sd * hw;
-  vP = vec4(sd * hw / sig, cp * hw / sig, 0.0, 0.0);
-  vS = 1.0;
-  vR = vec4(0.0, 0.0, 0.35, 0.0);
-  gl_Position = vec4(vec2(P.x / uRes.x, P.y / uRes.y + ${HOR.toFixed(3)} - 0.5) * 2.0, 0.0, 1.0);
-}
-
 void main() {
   int row = gl_VertexID >> 1;
   float sd = float(gl_VertexID & 1) * 2.0 - 1.0;
-  if (uType == 14) { ribbon(row, sd); return; }
   uint id = uint(gl_InstanceID);
   vec3 r = rnd(id, 1u), r2 = rnd(id, 2u), rs = rnd(9999u, 3u);
   float n = float(uCount);
@@ -552,10 +524,11 @@ void main() {
     wide *= 0.6 + 1.1 * r2.y * r2.y * r2.y;
   } else if (uType == 12) {
     // sparks shed by the comet: each stays where it was let go, sinks and goes out
-    float since = fract(r.y + uAge / uTail) * uTail;
-    int j = 0;
-    while (j < ${TUNE - 2} && uTune[j + 1].z < since) j++;
-    vec4 t0 = uTune[j], t1 = uTune[j + 1], tp = mix(t0, t1, clamp((since - t0.z) / max(t1.z - t0.z, 1e-3), 0.0, 1.0));
+    // (uTune is evenly spaced in time, so its place is known: searching for it with
+    // a loop here locked up the GPU of an iPhone)
+    float at = fract(r.y + uAge / uTail), since = at * uTail, slot = at * ${(TUNE - 1).toFixed(1)};
+    int j = min(int(slot), ${TUNE - 2});
+    vec4 t0 = uTune[j], t1 = uTune[j + 1], tp = mix(t0, t1, clamp(slot - float(j), 0.0, 1.0));
     base = vec3(tp.xy, uPos.z);
     V = ball(r2) * vec3(1.5, 1.5, 0.5);
     age = since + 0.03;
@@ -674,6 +647,22 @@ void main() {
   vec2 ndc = vec2(P.x / uRes.x, P.y / uRes.y + ${HOR.toFixed(3)} - 0.5) * 2.0;
   if (dead > 1.6 || env < 0.004 || w0.z < 2.0) ndc = vec2(3.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
+}`;
+
+// the comet's tail: a ribbon worked out in _ribbon()
+const TAIL_VERT = `${HEAD}
+layout(location = 0) in vec4 aPlace;    // position, place across the ribbon
+layout(location = 1) in vec3 aLight;
+out vec3 vC;
+out vec4 vP;
+out float vS;
+flat out vec4 vR;
+void main() {
+  vC = aLight;
+  vP = vec4(aPlace.zw, 0.0, 0.0);
+  vS = 1.0;
+  vR = vec4(0.0, 0.0, 0.35, 0.0);
+  gl_Position = vec4(aPlace.xy, 0.0, 1.0);
 }`;
 
 const STAR_FRAG = `${HEAD}
@@ -969,6 +958,8 @@ export class HarborFireworks {
     this.high = 0;
     this.pen = { x: 0.1, y: 0.4, on: 0, flare: 0, t: 0, down: false };
     this.tune = new Float32Array(TUNE * 4);
+    this.even = new Float32Array(TUNE * 4);
+    this.tail = new Float32Array((KIND[14].seg + 2) * 2 * 7);
     this.show = 0;
     this.serial = 1;
     this.qx = 0.37;
@@ -986,6 +977,7 @@ export class HarborFireworks {
     this.pSmoke ||= this.gl.program(SMOKE_FRAG);
     this.pSky ||= this.gl.program(SKY_FRAG);
     this.pStar ||= this.gl.program(STAR_FRAG, STAR_VERT);
+    this.pTail ||= this.gl.program(STAR_FRAG, TAIL_VERT);
     this.pPost ||= this.gl.program(POST_FRAG);
     this.pLight ||= this.gl.program(LIGHT_FRAG);
     this.pPack ||= this.gl.program(PACK_FRAG);
@@ -1000,7 +992,7 @@ export class HarborFireworks {
     const queue = this.queue = [];
     queue.held = 0;
     const files = [...new Set(Object.values(PLATES).map((p) => p.file))].map((file) => {
-      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=10`)
+      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=11`)
         .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
       return [file, got];
     });
@@ -1070,7 +1062,7 @@ export class HarborFireworks {
   draw({ ctx, audio, w, h, dt }) {
     this.warm();
     const k = this.gl;
-    if (!k.ok || !k.ready(this.pNoise, this.pSmoke, this.pSky, this.pStar, this.pPost, this.pPack, this.pLight)) {
+    if (!k.ok || !k.ready(this.pNoise, this.pSmoke, this.pSky, this.pStar, this.pTail, this.pPost, this.pPack, this.pLight)) {
       const g = ctx.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, '#070818');
       g.addColorStop(0.72, '#2a1636');
@@ -1168,7 +1160,7 @@ export class HarborFireworks {
 
   _stars(k, gl, U) {
     const p = this.pStar;
-    k.use(p, { uCam: U.uCam, uJet: U.uJet, uBarge: this.uBarge, uTune: this.tune, uFC: U.uFC, uWind: 0.55, uPt: U.uPt, uStd: U.uStd, uQ: this.q }, this.scene);
+    k.use(p, { uCam: U.uCam, uJet: U.uJet, uBarge: this.uBarge, uTune: this._even(), uFC: U.uFC, uWind: 0.55, uPt: U.uPt, uStd: U.uStd, uQ: this.q }, this.scene);
     gl.bindVertexArray(k.h.vao);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
@@ -1206,7 +1198,6 @@ export class HarborFireworks {
     for (const s of this.live) one(s);
     if (this.trail) {
       const at = { pos: [CAM_Y + 0.22 * PEN_Z, 0.18 * PEN_Z, PEN_Z], a: this.pal[0], b: this.pal[1], c: SILVER, age: this.ph.tw, gain: this.trail };
-      one({ ...at, type: 14, seed: 9, life: 1 });
       one({ ...at, type: 12, seed: 9, life: KIND[12].life });
       const T = this.tune, on = T[3] * this.trail, high = clamp01((T[1] - at.pos[0]) / at.pos[1]);
       if (on > 0.01) {
@@ -1215,7 +1206,75 @@ export class HarborFireworks {
         one({ ...dot, a: mix3(c, [1, 0.9, 0.75], 0.3), w: 1.5 + 0.9 * this.pen.flare, gain: on * (0.10 + 0.16 * this.pen.flare) });
       }
     }
+    if (this.trail) this._ribbon(k, gl, U);
     gl.disable(gl.BLEND);
+  }
+
+  /** The path resampled at even steps of age, for the sparks. */
+  _even() {
+    const T = this.tune, E = this.even, step = KIND[12].tail / (TUNE - 1);
+    for (let i = 0, j = 0; i < TUNE; i++) {
+      const z = i * step;
+      while (j < TUNE - 2 && T[j * 4 + 6] < z) j++;
+      const a = j * 4, f = clamp01((z - T[a + 2]) / Math.max(T[a + 6] - T[a + 2], 1e-3));
+      E[i * 4] = mix(T[a], T[a + 4], f);
+      E[i * 4 + 1] = mix(T[a + 1], T[a + 5], f);
+      E[i * 4 + 2] = z;
+      E[i * 4 + 3] = Math.min(T[a + 3], T[a + 7]);
+    }
+    return E;
+  }
+
+  /** The comet's tail: one ribbon through the points it passed, smooth through each of them. */
+  _ribbon(k, gl, U) {
+    const K = KIND[14], T = this.tune, W = this.scene.W, H = this.scene.H, D = this.tail, scale = H / PEN_Z;
+    const low = CAM_Y + 0.22 * PEN_Z, span = 0.18 * PEN_Z, least = Math.max(U.uPt * H, 1), gain = this.trail * K.gain;
+    const at = (u) => {
+      const j = Math.min(Math.floor(u), TUNE - 3), f = u - j, g = (n, c) => T[n * 4 + c];
+      const curve = (c) => {
+        const q = g(j, c), r = g(j + 1, c), p = j > 0 ? g(j - 1, c) : 2 * q - r, s = g(j + 2, c);
+        return 0.5 * (2 * q + f * (r - p + f * (2 * p - 5 * q + 4 * r - s + f * (3 * (q - r) + s - p))));
+      };
+      return [curve(0), curve(1), mix(g(j, 2), g(j + 1, 2), f), mix(g(j, 3), g(j + 1, 3), f)];
+    };
+    const rows = K.seg + 2;
+    let n = 0;
+    for (let row = 0; row < rows; row++) {
+      const u = clamp01((row - 1) / K.seg) * (TUNE - 2), t = at(u), a = at(Math.max(u - 0.15, 0)), b = at(u + 0.15);
+      let tx = (a[0] - b[0]) * scale, ty = (a[1] - b[1]) * scale;
+      const l = Math.hypot(tx, ty);
+      if (l > 3e-3) { tx /= l; ty /= l; } else { tx = 1; ty = 0; }
+      const left = 1 - clamp01(t[2] / K.tail), want = K.w * scale * (0.14 + 0.86 * left * Math.sqrt(left)), sig = Math.max(want, 0.5 * least);
+      const hue = clamp01((t[1] - low) / span), white = 0.12 + 0.68 * Math.exp(-t[2] * 7);
+      const e = gain * t[3] * left * (0.26 + 0.74 * Math.exp(-t[2] * 2.2)) * want / sig;
+      const hw = sig * 2.6 + 0.5, cp = row ? 0 : 1;
+      for (const sd of [-1, 1]) {
+        const x = (t[0] - U.uCam[0]) * scale + tx * hw * cp - ty * sd * hw, y = (t[1] - U.uCam[1]) * scale + ty * hw * cp + tx * sd * hw;
+        D[n++] = (x / W) * 2;
+        D[n++] = (y / H + HOR - 0.5) * 2;
+        D[n++] = sd * hw / sig;
+        D[n++] = cp * hw / sig;
+        for (let c = 0; c < 3; c++) D[n++] = mix(mix(this.pal[0][c], this.pal[1][c], hue), [1, 0.90, 0.74][c], white) * e;
+      }
+    }
+    if (!this.tailVao) {
+      this.tailVao = gl.createVertexArray();
+      this.tailBuf = gl.createBuffer();
+      gl.bindVertexArray(this.tailVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.tailBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, D.byteLength, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 16);
+    }
+    k.use(this.pTail, { uQ: this.q }, this.scene);
+    gl.bindVertexArray(this.tailVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.tailBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, D);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, rows * 2);
+    gl.bindVertexArray(k.h.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
   // ---- choreography -------------------------------------------------------
