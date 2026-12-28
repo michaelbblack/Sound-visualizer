@@ -33,11 +33,11 @@ any browser around it.
 | # | Name | Vibe |
 |---|------|------|
 | 1 | Meme Cycle | A playlist of dance memes, each scrubbed to the beat and played inside a rendered venue it lights up: a festival LED stage, a wall of old televisions, a rainy neon street |
-| 2 | Spectrum City | A night skyline: kicks make the whole city jump, the bass line raises a district that follows its pitch, snares scissor the searchlights, hi-hats glint in windows, melodies float over the roofs |
+| 2 | Spectrum City | A modelled waterfront city at dusk: kicks make the whole skyline leap, the bass line raises a district that follows its pitch, snares scissor the searchlights, hi-hats glint in windows, melodies fly a light over the roofs |
 | 3 | Laser Hall | Lasers in a hazy concrete hall: kicks slam the light sheets down, bass holds them in one big wave, snares crack the beams to new places, melodies climb the walls |
 | 4 | Solar Corona | A boiling star: kicks swell it and send a dark shock through the plasma, bass raises a hill of fire that walks round the limb, snares ignite filaments, notes throw ropes |
 | 5 | Jewel Kaleidoscope | Ray-traced gems and gold tumbling in a mirrored chamber, folded into an endless rose window |
-| 6 | Harbour Fireworks | Kicks open the shells, bass holds a golden curtain along the barges, snares cross silver blades low over the water, melodies draw a comet's stroke |
+| 6 | Harbour Fireworks | Fireworks over an old harbour town that they light up: kicks open the shells, bass holds golden fountains along the barges, snares cross silver blades low over the water, melodies draw a comet's stroke |
 | 7 | Event Horizon | A black hole with real light bending: kicks add mass, bass bends the whole disc and drives the jets, snares flare on one side, notes light a ring |
 | 8 | Spectre Mosaic | A real aperiodic Spectre tiling (the 2023 monotile) as moving 3D slabs of enamel, gold and glass over molten light |
 | 9 | Liquid Chrome | Raymarched ferrofluid in a dark studio: spikes follow the spectrum, softboxes and neon reflect in its surface and in the rippling floor |
@@ -125,6 +125,10 @@ the sharpest result:
   **Add your own:** drop an animated GIF into `assets/memes/`, add a line to
   `playlist.json`, and build its HD pack with `tools/hd-memes` (see the
   README there). Single-frame GIFs are skipped with a console warning.
+- `assets/scenes/` holds the baked models and plates of Spectrum City and
+  Harbour Fireworks, all made by the scripts in `tools/skyline` and
+  `tools/fireworks` (see `tools/fireworks/README.md`). Both scenes still run,
+  only plainer, if those files are missing.
 - `js/main.js` runs the show: a shuffled order that never repeats until every
   scene has been seen, a change every 64 beats (or 50s without a beat), the
   next scene's shaders and files prepared in advance, microphone
