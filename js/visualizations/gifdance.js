@@ -1,6 +1,6 @@
-import { loadGif } from '../lib/gif.js?v=7';
-import { FramePack } from '../lib/framepack.js?v=7';
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=7';
+import { loadGif } from '../lib/gif.js?v=8';
+import { FramePack } from '../lib/framepack.js?v=8';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=8';
 
 /**
  * Meme Cycle: one meme per visit from a playlist (assets/memes/playlist.json),
