@@ -1,23 +1,24 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=9';
-import { Autopilot } from './lib/autopilot.js?v=9';
-import { Stage } from './lib/stage.js?v=9';
-import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=9';
-import { MemeCycle } from './visualizations/gifdance.js?v=9';
-import { SpectrumCity } from './visualizations/skyline.js?v=9';
-import { LaserHall } from './visualizations/lasers.js?v=9';
-import { SolarCorona } from './visualizations/sun.js?v=9';
-import { JewelKaleidoscope } from './visualizations/kaleido.js?v=9';
-import { HarborFireworks } from './visualizations/fireworks.js?v=9';
-import { EventHorizon } from './visualizations/blackhole.js?v=9';
-import { SpectreMosaic } from './visualizations/mosaic.js?v=9';
-import { LiquidChrome } from './visualizations/chrome.js?v=9';
-import { AuroraFjord } from './visualizations/aurora.js?v=9';
-import { ParticleSwarm } from './visualizations/swarm.js?v=9';
-import { InkStorm } from './visualizations/ink.js?v=9';
-import { FractalCathedral } from './visualizations/cathedral.js?v=9';
+import { AudioEngine } from './audio.js?v=10';
+import { Autopilot } from './lib/autopilot.js?v=10';
+import { Stage } from './lib/stage.js?v=10';
+import { CrashGuard } from './lib/crashguard.js?v=10';
+import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=10';
+import { MemeCycle } from './visualizations/gifdance.js?v=10';
+import { SpectrumCity } from './visualizations/skyline.js?v=10';
+import { LaserHall } from './visualizations/lasers.js?v=10';
+import { SolarCorona } from './visualizations/sun.js?v=10';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=10';
+import { HarborFireworks } from './visualizations/fireworks.js?v=10';
+import { EventHorizon } from './visualizations/blackhole.js?v=10';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=10';
+import { LiquidChrome } from './visualizations/chrome.js?v=10';
+import { AuroraFjord } from './visualizations/aurora.js?v=10';
+import { ParticleSwarm } from './visualizations/swarm.js?v=10';
+import { InkStorm } from './visualizations/ink.js?v=10';
+import { FractalCathedral } from './visualizations/cathedral.js?v=10';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random
@@ -132,11 +133,13 @@ const BEATS_PER_SCENE = 64;    // 16 bars, about 30 s of house
 const SECONDS_PER_SCENE = 50;  // when no beat is found
 // A scene may ask for a different length with turn(): the memes do.
 const failed = new Set();
+const guard = new CrashGuard();
 // scenes this GPU cannot draw never enter the rotation
 const { ok, halfRT } = new GLKit();
 visualizations.forEach((v, i) => {
   // the memes have a plain 2D presentation to fall back on
-  if ((!ok && !(v instanceof MemeCycle)) || (v instanceof InkStorm && !halfRT)) failed.add(i);
+  if ((!ok && !(v instanceof MemeCycle)) || (v instanceof InkStorm && !halfRT)
+    || guard.barred(v.constructor.name)) failed.add(i);
 });
 let bag = [];
 const history = [];
@@ -169,7 +172,9 @@ function show(i) {
   warmed = false;
   // clears residual frame state and hands the quality governor this
   // visualization's remembered render scale
-  stage.setKey(visualizations[i].constructor.name);
+  const key = visualizations[i].constructor.name;
+  stage.setKey(key, guard.cap(key));
+  guard.enter(key);
 }
 
 /** Dip through black to wherever `pos` points; repeated skips coalesce. */
@@ -355,7 +360,7 @@ function paced(ts) {
 let lastT = performance.now() / 1000;
 function frame(ts) {
   requestAnimationFrame(frame);
-  if (!paced(ts / 1000)) return;
+  if (!paced(ts / 1000) || stage.behind()) return;
   const now = performance.now() / 1000;
   const raw = Math.max(0.001, ts / 1000 - (frame.ts || ts / 1000 - 1 / 60));
   frame.ts = ts / 1000;

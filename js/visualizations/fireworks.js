@@ -41,7 +41,7 @@
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=9';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=10';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;
@@ -76,8 +76,8 @@ const ROOM = PHONE ? 0 : 48e6;
 const LIGHTHOUSE = '-0.898, 0.093';   // where its lantern is on the town plate
 const FORE_L = '-0.93, -0.33, -0.12, 0.44', FORE_R = '0.28, 0.93, -0.21, 0.20';   // the windows the foreground plates were rendered through
 const WATER_L = '-0.064 + 0.0435 * (qa.x + 0.715)', WATER_R = '-0.042 - 0.2385 * (qb.x - 0.368)';
-const STARS = [0.75, 1, 1.25, 1.6];   // stars per shell, by tier
-const FOUNTAIN = [0.75, 1, 1.3, 1.6]; // and in the fountains
+const STARS = PHONE ? [0.5, 0.65, 0.65, 0.65] : [0.75, 1, 1.25, 1.6];   // stars per shell, by tier
+const FOUNTAIN = PHONE ? [0.4, 0.55, 0.55, 0.55] : [0.75, 1, 1.3, 1.6]; // and in the fountains
 
 const FRAG = `${HEAD}in vec2 vUv;
 uniform float uQ;         // fidelity: 0 reduced, 1 standard, 2 high, 3 ultra; any value between
@@ -1000,7 +1000,7 @@ export class HarborFireworks {
     const queue = this.queue = [];
     queue.held = 0;
     const files = [...new Set(Object.values(PLATES).map((p) => p.file))].map((file) => {
-      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=9`)
+      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=10`)
         .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
       return [file, got];
     });
