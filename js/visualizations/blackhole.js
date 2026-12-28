@@ -31,7 +31,7 @@
  * the disc and how much dust there is. From tier 2 on, larger sky and disc
  * maps are baked a slice per frame and take over when they are complete.
  */
-import { GLKit } from '../lib/glhost.js?v=8';
+import { GLKit } from '../lib/glhost.js?v=9';
 
 const WAVES = 5;       // kick waves in the disc at once
 const NOTES = 3;       // melody hot spots in orbit at once

@@ -24,3 +24,4 @@ Intermediate files go to `tools/fireworks/work/`, which git ignores.
    its arguments. `beauty` is the lit scene, `resp` how it answers the shells,
    `depth` the haze and `albedo` the colour of the walls.
 5. `bake.py sky far town left right`: the finished `fw-*.webp` plates.
+6. `small.py`: the smaller `*-s.webp` copies that phones load.
