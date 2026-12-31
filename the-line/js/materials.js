@@ -128,7 +128,8 @@ export const M = {
   metalDark: surface('metalDark', { color: 0x3a3b3d, roughness: .42, metalness: .8 }, { map: T.metal, period: 1, amt: 1, bump: .5, code: 'col*=.9+.2*macro; rg+=.1*(macro-.5);' }),
   metalLight: surface('metalLight', { color: 0xb4b9be, roughness: .32, metalness: .95 }, { map: T.metal, period: 1, amt: 1.1, bump: .4, code: 'col*=.94+.12*macro; rg+=.1*(macro-.5);' }),
   soil: surface('soil', { color: 0x4a3a2a, roughness: 1 }, { map: T.gravel, period: 2, amt: 1, bump: 1.2, code: 'col*=.75+.5*macro;' }),
-  lawn: surface('lawn', { color: 0x5b6b3f, roughness: .95 }, { map: T.grass, period: 2.8, amt: .95, bump: 1, code: 'col*=mix(vec3(.82,.9,.75),vec3(1.2,1.1,.95),macro);' }),
+  lawn: surface('lawn', { color: 0x5b6b3f, roughness: .95 }, { map: T.grass, period: 2.8, amt: .95, bump: 1, code: /* glsl */`
+    { float wear=lnFbm(W.xz*.21+3.), tuft=lnNoise(W.xz*1.7+11.); col*=mix(vec3(.62,.76,.62),vec3(1.24,1.13,.95),smoothstep(.2,.75,.55*macro+.45*wear))*(.84+.32*tuft*(1.-.7*far)); }` }),
   glassRail: glass('glassRail', { color: 0xbfd4d2, roughness: .05 }, .08, .85),
   glassClear: glass('glassClear', { color: 0x9fb8ba, roughness: .04 }, .14, .92),       // cabins, shopfronts
   // light fittings, on whenever it is dark there

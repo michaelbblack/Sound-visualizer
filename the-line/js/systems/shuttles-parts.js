@@ -37,8 +37,8 @@ export function buildGuideway(v, lod, kind) {
     if (!lod) for (let x = -65; x < 70; x += 10) D.box(x - .03, x + .03, y - .97, y - .05, Z - 1.07, Z + 1.07, F.steelDark, 'yY');
     for (const x0 of [-60, -40, -20, 20, 40, 60]) {
       let x = x0; for (const b of near) { const h = b.w / 2 + 1.6; if (Math.abs(x - b.x) < h) x = b.x + (x > b.x ? h : -h); } if (Math.abs(x) < 12) continue;
-      K.box(x - .16, x + .16, k * 100, y - .9, Z - .16, Z + .16, F.steel, 'yY');
-      if (!lod) { D.rod('y', k * 100, y - 1.6, x, -Z, .25, F.steel, 12, false); D.rod('y', k * 100, k * 100 + .05, x, -Z, .42, F.bronzeDark, 12);
+      K.box(x - .16, x + .16, k * 100, y - .9, Z - .16, Z + .16, F.pier, 'yY');
+      if (!lod) { D.rod('y', k * 100, y - 1.6, x, -Z, .25, F.pier, 12, false); D.rod('y', k * 100, k * 100 + .05, x, -Z, .42, F.bronzeDark, 12);
         const c = (a, b) => D.quad([a[0], y - 1.75, a[1]], [b[0], y - 1.75, b[1]], [b[2], y - .94, b[3]], [a[2], y - .94, a[3]], F.copper), q = [[x - .17, Z - .21, x - .3, Z - .52], [x - .17, Z + .21, x - .3, Z + .52], [x + .17, Z + .21, x + .3, Z + .52], [x + .17, Z - .21, x + .3, Z - .52]]; for (let n = 0; n < 4; n++) c(q[n], q[(n + 1) % 4]); }
       solid.push({ x0: x - .24, x1: x + .24, y0: k * 100, y1: y - .9, z0: s * Z - .24, z1: s * Z + .24 });
     }

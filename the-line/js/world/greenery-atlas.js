@@ -14,10 +14,10 @@ const BROAD = [[18, 24, 130, 384], [168, 22, 176, 380], [370, 32, 124, 340], [53
 const SMALL = [[56, 76, 136, 140], [230, 76, 108, 96], [286, 140, 166, 106], [516, 50, 82, 152], [30, 212, 142, 186], [188, 240, 144, 160], [372, 236, 138, 152]];
 // four tones per foliage kind, sRGB: deep shade, inner, outer, sunlit tip
 const PALETTE = {
-  leaf: [[28, 37, 23], [58, 75, 42], [96, 116, 59], [138, 152, 78]],
+  leaf: [[29, 37, 25], [61, 75, 47], [99, 114, 68], [142, 151, 92]],
   dark: [[22, 33, 24], [44, 63, 42], [72, 94, 58], [106, 124, 74]],
   olive: [[36, 42, 32], [66, 76, 54], [100, 110, 78], [132, 138, 98]],
-  autumn: [[66, 30, 16], [126, 54, 26], [176, 88, 36], [206, 136, 60]],
+  autumn: [[66, 30, 16], [126, 54, 26], [164, 90, 46], [194, 136, 74]],
 };
 const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
@@ -98,7 +98,7 @@ export function makeAtlas(src, size) {
       for (let j = 0; j < 3; j++) { const u = t + j * 2.09; g.beginPath(); g.ellipse(x + Math.cos(u) * s * .55, y + Math.sin(u) * s * .55, s * .62, s * .42, u, 0, 6.283); g.fill(); }
     }
   };
-  inCell(CELL.magenta, () => { spray(small, { len: 22, twigs: 14 }); blooms(620, [186, 44, 104], 8, 190); });
+  inCell(CELL.magenta, () => { spray(small, { len: 22, twigs: 14 }); blooms(620, [164, 62, 104], 8, 190); });
   inCell(CELL.white, () => { spray(small, { len: 22, twigs: 16 }); blooms(260, [214, 212, 196], 7, 190); });
   // trailing strands of very different lengths, leaves 4-8 cm, sky between them
   inCell(CELL.vine, () => {

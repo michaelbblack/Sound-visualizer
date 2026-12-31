@@ -89,6 +89,7 @@ export function settingsPanel(ctx, apply) {
     h('div', { class: 'field' }, h('span', {}, 'Picture quality'), q.el, h('p', { class: 'fine' }, 'Changing this reloads the page and brings you back to the same spot.')),
     slide('Field of view', 'fov', 50, 90, 1, v => `${v}\u00b0`), slide('Look sensitivity', 'sens', .3, 2.5, .05, v => `${v.toFixed(2)}x`), slide('Sound', 'volume', 0, 1, .02, v => `${Math.round(v * 100)}%`),
     tick('Invert vertical look', 'invert'), tick('Reduce motion (no head bob, drift or wind shake)', 'still'),
+    h('div', { class: 'field' }, h('button', { type: 'button', class: 'plain', onclick: () => ctx.speedTest?.() }, 'Run the speed test'), h('p', { class: 'fine' }, 'Visits twelve places, then holds one for five minutes to see how far this computer slows as it warms. Keep this window in front. The results stay on this page.')),
     h('h3', {}, 'Controls'), h('dl', { class: 'keys' }, KEYS.map(([k, t]) => h('div', {}, h('dt', {}, k), h('dd', {}, t)))),
     h('p', { class: 'fine' }, 'On a touch screen, walk with your left thumb, look with your right, and push the stick past its ring to run. A gamepad works too: A uses, Y flies, B closes, Start opens the map.')) };
 }

@@ -27,7 +27,8 @@ export function createPipeline(renderer, scene, camera, q) {
   const near = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter };
   let ex0 = mk(1, 1, near), ex1 = mk(1, 1, near);
 
-  // how far the eye is in canyon light: gone by the time one stands on the open roof
+  // how far the eye is in canyon light: gone by the time one stands on the open roof. (Not called uInside:
+  // every material is handed the shared uniforms, and one of the same name would overwrite it.)
   const uIn = { value: 1 };
   const depthGLSL = /* glsl */`
     uniform sampler2D tDepth; uniform mat4 uPI; uniform float uRev;
@@ -50,6 +51,7 @@ export function createPipeline(renderer, scene, camera, q) {
           occ+=h*h*.55+h*.45; } }
       float ao=1.-occ/float(2*DIRS)*1.45; gl_FragColor=vec4(vec3(clamp(ao,0.,1.)),1.); }`, { ...D, uPx: v2(), uProj: { value: 1 }, uAsp: { value: 1 } }, q.name === 'high' ? { DIRS: 3, TAPS: 5 } : { DIRS: 2, TAPS: 4 });
 
+  // Near air stays clear, and so do the bright rooms behind the outer glass: the haze is for the far layers.
   // Sun shafts: march the haze, asking the wide shadow maps (then the shape of the canyon) what is lit
   const volM = mat(GLSL + /* glsl */`varying vec2 vUv; ${depthGLSL} uniform mat4 uCW; uniform float uFrame;
     void main(){ vec3 P=vpos(vUv); float D=length(P); vec3 rd=normalize(mat3(uCW)*(P/D)), ro=cameraPosition; D=min(D,1500.);
@@ -57,7 +59,7 @@ export function createPipeline(renderer, scene, camera, q) {
       float g=.55, ph=.045+.62*(1.-g*g)/(12.566*pow(1.+g*g-2.*g*mu,1.5));
       for(int i=0;i<STEPS;i++){ float f=(float(i)+1.)/float(STEPS); float t1=D*f*f, dt=t1-t0, t=t0+dt*j; vec3 p=ro+rd*t; t0=t1; float I=lnInside(p); if(I<.01) continue;
         float b=(1./1500.+1./700.*exp(-max(p.y,0.)/26.)+uDust*uDust/260.)*(.75+.5*lnNoise(vec2(p.x*.021+uTime*.03,p.y*.03+p.z*.02)));
-        float v=lnSunTap(p); if(v>0.) s+=v*lnGlassSun(p)*b*dt*exp(-t*(1./1300.+uDust*uDust/300.))*I; }
+        float v=lnSunTap(p); if(v>0.) s+=v*lnGlassSun(p)*b*dt*exp(-t*(1./1300.+uDust*uDust/300.))*I*mix(.4,1.,smoothstep(40.,500.,t))*mix(1.,.4,smoothstep(40.,65.,abs(p.z))); }
       vec3 sc=mix(uSunColor,vec3(dot(uSunColor,vec3(.3,.6,.1))),.40*smoothstep(.40,.12,uSunDir.y)); // looking straight into a low sun the raw phase function would white out the frame; the eye and a print hold it back
       gl_FragColor=vec4(s*sc*ph*mix(4.6,.34,smoothstep(.2,.9,mu)*smoothstep(.70,.30,uSunDir.y)),1.); }`, { ...U, ...D, uCW, uFrame: { value: 0 } }, { STEPS: q.name === 'high' ? 24 : 14 });
 
@@ -70,7 +72,7 @@ export function createPipeline(renderer, scene, camera, q) {
       for(int i=0;i<4;i++){ vec2 o=vec2(float(i%2),float(i/2)), u=b+o*px; vec2 q=mix(1.-f,f,o); float k=q.x*q.y*exp(-abs(vpos(u).z-z)/(.03*-z+.04))+1e-5; c+=texture2D(s,u).rgb*k; w+=k; } return c/w; }
     void main(){ vec3 c=texture2D(t,vUv).rgb; float z=vpos(vUv).z;
       if(uAO>.5&&-z<700.){ float a=fetch(tAO,uA,z).r; a=mix(1.,a,exp(z/330.)); float e=dot(c,vec3(.3,.6,.1))*texture2D(tExp,vec2(.5)).r;
-        a=mix(a,1.,.65*smoothstep(.12,.8,e)); c*=mix(vec3(a),vec3(1.),(1.-a)*a*vec3(.45,.28,.18)); }   // light bounces warm in corners; sunlit and glowing things stay clean
+        a=mix(a,1.,.45*smoothstep(.15,.9,e)); c*=mix(vec3(a),vec3(1.),(1.-a)*a*vec3(.45,.28,.18)); }   // light bounces warm in corners; sunlit and glowing things stay clean
       if(uVolOn>.5) c+=fetch(tVol,uV,z);
       if(isnan(c.r)||isnan(c.g)||isnan(c.b)||isinf(c.r)||isinf(c.g)||isinf(c.b)) c=vec3(0.);   // one bad pixel must not reach the bloom
       gl_FragColor=vec4(min(max(c,0.),vec3(900.)),1.); }`, { ...D, t: { value: main.texture }, tAO: { value: aoA.texture }, tVol: { value: volA.texture }, tExp: { value: null }, uA: v2(), uV: v2(), uAO: { value: q.ao ? 1 : 0 }, uVolOn: { value: 0 } });
@@ -83,13 +85,13 @@ export function createPipeline(renderer, scene, camera, q) {
 
   // The eye: log-average brightness, centre weighted, followed over a second or so.
   // It adapts most of the way, not all: a dim place still looks dimmer than a bright one.
-  const expM = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tPrev; uniform float uK,uGiven,uAuto,uNight,uInside;
+  const expM = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tPrev; uniform float uK,uGiven,uAuto,uNight,uEyeIn;
     void main(){ float s=0.,w=0.; for(int y=0;y<9;y++)for(int x=0;x<16;x++){ vec2 u=(vec2(float(x),float(y))+.5)/vec2(16.,9.), d=(u-vec2(.5,.45))*vec2(1.3,1.5); float k=exp(-dot(d,d)*2.2);
         float l=dot(texture2D(t,u).rgb,vec3(.2126,.7152,.0722)); s+=log(clamp(l,.0015,6.))*k; w+=k; }
-      float L=exp(s/w), e=clamp(mix(.39*pow(L,-.70),KEY*pow(L,-.50),max(uInside,uNight)),.09,14.)*(1.+.18*uNight); e=exp(mix(log(max(uGiven,1e-3)),log(e),uAuto));
-      float p=texture2D(tPrev,vec2(.5)).r; if(isnan(e)||isinf(e)) e=uGiven; bool ok=!(isnan(p)||isinf(p))&&p>0.; gl_FragColor=vec4(vec3(ok?exp(mix(log(p),log(e),e<p?min(1.,uK*1.7):uK)):e),1.); }`, { t: { value: null }, tPrev: { value: null }, uK: { value: 1 }, uGiven: { value: .4 }, uAuto: { value: 1 }, uNight: U.uNight, uInside: uIn }, { KEY: '.70' });
+      float L=exp(s/w), e=clamp(mix(.39*pow(L,-.70),KEY*pow(L,-.50),max(uEyeIn,uNight)),.09,14.)*(1.+.02*uNight+.8*uNight*(1.-uNight)*uEyeIn); e=exp(mix(log(max(uGiven,1e-3)),log(e),uAuto));
+      float p=texture2D(tPrev,vec2(.5)).r; if(isnan(e)||isinf(e)) e=uGiven; bool ok=!(isnan(p)||isinf(p))&&p>0.; gl_FragColor=vec4(vec3(ok?exp(mix(log(p),log(e),e<p?min(1.,uK*1.7):uK)):e),1.); }`, { t: { value: null }, tPrev: { value: null }, uK: { value: 1 }, uGiven: { value: .4 }, uAuto: { value: 1 }, uNight: U.uNight, uEyeIn: uIn }, { KEY: '.73' });
 
-  const final = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tBloom,tExp; uniform float uNight,uInside;
+  const final = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tBloom,tExp; uniform float uNight,uEyeIn;
     vec3 agx(vec3 c){ const mat3 A=mat3(.842479062253094,.0423282422610123,.0423756549057051,.0784335999999992,.878468636469772,.0784336,.0792237451477643,.0791661274605434,.879142973793104);
       c=A*max(c,vec3(1e-10)); c=clamp((log2(c)+12.47393)/(4.026069+12.47393),0.,1.);
       vec3 x2=c*c,x4=x2*x2; c=15.5*x4*x2-40.14*x4*c+31.96*x4-6.868*x2*c+.4298*x2+.1191*c-.00232;
@@ -97,15 +99,16 @@ export function createPipeline(renderer, scene, camera, q) {
       const mat3 I=mat3(1.19687900512017,-.0528968517574562,-.0529716355144438,-.0980208811401368,1.15190312990417,-.0980434501171241,-.0990297440797205,-.0989611768448433,1.15107367264116);
       return clamp(I*c,0.,1.); }
     void main(){ vec3 c=texture2D(t,vUv).rgb, b=texture2D(tBloom,vUv).rgb; c=mix(c,b,mix(.085,.12,uNight))*texture2D(tExp,vec2(.5)).r;
+      c*=mix(vec3(1.),vec3(.95,1.,1.12),4.*uNight*(1.-uNight)*uEyeIn);   // around sunset the eye half accepts the lamps as white
       vec2 p=vUv-.5; c*=1.-dot(p,p)*.30; c=agx(c);
-      // print contrast: a firm toe, and a shoulder that lets sun and lit haze reach paper white
-      c=max(c-mix(.045,.040,uInside),0.)*1.36; c=mix(c,c*c*(1.9-.9*c),mix(.62,.36,uNight)); c=mix(c,.70+.30*tanh((c-.70)/.30),step(.70,c));
+      // print contrast: a firm toe, and a long shoulder: bright haze, sky and sunlit stone keep their layers, lamps and the sun reach paper white
+      c=max(c-.028,0.)*1.18; c=mix(c,c*c*(1.9-.9*c),.42); c=mix(c,.64+.36*tanh((c-.64)/.36),step(.64,c));
       // cool shade, warm sun; the canyon's shade is lit by its own warm walls, so it is cooled less
-      float l=dot(c,vec3(.2126,.7152,.0722)); c=max(l+(c-l)*mix(.90,.94,uInside)*(1.-.22*uNight),0.);
+      float l=dot(c,vec3(.2126,.7152,.0722)); c=max(l+(c-l)*mix(.90,.94,uEyeIn)*(1.-.22*uNight),0.);
       float gn=max(c.g-max(c.r,c.b),0.); c+=gn*vec3(.06,-.10,.02);        // print greens: leaves lean to olive, never neon
-      float bn=max(c.b-max(c.r,c.g),0.)*(1.-uInside)*(1.-uNight); c+=bn*vec3(.34,.20,-.04);   // and open sky to a paler, milkier blue
-      c*=mix(mix(vec3(.965,1.,1.045),vec3(.955,.995,1.055),uInside),vec3(1.018,1.,.978),smoothstep(.08,.72,l));
-      gl_FragColor=vec4(clamp(c,0.,1.),1.); }`, { t: { value: comp.texture }, tBloom: { value: up[0].texture }, tExp: { value: null }, uNight: U.uNight, uInside: uIn });
+      float bn=max(c.b-max(c.r,c.g),0.)*(1.-uEyeIn)*(1.-uNight); c+=bn*vec3(.34,.20,-.04);   // and open sky to a paler, milkier blue
+      c*=mix(mix(vec3(.965,1.,1.045),vec3(.955,.995,1.055),uEyeIn),vec3(1.018,1.,.978),smoothstep(.08,.72,l));
+      gl_FragColor=vec4(clamp(c,0.,1.),1.); }`, { t: { value: comp.texture }, tBloom: { value: up[0].texture }, tExp: { value: null }, uNight: U.uNight, uEyeIn: uIn });
 
   // Edge smoothing on the finished picture: catches sun-bright edges that multisampling cannot average, and alpha-tested leaves
   const fxaa = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t; uniform vec2 uPx; uniform float uT;

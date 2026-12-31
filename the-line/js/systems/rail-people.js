@@ -43,14 +43,14 @@ export async function loadPeople() {
   return CAST.map(([name, sex], i) => {
     const scene = files[i].scene, meshes = []; scene.traverse(o => { if (o.isSkinnedMesh) meshes.push(o); });
     const bones = meshes[0].skeleton.bones, mixer = new THREE.AnimationMixer(scene), clip = anims.animations.find(c => c.name === `${sex}_idle`); mixer.clipAction(clip).play();
-    const pose = (t, f) => { mixer.setTime(clip.duration * t); f?.(scene, bones); scene.updateMatrixWorld(true); for (const m of meshes) m.skeleton.update(); return { fine: freeze(meshes, .038), plain: freeze(meshes, .11, 8) }; };
+    const pose = (t, f) => { mixer.setTime(clip.duration * t); f?.(scene, bones); scene.updateMatrixWorld(true); for (const m of meshes) m.skeleton.update(); return { fine: freeze(meshes, .038), plain: freeze(meshes, .11, 8), far: freeze(meshes, .2, 4) }; };
     const c = document.createElement('canvas'); c.width = c.height = 1024; const g = c.getContext('2d'); meshes.forEach((m, k) => { const im = m.material.map?.image; if (im) g.drawImage(im, (k % 2) * 512, (k >> 1) * 512, 512, 512); });
     const t = new THREE.CanvasTexture(c); t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
     const out = { name, map: t, stand: pose((i * .37) % 1), sit: pose(.2, sit) };
     for (const m of meshes) { m.geometry.dispose(); m.material.map?.dispose(); m.material.dispose(); } return out;
   });
 }
-const CLOSE = 11;
+const CLOSE = 11, MIDDLE = 30;                           // metres: full figures, thinned ones, then a coarse stand-in
 /**
  * spots: [{ x, y, z, yaw, sit }]; yaw 0 faces +x, 90 degrees faces +z. Returns a Group of instanced figures.
  * group.focus(x, z), in the group's own axes, gives the figures around the traveller their full detail.
@@ -61,13 +61,13 @@ export function crowd(people, spots, zone, seed, copies = null) {
   for (const [key, list] of lists) {
     const who = people[parseInt(key)], n = copies ? copies.length : 1, pose = key.endsWith('s') ? who.sit : who.stand, all = [], make = geo => { const o = new THREE.InstancedMesh(geo, mat('person', zone, who.map), list.length * n); o.frustumCulled = false; o.castShadow = o.receiveShadow = false; o.raycast = () => {}; g.add(o); return o; };
     for (const c of copies || [null]) for (const s of list) { const k = r.range(.95, 1.05); m.compose(P.set(s.x, s.y || 0, s.z), q.setFromAxisAngle(Y, Math.PI / 2 - (s.yaw || 0)), S.set(k, k, k)); if (c) m.premultiply(c); all.push(m.clone()); }
-    sets.push({ all, fine: make(pose.fine), plain: make(pose.plain) });
+    sets.push({ all, fine: make(pose.fine), plain: make(pose.plain), far: make(pose.far) });
   }
   let fx = 1e9, fz = 1e9;
   g.focus = (x, z) => {
     if (Math.abs(x - fx) + Math.abs(z - fz) < 2) return; fx = x; fz = z;
-    for (const s of sets) { let a = 0, b = 0; for (const t of s.all) { const e = t.elements; Math.hypot(e[12] - x, e[14] - z) < CLOSE ? s.fine.setMatrixAt(a++, t) : s.plain.setMatrixAt(b++, t); }
-      s.fine.count = a; s.plain.count = b; s.fine.visible = a > 0; s.plain.visible = b > 0; s.fine.instanceMatrix.needsUpdate = s.plain.instanceMatrix.needsUpdate = true; }
+    for (const s of sets) { let a = 0, b = 0, c = 0; for (const t of s.all) { const e = t.elements, d = Math.hypot(e[12] - x, e[14] - z); if (d < CLOSE) s.fine.setMatrixAt(a++, t); else if (d < MIDDLE) s.plain.setMatrixAt(b++, t); else s.far.setMatrixAt(c++, t); }
+      s.fine.count = a; s.plain.count = b; s.fine.visible = a > 0; s.plain.visible = b > 0; s.far.count = c; s.far.visible = c > 0; s.far.instanceMatrix.needsUpdate = true; s.fine.instanceMatrix.needsUpdate = s.plain.instanceMatrix.needsUpdate = true; }
   };
   g.focus(0, 0); return g;
 }

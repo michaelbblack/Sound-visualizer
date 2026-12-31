@@ -9,7 +9,7 @@ import { createMap, miniSection, levelName } from './map.js';
 import { timePanel, climatePanel, placesPanel, settingsPanel } from './panels.js';
 import { factsSheet } from './facts.js';
 import { PLACES, START } from '../places.js';
-import { BAY, HARBOUR_BAYS, X_WEST, X_EAST, LENGTH, HALF, EDGE, BEARING, RAIL_Y, moduleAt } from '../config.js';
+import { BAY, HARBOUR_BAYS, X_WEST, X_EAST, LENGTH, HALF, EDGE, BEARING, RAIL_Y, STATION_BAYS, bayAt, moduleAt } from '../config.js';
 
 const D2R = Math.PI / 180;
 
@@ -37,7 +37,7 @@ export function createUI(ctx) {
   const bar = h('nav', { id: 'bar', 'aria-label': 'Interface' }, h('button', { type: 'button', class: 'menu', 'aria-expanded': 'false', onclick: () => setMenu(!menu) }, 'Menu'),
     h('div', { class: 'items' }, ITEMS.map(([t, code, k]) => h('button', { type: 'button', 'data-c': code, onclick: () => { setMenu(false); command(code); } }, t, h('kbd', {}, k)))));
   root.append(h('div', { id: 'shade', 'aria-hidden': 'true' }), compass, loc, foot, toastEl, bar, dock, holder, veil, photoHint);
-  const setMenu = v => { menu = v; bar.classList.toggle('open', v); bar.querySelector('.menu').setAttribute('aria-expanded', v); };
+  const setMenu = v => { menu = v; if (v) toastEl.classList.remove('on'); bar.classList.toggle('open', v); bar.querySelector('.menu').setAttribute('aria-expanded', v); };
 
   // ================================================================ input
   const input = createInput(ctx, root, {
@@ -93,10 +93,10 @@ export function createUI(ctx) {
   function toggleDock(k) { panels[k].box.isConnected ? closeDock(k) : openDock(k); }
   function openDock(k) {
     if (innerWidth < 700 || innerHeight < 520) for (const o of ['time', 'climate']) if (o !== k) closeDock(o);
-    if (sheet) closeSheet(); dock.append(panels[k].box); panels[k].open?.(); if (k === 'time') input.unlock();
+    if (sheet) closeSheet(); dock.append(panels[k].box); panels[k].open?.(); input.unlock();      // both have controls to click; a click on the view takes the pointer back
     body.classList.toggle('docked', true);
   }
-  function closeDock(k) { if (!panels[k].box.isConnected) return; panels[k].box.remove(); body.classList.toggle('docked', !!dock.lastChild); if (k === 'time') { panels.time.stop(); if (input.wants() === false && !input.isTouch() && entered && !sheet) input.lock(); } }
+  function closeDock(k) { if (!panels[k].box.isConnected) return; panels[k].box.remove(); body.classList.toggle('docked', !!dock.lastChild); if (k === 'time') panels.time.stop(); if (!dock.lastChild) { if (input.wants() === false && !input.isTouch() && entered && !sheet) input.lock(); } }
   holder.addEventListener('pointerdown', e => { if (e.target === holder) closeSheet(); });
 
   function photo(on) {
@@ -114,7 +114,7 @@ export function createUI(ctx) {
       const side = to.side || 1, wet = to.bay < HARBOUR_BAYS && to.level === 0;      // the lift lobby in front of a core is always clear
       t = { X: to.bay * BAY, y: to.level * 100, z: side * (wet ? 80 : 39.5), yaw: -side * 12 * D2R, pitch: .05, mode: 'walk', name: `${levelName(to.level)}, ${((to.bay * BAY - X_WEST) / 1000).toFixed(1)} km` };
     }
-    leaving = { ...t, t: 0, moved: false }; input.clear(); veil.firstChild.textContent = t.name; veil.classList.add('on');
+    leaving = { ...t, t: 0, moved: false }; input.clear(); toastEl.classList.remove('on'); veil.firstChild.textContent = t.name; veil.classList.add('on');
   }
   function arrive(l) {
     p.mode = 'walk'; p.teleport(l.X, l.y, l.z, l.yaw, l.pitch); if (l.mode === 'drone') { p.mode = 'drone'; } ctx.emit('mode', p.mode);
@@ -124,9 +124,16 @@ export function createUI(ctx) {
   }
   /** Stand the walker on something; fly if this build has no floor here. */
   function settle() {
-    if (p.mode !== 'walk') return; const ok = (z, x = p.X) => { const g = ctx.chunks.groundAt(x, z, p.y); return g != null && g > p.y - 1.5 && !ctx.chunks.blocked(x, g, z); };
-    if (ok(p.z)) return; const s = Math.sign(p.z) || 1;
-    for (const dx of [0, 5, -5, 14, -14, 24, -24]) for (const z of [Math.abs(p.z), 39.5, 37.6, 41, 30, 28, 80]) if (ok(s * z, p.X + dx)) { p.X += dx; p.z = s * z; return; }
+    if (p.mode !== 'walk') return;
+    const ok = (z, x = p.X) => { const g = ctx.chunks.groundAt(x, z, p.y); if (g == null || g < p.y - 5 || ctx.chunks.blocked(x, g, z)) return false; p.X = x; p.z = z; p.y = g; p.vy = 0; return true; };
+    if (ok(p.z)) return; const s = Math.sign(p.z) || 1, X = p.X, Z = p.z;
+    if (Math.abs(Z) > HALF) { p.y += 4; if (ok(Z)) return; p.y -= 4; }      // out in the desert the ground may be a little higher than the place says
+    for (let r = .5; r <= 8; r += .5) for (let a = 0; a < 12; a++) if (ok(Z + r * Math.sin(a * Math.PI / 6), X + r * Math.cos(a * Math.PI / 6))) return;      // beside the bench or bed that is in the way
+    const inside = Math.abs(Z) < HALF && X > X_WEST && X < X_EAST, lobbies = () => { for (const dx of [0, 5, -5, 14, -14, 24, -24]) for (const z of [Math.abs(Z), 39.5, 37.6, 41, 30, 28, 80]) if (ok(s * z, X + dx)) return true; return false; };
+    if (inside && lobbies()) return; const y = p.y, core = bayAt(X) * BAY;      // the page was reloaded in the middle of a ride: get off at the nearest deck, or the nearest station
+    if (y < -20) { const S = STATION_BAYS.reduce((a, b) => Math.abs(b * BAY - X) < Math.abs(a * BAY - X) ? b : a) * BAY; p.y = RAIL_Y + .2; if (ok(7.6, S - 6)) return; }
+    else if (inside && y < 600) { p.y = Math.round(Math.max(0, y) / 100) * 100 + .2; for (const z of [39.5, 80]) if (ok(s * z, core)) return; }
+    p.y = y;
     p.mode = 'drone'; ctx.emit('mode', 'drone'); if (entered) toast('No floor here, so you are flying');
   }
   function stepTravel(dt) {
@@ -134,7 +141,7 @@ export function createUI(ctx) {
     if (!l.moved) { if (l.t > .38) { arrive(l); l.moved = true; l.t = 0; } return; }
     ctx.chunks.update(p.X, 40);                                  // spend the dark moment building
     const near = !ctx.chunks.root.visible || ctx.chunks.settled(p.X);
-    if ((near && l.t > .35) || l.t > 6) { settle(); leaving = null; veil.classList.remove('on'); try { l.arrive?.(ctx.systems, ctx); } catch (e) { ctx.problem?.('place', e); } }
+    if ((near && l.t > .35) || l.t > 6) { if (!l.arrive) settle(); leaving = null; veil.classList.remove('on'); try { l.arrive?.(ctx.systems, ctx); } catch (e) { ctx.problem?.('place', e); } }
   }
 
   // ================================================================ dialog, trip, toast
@@ -208,7 +215,7 @@ export function createUI(ctx) {
 
   // ================================================================ per frame
   let slow = 0, warned = false, tick = 0, wasNight = null; const built = $('built'), hereEl = $('here');
-  const RIDES = { lift: 'In a lift', shuttle: 'On the shuttle', train: 'On the train', escalator: 'On the escalator', 'chandelier lift': 'In the hanging tower', 'water taxi': 'On the water taxi' };
+  const RIDES = { lift: 'In a lift', shuttle: 'On the shuttle', train: 'On the train', escalator: 'On the escalator', 'chandelier lift': 'In the Lantern, the hanging tower', 'water taxi': 'On the water taxi' };
   function where() {
     const X = p.X, y = p.y, z = p.z, along = X > X_WEST && X < X_EAST, inside = along && Math.abs(z) <= HALF + 1 && y < 540, fly = p.mode === 'drone', side = z < 0 ? 'north' : 'south';
     put(high, y < -20 ? `${whole(-y)} m below ground` : `${whole(Math.max(0, y))} m up`);
@@ -216,7 +223,7 @@ export function createUI(ctx) {
     else if (inside) {
       const k = clamp(Math.floor((y + 2) / 100), 0, 5), mid = Math.abs(z) < EDGE, deck = Math.abs(y - k * 100) < 2, ride = p.vehicle?.name;
       if (ride) put(lev, RIDES[ride] || `In the ${ride}`); else if (mid && !fly && k && k < 5 && !deck) put(lev, `Terrace above level ${k}`); else
-      put(lev, k === 5 ? mid && !fly ? 'Roof bridge' : y > 508 ? 'Above the roof' : `Open roof, ${side} side` : `${y - k * 100 > 3 ? `Above ${k ? 'level ' + k : 'the canyon floor'}` : levelName(k)}, ${mid ? fly && k ? 'mid-canyon' : k ? 'on a bridge' : 'mid-canyon' : side + ' side'}`);
+      put(lev, k === 5 ? mid && !fly ? 'Roof bridge' : y > 508 ? 'Above the roof' : `Open roof, ${side} side` : `${y - k * 100 > 3 ? `Above ${k ? 'level ' + k : 'the canyon floor'}` : k || X > (HARBOUR_BAYS - .5) * BAY ? levelName(k) : 'Quay level'}, ${mid ? fly && k ? 'mid-canyon' : k ? 'on a bridge' : 'mid-canyon' : side + ' side'}`);
     } else if (along) put(lev, y > 500 ? 'Above the roof' : `${whole(Math.abs(z) - HALF)} m ${side} of the wall`);
     else put(lev, X < 0 ? `${((X_WEST - X) / 1000).toFixed(1)} km out from the gateway` : 'Past the eastern end');
     put(far, along ? `${((X - X_WEST) / 1000).toFixed(X < 1e5 ? 2 : 1)} km from the coast, module ${moduleAt(X)}` : 'Outside The Line');

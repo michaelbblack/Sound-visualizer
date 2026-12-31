@@ -159,6 +159,7 @@ function bars(L, lod) {
     let S = solidBox(c, a, up, n, ...half);
     if (wedge) for (const [q0, q1, q2, q3] of b.cuts) { const d = unit([q0, q1, s * q2]); S = clip(S, d, dot(d, c) + q3 * (Math.abs(dot(d, a)) * half[0] + Math.abs(dot(d, up)) * half[1] + Math.abs(dot(d, n)) * half[2])); }
     S = cutAll(S); const nf = near(b.S / 3.9 || half[1] / 1.95), fh = half[1] * 2 / nf, lowY = y + b.c[1] - 40;
+    if (!wedge) garden(b, c, a, n, ct, cutAll, lod);
     S.forEach((f, i) => {
       const flank = Math.abs(dot(f.n, n)) > .99, down = f.n[1] < -.6, sky = f.n[1] > .6;
       const t = flank ? cross(up, f.n) : unit(Math.abs(f.n[1]) < .95 ? cross([0, 1, 0], f.n) : a), org = flank ? [0, 1, 2].map(q => c[q] + f.n[q] * half[2] - t[q] * half[0] - up[q] * half[1]) : f.pts[0];
@@ -166,12 +167,29 @@ function bars(L, lod) {
       const ao = p => f.n[2] * s > .3 ? .6 : Math.min(1, .62 + (p[1] - lowY) / 90);
       if (flank && (!wedge || i % 2)) { m.set(ID.GLASS, b.sd + 3, b.pal + 1).rooms(5.5, fh, 8, ROOM.OFFICE); m.poly(f.pts, f.n, t, 1 / 5.5, 1 / fh, ao, org); }
       else if (f.cut && !down && !sky) { m.set(ID.GLASS, b.sd, b.pal + 1).rooms(5, 3.7, 9, wedge ? ROOM.HALL : ROOM.OFFICE); m.poly(f.pts, f.n, t, 1 / 5, 1 / 3.7, ao); }
-      else { m.set(down ? (b.pal === ID.TERRA ? ID.TERRA : ID.TIMBER) : b.pal, b.sd + i * 9, down ? 1 : 0); m.poly(f.pts, f.n, tm, 1, 1, ao); }
+      else { m.set(down ? (b.pal === ID.TERRA ? ID.TERRA : ID.TIMBER) : sky && f.n[1] > .8 ? ID.LAWN : b.pal, b.sd + i * 9, down ? 1 : 0); m.poly(f.pts, f.n, tm, 1, 1, ao); }
     });
     if (lod < 2 && !wedge) for (const e of [-1, 1]) for (let i = 0; i <= nf; i++) {       // ledges at every storey
       const edge = i === 0 || i === nf, ho = edge ? .55 : .28, q = [0, 1, 2].map(j => c[j] + n[j] * e * (half[2] + ho) + up[j] * (i * fh - half[1] + (i === 0 ? .3 : i === nf ? -.3 : 0)));
       for (const f of cutAll(solidBox(q, a, up, n, half[0], edge ? .5 : .16, ho))) { m.set(b.pal, b.sd + 1); m.poly(f.pts, f.n, Math.abs(dot(f.n, a)) > .9 ? unit(cross(up, f.n)) : a); }
     }
+  }
+}
+/** The back of an oblique bar, stepped into level roof gardens: lawns, paved courts with skylights, a hedge at each riser. */
+function garden(b, c, a, n, ct, cutAll, lod) {
+  const m = W.mass, Y = [0, 1, 0], ah = unit([a[0], 0, a[2]]), rise = Math.abs(a[1] / ct), up = Math.sign(a[1]) || 1, H = b.len * ct, N = Math.round(H / (lod > 1 ? 11 : 5.6)), L = H / N, r = rng(b.sd, 415), hw = b.S / 2;
+  const box = (x, y, z, hx, hy, hz, id, sd, topId = id) => {
+    const o = [c[0] + ah[0] * x + n[0] * z, y - hy, c[2] + ah[2] * x + n[2] * z];
+    for (const f of cutAll(solidBox(o, ah, Y, n, hx, hy, hz))) { if (f.n[1] < -.9) continue; const top = f.n[1] > .9; m.set(top ? topId : id, sd & 255); m.poly(f.pts, f.n, top ? ah : cross(Y, f.n), 1, 1, () => top ? .9 : .7); }
+  };
+  const back = c[1] + b.S / 2 / ct;                          // the sloping back above the middle of the bar
+  for (let i = 0; i < N; i++) {
+    const x = (i + .5) * L - H / 2, y = back + (x * up + L / 2) * rise + .3, kind = r(), sd = b.sd + i * 23, court = kind > .62;
+    box(x, y, 0, L / 2, rise * L / 2 + .7, hw - .45, i % 3 ? b.pal : ID.BLUE, sd, court ? ID.PAVE : ID.LAWN); if (lod > 1) continue;
+    const lip = x - up * (L / 2 - .35);
+    box(lip, y + r.range(.5, 1.1), r.range(-1.5, 1.5), .4, .6, hw - r.range(1.2, 3), ID.HEDGE, sd);
+    if (court) for (const e of [-1, 1]) { const w = r.range(1.2, 2.2), z = e * hw * .45; box(x + up * .4, y + .42, z, L * .28, .3, w, ID.DARK, sd); m.set(ID.GLASS, sd).rooms(2.4, 2, 4, ROOM.STUDIO); const P = (u, v) => [c[0] + ah[0] * (x + up * .4 + u) + n[0] * (z + v), y + .43, c[2] + ah[2] * (x + up * .4 + u) + n[2] * (z + v)], q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => P(u * (L * .28 - .15), v * (w - .15))); if (cross(ah, n)[1] < 0) q.reverse(); let inside = true; for (const p of q) if (p[0] < b.x0 || p[0] > b.x1) inside = false; if (inside) m.poly(q, Y, ah, 1 / 2.4, 1 / 2); }
+    else if (r.chance(.6)) box(x, y + r.range(.7, 1.5), r.range(-.5, .5) * hw, r.range(.6, 1.3), .9, r.range(.7, 1.6), ID.HEDGE, sd + 9);
   }
 }
 function pods(L, lod) {
@@ -228,7 +246,7 @@ export function buildLevel(L, lod, solids) {
     m.set(ragged || d <= 2.2 ? q.c.pal : q.c.sd % 5 === 0 ? ID.TERRA : ID.TIMBER, q.c.sd, ragged ? 1 + (h >> 6 & 1) : d > 5 && q.c.sd % 5 ? 1 : 0);
     const ai = d > 12 ? .55 : .42, a0 = inner ? .9 : ai, a1 = inner ? ai : .9; m.quad(F, 0, 0, 0, w, 0, 0, 0, d, 0, w, d, F.N, F.U, a0, a0, a1, a1);
     if (ragged && lod < 2) cuboids(f, F, [[0, w, 0, d]], { ...q.c, r: h, sd: q.c.sd + 91 & 255 }, lod, room, 0, .72, true);
-    else if (!lod && d > 7 && w > 6) { f.set(ID.DARK); for (let u = 3.2; u < w - 1; u += 6.4) f.box(F, u - .09, u + .09, .4, d - .3, 0, .28, SHELL); }
+    else if (!lod && d > 7 && w > 6) { f.set(ID.TIMBER, q.c.sd); for (let u = 3.2; u < w - 1; u += 6.4) f.box(F, u - .13, u + .13, .2, d - .2, 0, .42, SHELL, .8, .5); }   // beams on the coffer lines of the shader
   }
   for (const q of L.tops) {
     if (q.c.use === USE.PORTAL) continue;
@@ -236,6 +254,28 @@ export function buildLevel(L, lod, solids) {
     if (t && lod < 3) { const G = faceCanyon(s, q.x0, q.x1, y + q.y, q.d0); m.set(q.c.pal, q.c.sd); m.box(G, 0, w, 0, PARAPET, -.35, 0, lod < 1 ? FRONT | TOP | BACK | SIDES : FRONT | TOP); if (lod < 2 && d > 4) { m.set(ID.PAVE, q.c.sd); m.sideV(G, .03, 1, .35, w - .35, -2, -.35); } }
   }
   bars(L, lod); pods(L, lod);
+}
+
+/**
+ * The lift head on the roof, dressed as a pavilion: a planted slab floating on a shadow gap with eaves over three
+ * metres deep and a lit timber soffit, and glazed rooms down both flanks and across the back.
+ */
+export function roofHouse(lod) {
+  const m = W.mass, y = 500, X = 12.6, d0 = 41.4, d1 = 65.4, e0 = 505.45, e1 = 505.8;
+  for (const s of [-1, 1]) {
+    const U = faceFlat(s, 1, -X, e1, d0, d1), D = faceFlat(s, -1, -X, e0, d0, d1), w = 2 * X, d = d1 - d0;
+    m.set(ID.LAWN, 60); m.front(U, .5, w - .5, .5, d - .5, -.1); m.set(ID.BRONZE, 8);
+    for (const [a, b, c, e] of [[0, w, 0, .5], [0, w, d - .5, d], [0, .5, .5, d - .5], [w - .5, w, .5, d - .5]]) m.front(U, a, b, c, e, 0);
+    m.set(ID.TIMBER, 31, 1); m.front(D, 0, w, 0, d, 0, .95, .95); m.set(ID.BRONZE, 8);
+    m.front(faceCanyon(s, -X, X, e0, d0), 0, w, 0, e1 - e0, 0); m.front(faceDesert(s, -X, X, e0, d1), 0, w, 0, e1 - e0, 0);
+    for (const nx of [-1, 1]) m.front(faceAlong(s, nx, nx * X, e0, d0, d1), 0, d, 0, e1 - e0, 0);
+    if (lod > 1) continue;
+    m.set(ID.DARK); m.front(faceDesert(s, -8.4, 8.4, 505, 61.4), 0, 16.8, 0, e0 - 505, 0); m.front(faceCanyon(s, -8.4, 8.4, 505, 44.6), 0, 16.8, 0, e0 - 505, 0); for (const nx of [-1, 1]) m.front(faceAlong(s, nx, nx * 8.4, 505, 44.6, 61.4), 0, 16.8, 0, e0 - 505, 0);
+    const room = (F, w, n, kind, sd) => {                    // a glazed front, .35 m proud of the concrete, in a bronze frame
+      glass(m, F, .3, w - .3, .35, 4.2, .02, n, 1, 7, kind, sd, 1, .85); m.set(ID.BRONZE, 8); m.box(F, 0, w, 0, .35, 0, .35, FRONT | TOP | SIDES); m.box(F, 0, w, 4.2, 5, 0, .35, FRONT | BOTTOM | SIDES); for (const [a, b] of [[0, .3], [w - .3, w]]) m.box(F, a, b, .35, 4.2, 0, .35, FRONT | SIDES);
+      if (!lod) for (let i = 1; i < n * 3; i++) { const u = .3 + (w - .6) * i / (n * 3); m.set(i % 3 ? ID.DARK : ID.BRONZE, 8); m.box(F, u - .04, u + .04, .35, 4.2, .02, i % 3 ? .12 : .35, FRONT | SIDES); } };
+    for (const nx of [-1, 1]) room(faceAlong(s, nx, nx * 9.02, y, 48, 61), 13, 2, ROOM.CAFE, 70 + nx * 9 + s); room(faceDesert(s, -8, 8, y, 62.02), 16, 3, ROOM.LIBRARY, 91 + s);
+  }
 }
 
 /** lod 3: two storeys of blocks per half level, everything else is texture. */

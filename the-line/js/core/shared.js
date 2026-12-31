@@ -77,10 +77,16 @@ vec3 lineSky(vec3 d){
   vec2 uv=vec2(atan(d.z,d.x)*.15915494+.5, asin(clamp(d.y,-1.,1.))*.31830989+.5);
   vec3 c=textureLod(tSky,uv,0.).rgb; float mu=max(dot(d,uSunDir),0.);
   return mix(c, uDustCol*(1.-.25*max(d.y,0.)+.9*pow(mu,8.)+(1.-uDust)*pow(mu,60.)*3.), smoothstep(0.,.75,uDust)); }
+// With the sun low, half of what fills open shade is light passed on by the lit ground and the bright low sky, which a mean of the sky leaves out
+float lnDusk(){ return 1.+.75*smoothstep(.34,.14,uSunDir.y)*(1.-uNight); }
 // is a render-space point inside the building envelope?
 float lnInside(vec3 p){
   float X=p.x+uOriginX;
   return smoothstep(100.5,97.,abs(p.z))*smoothstep(520.,497.,p.y)*smoothstep(-72.,-40.,X)*smoothstep(170040.,170020.,X)*step(-12.,p.y); }
+// 0 by day and by night, 1 around sunset, when lamps and sky are equally bright: the hour of amber against blue-violet
+float lnBlue(){ return 4.*uNight*(1.-uNight); }
+// share of the sun that something close by keeps off this point: whatever hides the sun here hides part of the sky too
+float lnNearShade=0.;
 // level of artificial light at a point: everywhere after dark, and all day long
 // on the lower grounds, which the sun barely reaches
 float lnArt(vec3 p){ return lnInside(p)*max(uNight, .8*smoothstep(330.,60.,p.y)*smoothstep(-20.,-4.,p.y)); }
@@ -100,25 +106,38 @@ float lnSkyVis(vec3 p){ vec3 v=lnSlot(p); return mix(1., clamp(length(v)*1.1+.03
 // mean radiance of the canyon walls at a height: the glow that fills shade and haze
 vec3 lnGlow(float y){
   float up=max(500.-y,0.);
-  return uNight*vec3(.022,.036,.062)*(.5+.5*exp(-up/220.)) + uSkyAmb*(.03+.42*exp(-up/115.)) + uBounce.rgb*(.04+.96*exp(-max(uBounce.w-y,0.)/110.)); }
+  return uNight*vec3(.0065,.0125,.026)*(.5+.5*exp(-up/220.)) + uSkyAmb*(.03+.42*exp(-up/115.)) + uBounce.rgb*(.04+.96*exp(-max(uBounce.w-y,0.)/110.)); }
 // the outer wall seen from inside: sky and bright desert through tinted glass, sunny on one side
 vec3 lnSideLight(vec3 p, vec3 n){
   float az=abs(p.z), sg=p.z<0.?-1.:1., f=exp(-max(97.5-az,0.)/17.)*(.42+.58*n.z*sg);
   float s=max(uSunDir.z*sg,0.);
   return max(f,0.)*(uSkyAmb*vec3(.40,.37,.33)+uSunColor*vec3(1.,.86,.66)*(.012+.075*s)); }
+// Sun thrown back by the glass and steel high on the lit wall: soft-edged patches that land on the boulevards and
+// facades opposite, some hundred metres further down. Mean radiance for a surface facing n.
+vec3 lnThrown(vec3 p, vec3 n){
+  vec3 s=vec3(uSunDir.xy,-uSunDir.z); float sg=p.z<0.?-1.:1., az=abs(p.z), nl=dot(n,s);
+  if(nl<=0.||uSunDir.z*sg<.05||uSunDir.y<.12||az>49.||p.y<12.||p.x+uOriginX<1190.) return vec3(0.);
+  float t=(44.+az)/abs(s.z), hy=p.y+s.y*t, low=500.-70.*uSunDir.y/abs(uSunDir.z);         // where on the wall the light left, and how far down sun reaches there
+  if(hy<low||hy>498.) return vec3(0.);
+  vec2 c=vec2((p.x+uOriginX+s.x*t)/7.,hy/5.); c+=(vec2(lnNoise(c*.9),lnNoise(c.yx*.9+7.))-.5)*.5;   // panes are never quite in one plane
+  vec2 i=floor(c), f=abs(fract(c)-.5); float pane=smoothstep(.42,.58,lnNoise(i*.37+3.)*.6+lnHash(i)*.4)*smoothstep(.5,.34,f.x)*smoothstep(.5,.32,f.y);
+  float dk=mod(p.y+.5,100.), roofed=mix(smoothstep(43.,35.,az),smoothstep(49.,46.,az),smoothstep(8.,18.,dk));   // the overhanging blocks keep it off the shopfronts
+  return uSunColor*vec3(.50,.47,.40)*nl*pane*roofed*smoothstep(low,low+12.,hy)*smoothstep(498.,490.,hy)*(1.-uNight)*.3183; }
 // indirect light in the canyon, as mean incoming radiance for a surface facing n
 vec3 lnAmbient(vec3 p, vec3 n){
   float deep=exp(-max(abs(p.z)-40.,0.)/26.), sg=p.z<0.?-1.:1.;
   // sky light reaching a floor has mostly struck the cream and bronze walls on the way down
   float up=max(n.y,0.); vec3 sk=uSkyAmb*1.15; sk=mix(sk,dot(sk,vec3(.3,.6,.1))*vec3(1.13,1.,.84),up*(.62-.4*uNight));
-  vec3 c=sk*max(dot(n,lnSlot(p)),0.)+uNight*vec3(.021,.037,.064)*(.45+.55*up);
+  vec3 c=sk*max(dot(n,lnSlot(p)),0.)+uNight*vec3(.0065,.0130,.027)*(.45+.55*up);
+  // after sunset the whole sky turns blue-violet and reaches every open surface, foliage most of all; soffits see little of it
+  float blue=lnBlue(); c+=blue*vec3(.038,.050,.083)*(.62+.38*n.y)*(.6+.4*deep);
   c+=lnGlow(p.y)*(.45-.05*n.y+.27*(-n.z*sg))*deep;                                 // walls opposite, floor below
   c+=lnSideLight(p,n);
   float dk=mod(p.y+.5,100.), art=lnArt(p);
   float walk=smoothstep(20.,1.,dk)*smoothstep(14.,30.,abs(p.z))*step(-2.,p.y);      // lamps under the canopies and along the walks
-  float fl=max(n.y,0.), pool=1.-.62*fl*(1.-pow(.5+.5*cos(p.x*.62831853),1.6)*(.45+.55*smoothstep(13.,5.,abs(abs(p.z)-37.))));
-  c+=art*vec3(1.,.78,.57)*(0.018+.135*walk*pool*(.7+.3*n.y)+.05*smoothstep(60.,0.,p.y)*(1.-walk));
-  return c; }
+  float fl=max(n.y,0.), pool=1.-mix(.62*fl,.62+.26*fl,uNight)*(1.-pow(.5+.5*cos(p.x*.62831853),1.6)*(.45+.55*smoothstep(13.,5.,abs(abs(p.z)-37.))));
+  c+=art*(1.-.42*blue)*vec3(1.,.78-.05*uNight+.03*blue,.57-.13*uNight+.09*blue)*(mix(.018,.0045,uNight)+mix(.135,.20,uNight)*walk*pool*(.7+.3*n.y)+mix(.05,.016,uNight)*smoothstep(60.,0.,p.y)*(1.-walk));
+  return c+lnThrown(p,n); }
 // what a reflection ray sees from inside the canyon: sky through the slot, or lit walls
 vec3 lnEnvR(vec3 p, vec3 r, float rough, vec3 skyc){
   float ins=lnInside(p); if(ins<.01) return skyc;
@@ -131,7 +150,7 @@ vec3 lnEnvR(vec3 p, vec3 r, float rough, vec3 skyc){
   float h=lnHash(floor(c)), h2=lnHash(floor(c)+37.);
   float lit=smoothstep(uBounce.w-20.,uBounce.w+20.,hy)*step(uSunDir.z*dir,0.)*step(.35,h2);
   vec3 wall=(lnGlow(clamp(hy,0.,500.))*.75+uSunColor*abs(uSunDir.z)*.12*lit)*mix(1.,.45+1.1*h,k)*vec3(1.,.96,.9);
-  wall+=lnArt(vec3(p.x,clamp(hy,0.,500.),60.))*vec3(1.,.66,.36)*mix(.10,.62*step(.80,h2),k);
+  wall+=lnArt(vec3(p.x,clamp(hy,0.,500.),60.))*vec3(1.,.66,.36)*mix(mix(.10,.045,uNight),.62*step(.80,h2),k);
   wall=mix(wall,lnGlow(0.)*vec3(.35,.45,.25)+lnArt(vec3(p.x,1.,30.))*vec3(.05,.045,.03),smoothstep(4.,-8.,hy));
   if(outward) wall=mix(wall,skyc*vec3(.5,.53,.55),smoothstep(56.,72.,az+4.));
   return mix(skyc, mix(wall,skyc,esc), ins); }
@@ -169,14 +188,14 @@ float lnSunTap(vec3 p){
 float lnSunShadow(vec3 p, vec3 n){
   if(dot(n,uSunDir)<=0.) return 0.;                                                // turned away: no lookups needed
   float ws=lnWallShade(p); if(ws<=0.) return 0.;
-  float s=lnSunFar(p);
+  float sf=lnSunFar(p), s=sf;
   if(uShN>.5){
     float a=lnIGN(gl_FragCoord.xy);
     float e0=lnEdge((uShM0*vec4(p,1.)).xyz), e1=uShN>1.5?lnEdge((uShM1*vec4(p,1.)).xyz):1., e2=uShN>2.5?lnEdge((uShM2*vec4(p,1.)).xyz):1.;
     float k0=smoothstep(.49,.40,e0), k1=smoothstep(.49,.42,e1), k2=smoothstep(.49,.42,e2);
     if(k0<1.){ if(k1<1.&&k2>0.) s=mix(s,lnSh2(p,n,a),k2); if(k1>0.) s=mix(s,lnSh1(p,n,a),k1); }
     if(k0>0.) s=mix(s,lnSh0(p,n,a),k0); }
-  return min(s,ws); }
+  lnNearShade=sf*ws*(1.-min(s,1.)); return min(s,ws); }
 /** Irradiance of direct sun on a surface point, shadows included. Handy in custom shaders. */
 vec3 lnSunLight(vec3 p, vec3 n){ return uSunColor*lnGlassSun(p)*max(dot(n,uSunDir),0.)*lnSunShadow(p,n); }
 
@@ -194,16 +213,16 @@ float lnMistF(float y){ y=max(y,0.); return 16.*(1.-exp(-y/16.))-2.5*(1.-exp(-y/
 vec3 lnAirIn(vec3 col, vec3 ro, vec3 V, float dist){
   vec2 sp=lnCanyonSpan(ro,V,dist); float L=sp.y-sp.x; if(L<.5) return col;
   vec3 a=ro+V*sp.x, b=ro+V*sp.y, m=.5*(a+b); float mu=max(dot(V,uSunDir),0.), d2=uDust*uDust, my=clamp(m.y,0.,500.), day=1.-uNight, ax=abs(V.x);
-  float air=L*(1./900.+d2*(.25+.75*my/500.)/330.), dy=b.y-a.y;
+  float air=mix(pow(L/640.,1.4),pow(L/1150.,1.7),smoothstep(40.,65.,abs(m.z)))+L*d2*(.25+.75*my/500.)/330., dy=b.y-a.y;
   float mist=max(abs(dy)<.5?exp(-max(m.y,0.)/16.)-exp(-max(m.y,0.)/2.5):(lnMistF(b.y)-lnMistF(a.y))/dy,0.);
   if(mist*L>.4){ vec2 q=vec2(b.x+uOriginX,b.z)+uTime*vec2(.5,.12); float n=.62*lnNoise(q/73.)+.38*lnNoise(q.yx/29.+5.); mist*=.12+1.9*smoothstep(.30,.74,n); }
   mist*=L*mix(.0088,.0060,uNight)*mix(.32,1.,smoothstep(1100.,1300.,b.x+uOriginX));      // thinner over the harbour, which has no forest
-  float far=1.-exp(-L/340.); far*=far;
-  vec3 glow=lnGlow(my), airC=glow*(.80+far*(5.2*ax*mix(1.,.5,smoothstep(330.,470.,my))*(1.-.65*smoothstep(.2,.9,mu)*smoothstep(.7,.3,uSunDir.y))+1.2*pow(mu,3.))*mix(.45,1.,day))*mix(vec3(.90,1.,1.16),vec3(1.07,1.,.89),far)
-    +lnArt(vec3(b.x,my,0.))*mix(vec3(.080,.064,.048),vec3(.055,.060,.066),uNight*.6);
+  float far=1.-exp(-L/440.); far*=far;        // keeps rising for two kilometres, so each block stands paler than the one before it
+  vec3 glow=lnGlow(my), airC=glow*(.80+far*(4.4*ax*mix(1.,.5,smoothstep(330.,470.,my))*(1.-.65*smoothstep(.2,.9,mu)*smoothstep(.7,.3,uSunDir.y))+1.2*pow(mu,3.))*mix(.35,1.,day))*mix(vec3(.90,1.,1.16),vec3(1.07,1.,.89),far)
+    +lnArt(vec3(b.x,my,0.))*mix(vec3(.080,.064,.048),vec3(.0085,.0095,.0120),uNight);
   airC+=(1.-uVol)*uSunColor*(.006+.05*pow(mu,8.))*exp(-max(uBounce.w-my,0.)/60.);
   airC=mix(airC,uDustCol*(.10+.9*exp(-(500.-my)/160.)),uDust*.8);
-  vec3 mistC=(lnGlow(120.)*(1.5+1.2*mu)+uSkyAmb*.07*vec3(1.05,1.05,.86))*(.75+3.2*day*(1.-exp(-L/110.)))+lnArt(vec3(b.x,8.,0.))*vec3(.062,.058,.050);
+  vec3 mistC=(lnGlow(120.)*(1.5+1.2*mu)+uSkyAmb*.07*vec3(1.05,1.05,.86))*(.75+3.2*day*(1.-exp(-L/110.)))+lnArt(vec3(b.x,8.,0.))*vec3(.062,.058,.050)*(1.-.72*uNight);
   return mix((air*airC+mist*mistC)/max(air+mist,1e-5),col,exp(-air-mist)); }
 // Desert air: thin, blue-grey away from the sun, gold towards a low one
 vec3 lnAirOut(vec3 col, vec3 ro, vec3 V, float dist){
@@ -246,14 +265,14 @@ C.fog_fragment = /* glsl */`
 C.lights_fragment_maps = C.lights_fragment_maps + /* glsl */`
 #if defined(USE_FOG) && defined(RE_IndirectDiffuse)
   {
-    float lnI = lnInside(vWP);
+    float lnI = lnInside(vWP) * (1. - smoothstep(499.4, 499.9, vWP.y));      // on the roof the whole sky is overhead, not a slot of it
     vec3 lnN = inverseTransformDirection(geometryNormal, viewMatrix), lnA = lnI > 0. ? lnAmbient(vWP, lnN) : vec3(0.);
     #ifdef STANDARD
       vec3 lnR = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix);
-      iblIrradiance = mix(iblIrradiance * mix(1., .55, uDust), PI * lnA, lnI);
+      iblIrradiance = mix(iblIrradiance * mix(1., .55, uDust) * lnDusk(), PI * lnA, lnI) * (1. - .48 * lnNearShade);
       radiance = lnEnvR(vWP, lnR, material.roughness, mix(radiance, uDustCol, uDust));
     #else
-      irradiance += PI * mix(uSkyAmb * (.75 + .25 * lnN.y), lnA, lnI);
+      irradiance += PI * mix(uSkyAmb * (.75 + .25 * lnN.y) * lnDusk(), lnA, lnI) * (1. - .48 * lnNearShade);
     #endif
   }
 #endif`;

@@ -10,7 +10,7 @@ import { M } from '../materials.js';
 import { plan } from '../layout.js';
 import { FACE, GLASS_IN } from '../config.js';
 import { massing } from './buildings-layout.js';
-import { buildLevel, buildFar } from './buildings-facade.js';
+import { buildLevel, buildFar, roofHouse } from './buildings-facade.js';
 import { detail } from './buildings-relief.js';
 import { writers as W } from './buildings-geo.js';
 import { facadeMaterial, signMaterial } from './buildings-material.js';
@@ -31,6 +31,7 @@ export function create(ctx) {
       const band = { y0: k * 100, y1: k * 100 + 84, reach: low ? 40 : !lod ? 100 : tier === 'high' ? 130 : 60 };
       add(W.fine, facade, { cast: false, ...band }); add(W.rail, M.glassRail, { cast: false, receive: false, order: 4, ...band });
     }
+    if (lod < 3) roofHouse(lod);
     add(W.mass, facade, { cast: lod < (low ? 1 : 3) }); add(W.sign, sign, { cast: false });
     if (!lod) for (const p of plan(v).portals) walk.push({ x0: p.x0, x1: p.x1, z0: p.side > 0 ? FACE - .1 : -GLASS_IN, z1: p.side > 0 ? GLASS_IN : .1 - FACE, y: p.level * 100 });
     if (!lod) for (const L of massing(v).levels) if (L.k || kind === 'std') { const s = L.side; walk.push({ x0: -70, x1: 70, z0: s > 0 ? FACE - .1 : -FACE - 3, z1: s > 0 ? FACE + 3 : .1 - FACE, y: L.k * 100 }); }

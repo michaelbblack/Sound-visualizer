@@ -11,7 +11,7 @@ const L = -70, R = 70, INNER = 25.86;
 
 /* -------------------------------------------------------------- foliage */
 // leaf colours: ivy, olive, sage, sunlit, amber, red, magenta
-const IVY = [0x4c5e33, 0x6a7340, 0x68785a, 0x8c9a4a], ACCENT = [0xb08a44, 0x9c5a38, 0x86383a, 0x9a5470];
+const IVY = [0x4c5e33, 0x6a7340, 0x68785a, 0x8c9a4a], ACCENT = [0x8a7c4e, 0x7e5a44, 0x6e4442, 0x74525e];
 const W01 = (a, b, c) => { const h = Math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453; return h - Math.floor(h); };
 
 /** A bushy card: centre, facing direction n, size, roll about n */
@@ -30,8 +30,8 @@ export function spill(K, axis, a, b, c, dir, y, lod, seed, o = {}) {
   const { lo = 1.2, hi = 6, mound = 1, gate = .3 } = o, at = (s, d, h) => axis === 'x' ? [s, h, c + dir * d] : [c + dir * d, h, s];
   if (lod > 1) { const w = (p, d0, d1, h0, h1) => axis === 'x' ? K.box('leaf', a, b, h0, h1, c + dir * d0, c + dir * d1, 'xXy') : K.box('leaf', c + dir * d0, c + dir * d1, h0, h1, a, b, 'zZy'); return w(0, -.8, .35, y - lo - (hi - lo) * .3, y + .5 * mound); }
   const patch = s => P.noise(s * .11 + seed * 7.3, seed * 3.1), tone = (s, i) => { const u = W01(s, i, seed), n = P.noise(s * .09 + seed * 5.7 + 40, seed + 9); return n > .73 ? ACCENT[Math.floor(seed * 3 + n * 40 + (u > .8 ? 1 : 0)) & 3] : IVY[Math.min(3, Math.floor(u * u * 4.2))]; };
-  const st = lod ? 1.9 : .55, big = lod ? 1.75 : .8;
-  if (mound) for (let s = a + st * .3, i = 0; s < b; s += st, i++) { const u = W01(s, 1, seed), t = W01(s, 2, seed), q = (.85 + .75 * u) * big * mound; const [x, h, z] = at(s + (t - .5) * .5, -.12 + .36 * t, y + .12 + .3 * q * u), e = .25 + 1.1 * W01(s, 3, seed); leafCard(K, x, h, z, axis === 'x' ? (t - .5) * .8 : dir, e, axis === 'x' ? dir : (t - .5) * .8, q * 1.25, q, u * 6.28, tone(s, 0)); }
+  const st = lod ? 1.9 : .36, big = lod ? 1.75 : .44, green = (s, i) => { const u = W01(s, i, seed); return IVY[Math.min(3, Math.floor(u * u * 4.2))]; };
+  if (mound) for (let s = a + st * .3, i = 0; s < b; s += st, i++) { const u = W01(s, 1, seed), t = W01(s, 2, seed), q = (.85 + .75 * u) * big * mound; const [x, h, z] = at(s + (t - .5) * .5, -.12 + .36 * t, y + .12 + .3 * q * u), e = .25 + 1.1 * W01(s, 3, seed); leafCard(K, x, h, z, axis === 'x' ? (t - .5) * .8 : dir, e, axis === 'x' ? dir : (t - .5) * .8, q * 1.25, q, u * 6.28, green(s, 0)); }
   const sc = lod ? 2.2 : 1.15, wc = lod ? 3 : 2;
   for (let s = a + sc * .4, i = 0; s < b - .2; s += sc, i++) {
     const n = patch(s), u = W01(s, 4, seed); if (n < gate) continue; const H = lo + (hi - lo) * Math.min(1, (n - gate) / .5) * (.45 + .75 * u), w = Math.min(wc, .8 + H * .45), out = .05 + .22 * W01(s, 5, seed), T = 1.3 + .5 * u, u0 = W01(s, 6, seed), u1 = u0 + w / T, vt = H / (2 * T), k = tone(s, 1);

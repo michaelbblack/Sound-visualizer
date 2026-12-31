@@ -7,6 +7,10 @@ import { U, patch } from '../core/shared.js';
 import { coverageTexture } from './greenery-atlas.js';
 
 const GRID = 16, YAWS = 8, PITCH0 = -30, PITCH1 = 34, D2R = Math.PI / 180;
+/** Metres over which a plant changes from one level of detail to the next. */
+export const SWITCH = .8;
+/** GLSL factor 1..1.12 on the distance of a plant standing at o, so that neighbours change over at different times. Repeats every 140 m, so a moved origin alters nothing. */
+export const JITTER = o => `(1.06 + .06 * sin(${o}.x * 3.725031 + ${o}.z * 5.3))`;
 export const PLANAR = 100;                 // species numbers from here on are flat curtains
 
 const VERT = /* glsl */`varying vec2 vU; varying vec3 vN, vC;
@@ -98,27 +102,28 @@ const PLACE = /* glsl */`
     W = (rt * q.x + up * q.y) * S; W.y *= length(m3[1]) / S;
     if (ortho) W -= c * S * .55;                       // the shadow card stands behind the lit one
   } else W = m3 * vec3(q, 0.);
-  float d = distance(o - vec3(0., aInst.z, 0.), uGreenEye.xyz);
-  vFade = aInst.y > 0. ? smoothstep(aInst.y * .88, aInst.y, d) : 1.;
+  vec3 foot = o - vec3(vRot.y * aInst.w, aInst.z, vRot.x * aInst.w); float d = distance(foot, uGreenEye.xyz) * ${JITTER('foot')};
+  vFade = aInst.y > 0. ? smoothstep(aInst.y - ${SWITCH}, aInst.y, d) : 1.;
   if (ortho) vFade = step(.5, vFade);
   transformed = vFade > 0. ? inverse(m3) * W : vec3(0.);
 }`;
 const CELL = /* glsl */`
 vec2 impCell(float j){
   if (vRot.z > 99.) return vec2((vRot.z - ${PLANAR}.) * 2., 14.) + vImp.xy * 2.;
-  float i = mod(floor(vImp.z + .5 + (j - .5) * .35), ${YAWS}.), p = clamp(floor(vImp.w + .5 + (j - .5) * .35), 0., 3.), n = p * ${YAWS}. + i;
+  float i = mod(floor(vImp.z + .5 + (j - .5) * .12), ${YAWS}.), p = clamp(floor(vImp.w + .5 + (j - .5) * .12), 0., 3.), n = p * ${YAWS}. + i;
   return vec2(mod(n, ${GRID}.), vRot.z * 2. + floor(n / ${GRID}.)) + clamp(vImp.xy, .01, .99); }`;
 
 /** Material and shadow material for the stand-ins. `final` is the shared leaf transmission snippet. */
-export function impostorMaterial(tex, final, coverage) {
+export function impostorMaterial(tex, final, coverage, tone = '') {
   const uniforms = { tImp: { value: tex.map }, tImpN: { value: tex.normalMap } };
   const m = patch(new THREE.MeshStandardMaterial({ alphaTest: .45, side: THREE.DoubleSide, roughness: .9, alphaToCoverage: coverage }), 'green-imp', {
     uniforms: { ...uniforms, uGreenEye: EYE }, vPars: VPARS, vertex: PLACE,
     fPars: 'uniform sampler2D tImp, tImpN; varying vec4 vImp; varying vec3 vRot; varying float vFade, vLeaf; vec2 impUv, impDx, impDy;' + CELL,
     color: /* glsl */`{ float j = lnIGN(gl_FragCoord.xy); if (vFade <= j) discard; float s = vRot.z > 99. ? .125 : .0625;
       impUv = impCell(lnIGN(gl_FragCoord.yx + 17.)) * .0625; impDx = dFdx(vImp.xy) * s * .6; impDy = dFdy(vImp.xy) * s * .6;
-      diffuseColor *= textureGrad(tImp, impUv, impDx, impDy); }`,
-    normal: /* glsl */`{ vec3 n = textureGrad(tImpN, impUv, impDx, impDy).xyz * 2. - 1.;
+      diffuseColor *= textureGrad(tImp, impUv, impDx, impDy); }` + tone,
+    // a card's own normal means nothing: ask for the sun's shadow as seen from the sun
+    normal: /* glsl */`{ nonPerturbedNormal = normalize((viewMatrix * vec4(uSunDir, 0.)).xyz); vec3 n = textureGrad(tImpN, impUv, impDx, impDy).xyz * 2. - 1.;
       normal = normalize((viewMatrix * vec4(vRot.x * n.x + vRot.y * n.z, n.y, vRot.x * n.z - vRot.y * n.x, 0.)).xyz); }`,
     final });
   const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaTest: .45, side: THREE.DoubleSide });
@@ -132,7 +137,7 @@ export function impostorMaterial(tex, final, coverage) {
 }
 /** Render-space eye position, written once a frame; w is unused. */
 export const EYE = { value: new THREE.Vector4(0, 1e6, 0, 0) };
-/** A fresh quad for one instance list; data: Float32Array(4n) of species, near distance, crown height, spare. */
+/** A fresh quad for one instance list; data: Float32Array(4n) of species, near distance, crown height, lean. */
 export function impostorQuad(data) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));

@@ -94,11 +94,19 @@ vec3 mrWell(vec3 p, vec3 n){ float X=p.x+uOriginX, up=max(500.-p.y,0.), in1=smoo
   // low sun and bright water come in at the mouth and wash the faces that look out to sea
   float sea=exp(-max(X+60.,0.)/190.)*smoothstep(.2,-.9,n.x); l+=(uSkyAmb*.16+uSunColor*max(-uSunDir.x,0.)*vec3(1.,.84,.66)*.009)*sea;
   l+=(uSkyAmb*.05+uSunColor*max(uSunDir.y,0.)*.006)*max(.35-n.y,0.)*exp(-max(p.y,0.)/70.);   // off the water
+  // the sunlit wall of the nave throws its light across on to the one in shade
+  float low=max(-uSunDir.x,0.)*smoothstep(0.,.12,uSunDir.y), face=max(-n.z*sign(p.z),0.)*step(0.,uSunDir.z*p.z); l+=uSunColor*vec3(1.,.83,.60)*low*(.014+.075*face)*exp(-max(X,0.)/420.)*smoothstep(0.,60.,p.y);
+  l*=1.-.72*smoothstep(20.5,17.,p.y)*smoothstep(59.,66.,abs(p.z));                                  // under the arcade there is no sky
   return l*in1*.80*(1.-uNight*.6); }
 `;
 /** Thinner air for the stone and the water of the nave and the harbour, so that near and far keep their own values. Last in fPars. */
-export const HALL_HAZE = /* glsl */`
-  vec3 mgHaze(vec3 col,vec3 wp,float dist){ vec3 h=lnHaze(col,wp,dist); return mix(h,mix(col,h,.38),smoothstep(1260.,1080.,wp.x+uOriginX)*(1.-uDust)); }
+const SEA_AIR = /* glsl */`
+  // the lit air of the canyon as it is met from the sea: sky above, sun-warmed towards the water
+  vec3 mrSeaAir(float y){ float s=max(-uSunDir.x,0.)*smoothstep(0.,.12,uSunDir.y); vec3 a=uSkyAmb*(.56+.60*smoothstep(40.,480.,y))+uSunColor*vec3(1.,.86,.66)*(.030+.100*s)*(.75+.6*smoothstep(0.,420.,y)); return mix(a,vec3(.009,.012,.020)+vec3(.030,.017,.007)*smoothstep(300.,0.,y),uNight); }
+`;
+export const HALL_HAZE = SEA_AIR + /* glsl */`
+  vec3 mgHaze(vec3 col,vec3 wp,float dist){ float X=wp.x+uOriginX, out1=smoothstep(-70.,-220.,cameraPosition.x+uOriginX); vec3 h=lnHaze(col,wp,dist); h=mix(h,mix(col,h,.38),smoothstep(1260.,1080.,X)*(1.-uDust));
+    return mix(h,mrSeaAir(wp.y),out1*(1.-uDust)*step(abs(wp.z),97.)*(1.-exp(-max(X,0.)/820.))); }
   #define lnHaze mgHaze
 `;
 const PIX_GLSL = /* glsl */`
@@ -177,7 +185,7 @@ const leafPatch = key => ({
   vPars: 'varying float vLY;',
   vertex: `vLY=position.y; { vec4 w=instanceMatrix*vec4(0.,0.,0.,1.); float a=uTime*1.7+w.x*.31+w.z*.27; transformed.x+=sin(a+position.y*.6)*.05*(1.+length(uWind.xz)*.05); }`,
   color: 'diffuseColor.rgb*=(.62+.45*smoothstep(-1.,1.2,vLY))*mix(1.45,1.,lnInside(vWP));',
-  fPars: 'varying float vLY;' + WELL_GLSL, normal: 'normal=normalize(vNormal);',
+  fPars: 'varying float vLY;' + WELL_GLSL + HALL_HAZE, normal: 'normal=normalize(vNormal);',
   // sun coming through the leaves towards the eye
   emissive: '{ vec3 V=normalize(vWP-cameraPosition); totalEmissiveRadiance+=diffuseColor.rgb*vec3(1.15,1.05,.45)*uSunColor*lnGlassSun(vWP)*lnSunShadow(vWP,vec3(0.,1.,0.))*.30*pow(max(dot(V,uSunDir),0.),2.); totalEmissiveRadiance+=diffuseColor.rgb*(mrWell(vWP,vec3(0.,1.,0.))*1.6+uSkyAmb*(.14+.50*(1.-lnInside(vWP)))+uSunColor*vec3(1.,1.,.55)*max(uSunDir.y,0.)*.05*(1.-lnInside(vWP))+lnArt(vWP)*vec3(.06,.05,.03)); }',
 });
@@ -191,8 +199,10 @@ export function vista(list) {
   const P = [], U = [], I = []; [...list].sort((a, b) => b[0] - a[0]).forEach(([X, w], n) => { const b = P.length / 3; for (const [y, z] of [[-3, -72], [-3, 72], [512, 72], [512, -72]]) { P.push(X, y, z); U.push(w, n); } I.push(b, b + 1, b + 2, b, b + 2, b + 3); });
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setIndex(I);
   const m = shaderMaterial({ transparent: true, depthWrite: true, side: THREE.DoubleSide, vertexShader: 'varying vec2 vQ; varying vec3 vWP; void main(){ vQ=uv; vec4 w=modelMatrix*vec4(position,1.); vWP=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
-    fragmentShader: /* glsl */`varying vec2 vQ; varying vec3 vWP;
+    fragmentShader: SEA_AIR + /* glsl */`varying vec2 vQ; varying vec3 vWP;
     void main(){ float cx=cameraPosition.x+uOriginX, show=smoothstep(-60.,-230.,cx); if(show<.01) discard;
+      if(vQ.x<0.){ // a sheet of lit air closes the nave, so that the arches and the Lantern stand against light
+        vec3 V=normalize(vWP-cameraPosition); float sh=lnFbm(vec2(vWP.z*.05+vWP.y*.018,vQ.y)); gl_FragColor=vec4(lnAirOut(mrSeaAir(vWP.y),cameraPosition,V,max(-70.-cx,0.)),show*(1.-uDust)*(.12+.40*sh)*smoothstep(-3.,30.,vWP.y)*smoothstep(505.,400.,vWP.y)*(1.-.6*uNight)); return; }
       float X=vWP.x+uOriginX, y=vWP.y, z=vWP.z, az=abs(z), sd=vQ.y*17.3+(z<0.?5.:0.), px=fwidth(y)+1e-3;
       // terraces: blocks of three storeys, pushed out and drawn back, broad deck fronts every 100 m
       float blk=floor(y/12.), hb=lnHash(vec2(blk,sd)), hc=lnHash(vec2(floor(y/36.),sd+3.)), dk=mod(y+16.,100.);
@@ -202,15 +212,16 @@ export function vista(list) {
       // two or three bridges to a sheet, flat on top and arched below, with a hedge and trees along them
       float br=0., hedge=0., deckY=0.; for(int i=0;i<3;i++){ float k=float(i), Y=130.+k*118.+62.*lnHash(vec2(k,vQ.y+2.)), t=clamp(az/max(w,1.),0.,1.), on=step(.28,lnHash(vec2(k,vQ.y+7.)));
         float lo=Y-4.-15.*t*t*t; br=max(br,on*smoothstep(-px,px,y-lo)*smoothstep(px,-px,y-Y)); float hg=Y+1.5+7.*lnNoise(vec2(z*.28+k*9.,vQ.y*3.)); hedge=max(hedge,on*smoothstep(-px,px,y-Y)*smoothstep(px,-px,y-hg)); if(on>.5&&y>lo&&y<hg) deckY=Y; }
-      float a=max(side,max(br,hedge)); if(a<.3) discard;
+      float a=max(side,max(br,hedge)); if(a<.3) discard; float rec=1.-.55*smoothstep(0.,16.,az-w)*side*(1.-br);
       float fl=fract(y/4.), slab=mix(.5,smoothstep(.22,.30,fl),smoothstep(3.,1.2,px)), cell=lnHash(vec2(floor(z/9.),floor(y/8.)+vQ.y*31.)), lit=step(.56,cell)*step(.35,hb+.3*hc);
       float green=max(hedge,side*(1.-br)*smoothstep(.52,.68,lnNoise(vec2(z*.10+sd*3.,y*.033)))*.85);
-      vec3 al=mix(mix(vec3(.50,.43,.35),vec3(.27,.19,.13),hc),vec3(.60,.56,.50),1.-slab); al=mix(al,vec3(.075,.10,.045),green);
+      vec3 al=mix(mix(vec3(.50,.43,.35),vec3(.27,.19,.13),hc),vec3(.60,.56,.50),1.-slab); al=mix(al,vec3(.105,.15,.055),green);
       float sea=max(-uSunDir.x,0.), sun=lnSunFar(vec3(vWP.x-2.,y,min(az,43.)*sign(z)));
-      vec3 c=al*(uSkyAmb*(.58+.70*exp(-(500.-y)/170.))+uSunColor*(vec3(1.,.88,.70)*sea*(.11+.28*sun)+.016*max(uSunDir.y,0.)));
+      vec3 c=al*(uSkyAmb*(.58+.70*exp(-(500.-y)/170.))+uSunColor*(vec3(1.,.88,.70)*sea*(.16+.28*sun)+.016*max(uSunDir.y,0.)));
       c+=vec3(1.,.60,.27)*lit*slab*(1.-green)*(side>.5||br>.5?1.:0.)*(1.15+1.1*smoothstep(300.,20.,y))*mix(1.,.55,uNight)*(.4+.9*fract(cell*37.));
+      c*=rec;                                                                         // walls step back into their own shade behind the front edge
       // haze by depth and by height: thin and warm near the water, bright under the sky
-      float L=X+70., h=1.-exp(-L/1900.); vec3 air=uSkyAmb*(.52+.62*smoothstep(60.,480.,y))+uSunColor*vec3(1.,.86,.66)*(.022+.040*sea)*(.7+smoothstep(0.,420.,y)); air=mix(air,vec3(.009,.012,.020)+vec3(.030,.017,.007)*smoothstep(300.,0.,y),uNight);
+      float L=X+70., h=1.-exp(-L/2100.); vec3 air=mrSeaAir(y);
       c=mix(c,air,h); gl_FragColor=vec4(lnAirOut(c,cameraPosition,(vWP-cameraPosition)/distance(vWP,cameraPosition),max(-70.-cx,0.)),a*show); }` });
   const o = new THREE.Mesh(g, m); o.renderOrder = 4; o.castShadow = o.receiveShadow = false; o.raycast = () => {}; return o;
 }

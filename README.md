@@ -140,3 +140,25 @@ the sharpest result:
 - `js/lib/autopilot.js` stands in for the microphone until one is live.
 - `js/lib/glhost.js` is the single WebGL2 context the GPU scenes share, with
   asynchronous shader compilation and an audio texture.
+
+## The Line, walkable
+
+`the-line/` is a separate piece: a real-time, walkable 3D reconstruction of The
+Line, the 170 km long, 500 m high mirrored city once announced for the Saudi
+desert. It is plain ES modules with three.js in `vendor/`, no build step. Serve
+the repository as above and open `http://localhost:8000/the-line/`.
+
+- **Getting around:** on foot, by lift (up, along and across), shuttle, express
+  or local train, water taxi, or a free camera. `G` lists the places, `M` opens
+  the section map, `T` the time of day, `K` the climate where you stand, `O`
+  the settings and every key.
+- **What is reported and what is ours:** the `I` panel separates reported
+  figures, with sources, from our own sums and assumptions. The buildings are
+  original designs; published renderings were used only as reference for mood.
+- **Speed test:** open `the-line/#speed-test`, or use the button in the
+  settings. Nothing is sent anywhere.
+- **For developers:** `the-line/docs/BUILD.md` describes the engine and its
+  budgets. `node the-line/tools/shot.mjs out.png "at=boulevard&q=medium" 960x540`
+  renders a still and fails if a shader does not compile.
+
+Third-party licences are beside the assets and in `the-line/docs/assets.md`.

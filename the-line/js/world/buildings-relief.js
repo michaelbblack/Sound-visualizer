@@ -41,7 +41,7 @@ export function cuboids(w, F, panels, c, lod, amp, hang = 0, light = 1, coarseOn
   coarse.forEach((q, i) => {
     const s = rng(c.r, i, 77), pw = q[1] - q[0], ph = q[3] - q[2]; q.o = Math.round((.2 + (amp - .2) * Math.pow(s(), 1.15)) * 20) / 20;
     q.pal = s.chance(.8) ? c.pal : s.pick([ID.BLUE, ID.BRONZE, ID.STEEL, ID.BRONZE]); q.sd = c.sd + i * 37 & 255; q.i = i;
-    q.lit = amp > 1 && light === 1 && pw > 2.4 && pw < 7 && ph > 3 && ph < 12 && s.chance(.055);
+    q.lit = amp > .8 && light === 1 && pw > 2.4 && pw < 17 && ph > 2.7 && ph < 21 && s.chance(.3);
     // the lowest cuboids drop below the edge of the mass, each to its own length
     q.drop = hang > .8 && q[2] < .01 && s.chance(.7) ? Math.min(hang, s.range(.4, 1) * Math.min(hang, up ? 5 : 2)) : 0;
     if (coarseOnly || q.lit || !detail.fine) { list.push(q); return; }
@@ -50,7 +50,7 @@ export function cuboids(w, F, panels, c, lod, amp, hang = 0, light = 1, coarseOn
   });
   for (const a of list) {
     const [u0, u1, v0, v1] = a, dk = .2 * light, set = () => w.set(a.pal, a.sd);
-    if (a.lit) { const nx = 1, ny = Math.max(1, Math.round((v1 - v0) / 6)); w.set(ID.GLASS, a.sd).rooms(u1 - u0, (v1 - v0) / ny, 6, [ROOM.STUDIO, ROOM.HALL, ROOM.HOME, ROOM.LIBRARY][a.i & 3]); w.front(F, u0, u1, v0, v1, a.o, 1, 1, nx, ny); }
+    if (a.lit) { const nx = Math.max(1, Math.round((u1 - u0) / 5)), ny = Math.max(1, Math.round((v1 - v0) / 6)); w.set(ID.GLASS, a.sd).rooms((u1 - u0) / nx, (v1 - v0) / ny, 6, [ROOM.STUDIO, ROOM.HALL, ROOM.HOME, ROOM.LIBRARY][a.i & 3]); w.front(F, u0, u1, v0, v1, a.o, 1, 1, nx, ny); }
     else { const deep = light * (.5 + .5 * Math.min(1, a.o / Math.min(1.1, amp * .5))); set(); w.front(F, u0, u1, v0, v1, a.o, deep, deep); }   // fronts lying deep between their neighbours are dimmer
     set();
     steps(list, a, 0, (p, q, o) => w.sideU(F, u0, -1, p, q, o, a.o, .62 * light, dk));
@@ -72,7 +72,7 @@ export function openings(W0, H0, c, open) {
   const n = Math.max(1, Math.round(H0 / 22)), H = H0 / n;
   for (let i = 0; i < n; i++) {
     const v = i * H, w = Math.min(W0 - 1.4, r.range(5.5, 14)), h = Math.min(H - 1.4, r.range(6.5, 10));
-    if (w < 3 || h < 3.4 || !r.chance(.62)) { panels.push([0, W0, v, v + H]); continue; }
+    if (w < 3 || h < 3.4 || !r.chance(.74)) { panels.push([0, W0, v, v + H]); continue; }
     const u = r.range(.7, W0 - w - .7), y = v + r.range(.7, H - h - .7);
     hole(u, u + w, y, y + h, r.pick([ROOM.HALL, ROOM.HALL, ROOM.LIBRARY, ROOM.CAFE, ROOM.STUDIO, ROOM.HALL])); around(v, v + H);
   }

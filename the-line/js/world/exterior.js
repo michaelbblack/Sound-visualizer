@@ -36,6 +36,9 @@ export const views = [
   { id: 'dusk', group: 'At the edges', name: 'Shade roof at dusk', note: 'The first lamps behind 500 m of glass', X: 4718.5, y: 7.8, z: 699, yaw: -45, pitch: 9, hour: 18.0, fov: 62 },
 ];
 
+// those on foot stand on the ground, so that a change to the land cannot bury them
+for (const v of views) if (v.mode !== 'drone') v.y = landHeight(v.X, v.z);
+
 export async function create(ctx) {
   const maps = createMaps(ctx), land = createLand(ctx), wall = createWall(ctx), root = new THREE.Group();
   root.name = 'exterior'; root.add(land.root, wall.root); ctx.scene.add(root);

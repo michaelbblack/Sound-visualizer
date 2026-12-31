@@ -27,15 +27,22 @@ const head = /* glsl */`
     return smoothstep(30., 22., abs(p.z + uSunDir.z / uSunDir.y * (500. - p.y))); }
 `;
 const frag = /* glsl */`
+  #ifdef WISP
+    varying float vS;
+  #endif
   varying vec2 vQ; varying float vA; varying vec3 vP; varying float vLit; uniform vec3 uTint; uniform float uMote;
   void main(){
     float r = dot(vQ, vQ); if (r > 1.) discard;
-    float a = vA * (1. - r) * (1. - r); if (a < .002) discard;
+    float a = vA * (1. - r) * (1. - r);
+    #ifdef WISP
+      a *= 1.6 * smoothstep(.34, .72, .6 * lnNoise(vec2(vQ.x * 1.3 - vS, vQ.y * 3.4 + vS * 3.)) + .4 * lnNoise(vec2(vQ.x * 3.1 - vS * 1.7, vQ.y * 8. - vS)));   // torn along its length
+    #endif
+    if (a < .002) discard;
     vec3 col = uTint * (uSkyAmb * .45 + uSunColor * (.012 + .055 * vLit) + lnArt(vP) * vec3(.3, .22, .15));
     gl_FragColor = vec4(lnHaze(col, vP, distance(cameraPosition, vP)), a);
   }`;
 
-function layer(count, tint, body, extra = {}) {
+function layer(count, tint, body, extra = {}, defines = {}) {
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
   g.setIndex([0, 1, 2, 0, 2, 3]);
@@ -44,7 +51,7 @@ function layer(count, tint, body, extra = {}) {
   g.setAttribute('seed', new THREE.InstancedBufferAttribute(seed, 4)); g.instanceCount = count;
   const uniforms = { uAmt: { value: 0 }, uCam: { value: new THREE.Vector3() }, uOff: { value: new THREE.Vector3() },
     uVel: { value: new THREE.Vector3(1, 0, 0) }, uTint: { value: new THREE.Color(...tint) }, uMote: { value: 0 }, ...extra };
-  const m = shaderMaterial({ uniforms, vertexShader: head + body, fragmentShader: frag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  const m = shaderMaterial({ defines, uniforms, vertexShader: head + body, fragmentShader: frag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = 20; mesh.raycast = () => {};
   return { mesh, u: m.uniforms };
 }
@@ -103,22 +110,19 @@ const STREAM = /* glsl */`
     quad(c, a, len, .12 + .35 * seed.y);
   }`;
 
-// cooling nozzles: in the planting on the floor and under the lips of the first two decks
+// cooling nozzles under the lips of the first three decks: thin torn veils that sink out over the open canyon,
+// where they meet no wall or floor, and are gone within a few metres. The forest needs none: its mist is in the haze.
 const MIST = /* glsl */`
-  uniform float uStep, uFrom;
+  uniform float uStep, uFrom; varying float vS;
   void main(){
-    float L = uStep * 16.;
-    float n = floor(seed.x * 16.), side = seed.z < .5 ? -1. : 1.;
-    float row = floor(fract(seed.w * 5.17) * 4.);                 // 0,1 floor; 2 deck 1; 3 deck 2
+    float L = uStep * 16., n = floor(seed.x * 16.), side = seed.z < .5 ? -1. : 1., row = floor(fract(seed.w * 5.17) * 3.);
     float x = cameraPosition.x + mod(n * uStep + 3. + row * 2.1 - uCam.x, L) - L * .5;
-    float age = fract(seed.y + uTime * (.11 + .03 * fract(seed.x * 9.)));
-    vec3 c = row < 2. ? vec3(x, 2.6 + 1.2 * age - 2.2 * age * age, side * (row < 1. ? 17. : 24.))
-                      : vec3(x, (row - 1.) * 100. - 17. - 9. * age, side * 25.4);
-    c += vec3(uVel.x * age * 1.5 + (fract(seed.z * 13.) - .5) * age * 2.5, 0., uVel.z * age - side * age * 1.6);
-    float d = distance(c, cameraPosition), size = .6 + 3.2 * age;
-    vLit = slotSun(c);
-    vA = uAmt * .13 * smoothstep(0., .25, age) * (1. - age) * step(uFrom, x + uOriginX) * smoothstep(size, size * 4., d) * (1. - smoothstep(70., 130., d));
-    quad(c, vec3(1., 0., 0.), size, size);
+    float age = fract(seed.y + uTime * (.09 + .03 * fract(seed.x * 9.)));
+    vec3 c = vec3(x + uVel.x * age * 2. + (fract(seed.z * 13.) - .5) * age * 2.5, row * 100. + 83. - 6.5 * age, side * (24.6 - 3.2 * age));
+    float d = distance(c, cameraPosition);
+    vLit = slotSun(c); vS = seed.w * 40. + uTime * .12;
+    vA = uAmt * .10 * smoothstep(0., .2, age) * (1. - age) * (1. - age) * step(uFrom, x + uOriginX) * smoothstep(4., 14., d) * (1. - smoothstep(70., 130., d));
+    quad(c, normalize(vec3(uVel.x * .5 + (fract(seed.z * 13.) - .5), -2.2, -side * .9)), 1.1 + 2.2 * age, .35 + 1.1 * age);
   }`;
 
 // Air in front of the outer wall, drawn on a plane just off the glass. On the side away from
@@ -164,7 +168,7 @@ export function createFx(ctx) {
   const grains = layer(n(4200), [1.05, .74, .44], GRAINS);
   const veil = layer(n(2400), [1.25, .82, .45], VEIL, { uSide: { value: 1 } });
   const stream = layer(n(1300), [.95, .66, .38], STREAM, { uRoof: { value: 0 } });
-  const mist = layer(n(900), [1.15, 1.2, 1.25], MIST, { uStep: { value: NOZZLE }, uFrom: { value: MIST_FROM } });
+  const mist = layer(n(600), [1.0, 1.05, 1.1], MIST, { uStep: { value: NOZZLE }, uFrom: { value: MIST_FROM } }, { WISP: 1 });
 
   // dust pall over the sky dome: thick at the horizon, thinner overhead
   const pall = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), shaderMaterial({

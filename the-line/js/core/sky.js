@@ -36,6 +36,7 @@ void main(){ float ph=(vUv.x-.5)*6.2831853, th=(vUv.y-.5)*3.1415927; vec3 d=vec3
   float low=smoothstep(.32,.09,uSun.y)*smoothstep(-.16,-.02,uSun.y);
   if(low>0.&&d.y>-.02){ float l=dot(c,vec3(.25,.6,.15)), away=.5-.5*dot(normalize(d.xz+1e-5),normalize(uSun.xz+1e-5)), y=max(d.y,0.);
     c=mix(c,l*vec3(1.04,.97,1.11),.74*low*smoothstep(-.02,.3,d.y)*smoothstep(-.05,.55,away)); c+=l*low*smoothstep(.15,.9,away)*smoothstep(.02,.16,y)*smoothstep(.52,.2,y)*vec3(.34,.10,.20); }
+  if(low>0.) c*=1.-.27*low*smoothstep(.30,.0,abs(d.y))*(.5-.5*dot(normalize(d.xz+1e-5),normalize(uSun.xz+1e-5)));   // the far horizon is already in evening air
   c+=uNightSky*vec3(.010,.013,.022)*(1.+1.5*exp(-max(d.y,0.)*5.));
   gl_FragColor=vec4(c,1.); }`;
 
@@ -100,7 +101,7 @@ export function createSky(renderer, scene) {
   const buf = new Uint16Array(4), envSun = new THREE.Vector3(9, 9, 9); const gl = renderer.getContext(); let asked = 0, got = 0, readAt = 99;
   function T(el) {                              // rough direct-beam transmittance by elevation
     const s = Math.max(Math.sin(el), 0), am = 1 / (s + .0277 * Math.exp(-13.3 * s) + 0.004);
-    return new THREE.Color(Math.exp(-.082 * am), Math.exp(-.135 * am), Math.exp(-.29 * am));
+    return new THREE.Color(Math.exp(-.085 * am), Math.exp(-.122 * am), Math.exp(-.205 * am));
   }
   function set(hour, day = state.day) {
     state.hour = ((hour % 24) + 24) % 24; state.day = day;

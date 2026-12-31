@@ -12,6 +12,7 @@
 // wall (km 55 on), the outcrop at km 6-10, the crescent lagoon and its islet
 // beside the west end, and the range on the far side of the water.
 import * as THREE from 'three';
+import { rng } from '../core/rng.js';
 
 /** Elevation above sea every kilometre from the coast, metres. */
 export const PROFILE = [18, 43, 32, 21, 18, 41, 11, 17, 10, 12, 18, 18, 25, 24, 23, 25, 20, 26, 33, 26, 24, 23, 23, 23, 17, 19, 24, 21, 24, 26, 20, 22, 21, 27, 27, 26, 29, 24, 21, 7, 8, 8, 6, 33, 34, 40, 51, 64, 66, 81, 93, 98, 130, 131, 116, 97, 98, 85, 91, 105, 116, 130, 126, 117, 170, 166, 173, 179, 200, 169, 156, 175, 184, 219, 235, 211, 214, 216, 204, 204, 205, 211, 225, 231, 275, 255, 254, 311, 454, 455, 343, 359, 361, 316, 334, 345, 359, 406, 437, 419, 450, 470, 454, 413, 425, 440, 453, 470, 522, 509, 550, 537, 592, 618, 678, 727, 806, 987, 1217, 1079, 1254, 1300, 1169, 1128, 1094, 1116, 1085, 1053, 1062, 1094, 1052, 1061, 1057, 1067, 1124, 1076, 1086, 1097, 1104, 1111, 1130, 1145, 1159, 1200, 1149, 1132, 1120, 1108, 1104, 1102, 1102, 1113, 1135, 1157, 1138, 1144, 1161, 1174, 1230, 1256, 1255, 1240, 1242, 1234, 1293, 1186, 1189, 1302, 1309, 1198, 1151];
@@ -40,8 +41,32 @@ const table = new Float32Array(KMS * 2 * 4);
 }
 export const geoTable = new THREE.DataTexture(table, KMS, 2, THREE.RGBAFormat, THREE.FloatType); geoTable.needsUpdate = true;
 
+// The drainage lattice: 128 rows down the fall of the land by 128 across, repeating. Rows run west-south-west, to the sea.
+const WU = 115, WV = 92, DIR = [-.84, .5426];
+const net = new Float32Array(128 * 128 * 4);
+{
+  const r = rng(4099), at = (i, j) => (j * 128 + i) * 4;
+  for (let j = 0; j < 128; j++) for (let i = 0; i < 128; i++) net.set([r() < .5 ? 0 : 1, 1, (r() - .5) * .62, (r() - .5) * .62], at(i, j));
+  // area drained: swept twice round the lattice, row by row, keeping a little less than all of it so that it settles
+  for (let n = 0; n < 256; n++) {
+    const i = n & 127, a = new Float32Array(128).fill(1);
+    if (n) for (let j = 0; j < 128; j++) a[(j - 1 + ((i - 1) & 1) + net[at((i - 1) & 127, j)]) & 127] += net[at((i - 1) & 127, j) + 1] * .965;
+    for (let j = 0; j < 128; j++) net[at(i, j) + 1] = a[j];
+  }
+}
+export const netTable = new THREE.DataTexture(net, 128, 128, THREE.RGBAFormat, THREE.FloatType); netTable.needsUpdate = true;
+
+// smoothstep that is also defined when the edges run downwards, which the built-in is not on every GPU
+export const STEP_GLSL = /* glsl */`
+#ifndef SSTEP
+#define SSTEP
+float sstep(float a,float b,float x){ float t=clamp((x-a)/(b-a),0.,1.); return t*t*(3.-2.*t); }
+vec2 sstep(float a,float b,vec2 x){ vec2 t=clamp((x-a)/(b-a),0.,1.); return t*t*(3.-2.*t); }
+#endif
+`;
+
 /** GLSL: vec4 geoRow(X,row) and vec2 landHeight(X,z) = (height, rock 0..1). X is absolute. Needs `uniform sampler2D tGeo`. */
-export const GEO_GLSL = /* glsl */`
+export const GEO_GLSL = STEP_GLSL + /* glsl */`
 uniform highp sampler2D tGeo;
 vec4 geoRow(float X,int row){ float k=clamp(X/1000.+${-KM0}.,0.,${KMS - 1.001}); int i=int(k); return mix(texelFetch(tGeo,ivec2(i,row),0),texelFetch(tGeo,ivec2(i+1,row),0),k-float(i)); }
 float gHash(ivec2 p){ uint h=uint(p.x)*374761393u+uint(p.y)*668265263u; h=(h^(h>>13))*1274126177u; h^=h>>16; return float(h&0xffffffu)/16777215.; }
@@ -79,12 +104,30 @@ float gCrag(vec2 P,int oct){
   float b=gCrest(vec2(.8*w.x-.6*w.y,.6*w.x+.8*w.y)/92.+5.); h+=28.*pow(b,1.5)*(.35+.65*a); if(oct<7) return h;
   float c=gBlock(vec2(.6*w.x+.8*w.y,-.8*w.x+.6*w.y)/33.+11.); h+=46.*c*c*c*(.35+.65*a); if(oct<8) return h;
   return h+13.*pow(gBlock(vec2(.8*w.x+.6*w.y,-.6*w.x+.8*w.y)/13.+3.),2.)*(.4+.6*c); }
-// water courses of the plain: x bed of the main braids, y bed of the side channels, z nearness to a main one, all 0..1
-vec3 gChan(vec2 p){ float w=gNoise(p/75.+13.)-.5;
-  float a=abs(2.*gNoise(vec2(p.x/300.+w*.45,p.y/58.+w*1.1)+3.7)-1.), b=abs(2.*gNoise(vec2(p.x/105.-w*.5,p.y/24.+w*1.2)+9.1)-1.);
-  float A=smoothstep(.17,.10,a); return vec3(A,smoothstep(.17,.05,b)*smoothstep(.9,.4,a)*(1.-A),smoothstep(.62,.16,a)); }
-// wider drainage lines that gather on the open ground farther out
-float gDrain(vec2 p){ return smoothstep(.80,1.,gCrest((p+(vec2(gNoise(p/190.),gNoise(p/190.+9.))-.5)*210.)/430.+2.2)); }
+// Water courses of the plain. A lattice of junctions, each draining to one of the two below it, so that rills join
+// into wadis that widen as they gather and never loop or cross; warped so that nothing runs straight.
+uniform highp sampler2D tNet;                     // per junction: which way it drains, area drained, jitter
+const float WU=${WU.toFixed(1)}, WV=${WV.toFixed(1)};
+vec2 wNode(int i,int j,vec4 n){ return vec2((float(i)+.5+n.z)*WU,(float(j)+.5*float(i&1)+n.w)*WV); }
+float wHalf(float area){ return min(31.,1.5*pow(area,.6)); }
+// (pale bed, dark threads, damp banks, depth of the cut in metres); fp: the finest thing to resolve, metres
+vec4 wadi(vec2 p,float fp){
+  vec2 q=p+(vec2(gNoise(p/310.),gNoise(p/310.+17.))-.5)*190.+(vec2(gNoise(p/83.+31.),gNoise(p/83.+5.))-.5)*54.+(vec2(gNoise(p/21.+2.),gNoise(p/21.+47.))-.5)*11.;
+  vec2 r=vec2(dot(q,vec2(${DIR[0]},${DIR[1]})),dot(q,vec2(${(-DIR[1])},${DIR[0]})));
+  float ru=gNoise(p/470.+3.);                                        // rills come and go; the trunks do not
+  int i0=int(floor(r.x/WU)); float bed=0., th=0., bank=0., cut=0.;
+  for(int i=i0-1;i<=i0;i++){ int j0=int(floor(r.y/WV-.5*float(i&1)+.5));
+    for(int j=j0-1;j<=j0+1;j++){ vec4 n=texelFetch(tNet,ivec2(i&127,j&127),0); int jb=j-1+(i&1)+int(n.x+.5); vec4 m=texelFetch(tNet,ivec2((i+1)&127,jb&127),0);
+      vec2 a=wNode(i,j,n), ab=wNode(i+1,jb,m)-a; float h=clamp(dot(r-a,ab)/dot(ab,ab),0.,1.), d=length(r-a-ab*h);
+      float wa=wHalf(n.y), w=wa+(min(wHalf(m.y),wa*1.3+1.)-wa)*h; w*=.72+.56*gNoise(p/61.+9.); if(d>w*2.6+16.) continue;
+      float on=max(smoothstep(.30,.62,ru+.06*n.y-.12),smoothstep(5.,12.,n.y)); if(on<=0.) continue;
+      float soft=max(w*.5,fp*.7), cov=(1.-smoothstep(w-soft,w+soft,d))*min(1.,2.2*w/fp)*on, wide=smoothstep(3.,9.,w);
+      bed=max(bed,cov*mix(.35,1.,wide));
+      float t1=abs(gNoise(vec2(r.x/74.,(r.y+gNoise(r/37.)*16.)/(5.+w*.34)))-.5);        // braided threads that part and join in a wide bed
+      th=max(th,cov*mix(.85,1.-smoothstep(.025,.11,t1),wide));
+      bank=max(bank,(1.-smoothstep(w*1.15+4.,w*2.2+15.,d))*on*smoothstep(2.,6.,w+fp*.1));
+      cut=max(cut,(1.-smoothstep(w*.55,w*1.5+2.5,d))*min(1.7,.35+w*.07)*on*min(1.,2.*w/fp)); } }
+  return vec4(bed,th,bank,cut); }
 vec2 landHeight(float X,float z,int oct){
   vec4 a=geoRow(X,0), b=geoRow(X,1); float az=abs(z);
   float s=shoreDist(X,z,a.z);
@@ -126,12 +169,12 @@ vec2 landHeight(float X,float z,int oct){
     float n=k*smoothstep(0.,70.,e-30.*gNoise(P/30.)-12.*gNoise(P/9.)); h+=k*hr; rock=max(rock,n); cr=n*smoothstep(-20.,170.,e); }
   // the coast: low, sculpted red knolls with gullies running to the shore
   float co=smoothstep(8200.,6200.,X)*smoothstep(-9000.,-7000.,X)*smoothstep(300.,620.,az)*smoothstep(15.,240.,s);
-  if(co>0.){ float kn=max(gFbm(P/540.+2.7,min(oct,5))-.37,0.)*88., gu=gCrest((P+(vec2(gNoise(P/170.),gNoise(P/170.+3.))-.5)*190.)/260.+1.7);
-    h+=co*(kn-min(kn*.5,8.)*gu+(oct>5?1.6*gCrest(P/38.):0.)); }
+  if(co>0.){ float kn=max(gFbm(P/540.+2.7,min(oct,5))-.37,0.)*88., gu=gRidge((P+(vec2(gNoise(P/170.),gNoise(P/170.+3.))-.5)*190.)/230.+1.7,min(oct,5));
+    h+=co*(kn+min(kn*.4,7.)*(gu-.55)+(oct>5?(gFbm(P/34.,3)-.5)*1.7:0.)); }
   // braids cut into the plain, and creeks where they reach the tide
   float dry=(1.-smoothstep(.0,.4,rock))*(1.-a.w)*smoothstep(12.,70.,s);
-  if(dry>0.&&az>142.){ if(oct>6&&az<860.){ vec3 c=gChan(P); h-=dry*(1.-.75*fan)*smoothstep(142.,165.,az)*smoothstep(860.,700.,az)*((1.05*c.x+.38*c.y)*mix(1.,1.9,co)-.34*(1.-c.x)*(gNoise(P/19.)-.3)); }
-    if(az>380.){ float d2=gDrain(P); h-=dry*smoothstep(380.,700.,az)*3.4*d2*d2; } }
+  if(dry>0.&&az>142.&&oct>5){ vec4 c=wadi(P,oct>7?2.:oct>6?16.:64.); float k=dry*(1.-.75*fan)*smoothstep(142.,165.,az);
+    h-=min(k*(c.w+.25*c.y+co*2.2*c.z*c.z),max(h-(${(SEA_Y + .9).toFixed(1)}),0.)); h+=k*.34*(1.-c.x)*(gNoise(P/19.)-.3); }      // on the coast the courses sit in little valleys
   // the far side of the water
   if(X<-24000.){ float f=smoothstep(0.,5200.,-26000.-X+(gFbm(vec2(z/5200.,1.5),4)-.5)*7000.); h+=f*(160.+1700.*gRidge(P/7000.+3.,min(oct,6))); rock=max(rock,f); }
   cr=max(cr,rock*smoothstep(.02,.2,m)*.8*step(-20000.,X));
@@ -173,13 +216,31 @@ function crag(x, z) {
   const a = crest(u / 220, v / 220), b = crest((.8 * u - .6 * v) / 92 + 5, (.6 * u + .8 * v) / 92 + 5), c = block((.6 * u + .8 * v) / 33 + 11, (-.8 * u + .6 * v) / 33 + 11);
   return 52 * a ** 1.5 + 28 * b ** 1.5 * (.35 + .65 * a) + 46 * c * c * c * (.35 + .65 * a) + 13 * block((.8 * u + .6 * v) / 13 + 3, (-.6 * u + .8 * v) / 13 + 3) ** 2 * (.4 + .6 * c);
 }
-const chan = [0, 0, 0];
-/** Water courses of the plain at absolute X, z: [main bed, side channel, nearness to a main one]. The array is reused. */
-export function channels(x, z) {
-  const w = noise(x / 75 + 13, z / 75 + 13) - .5, a = Math.abs(2 * noise(x / 300 + w * .45 + 3.7, z / 58 + w * 1.1 + 3.7) - 1), b = Math.abs(2 * noise(x / 105 - w * .5 + 9.1, z / 24 + w * 1.2 + 9.1) - 1), A = 1 - ss(.10, .17, a);
-  chan[0] = A; chan[1] = (1 - ss(.05, .17, b)) * (1 - ss(.4, .9, a)) * (1 - A); chan[2] = 1 - ss(.16, .62, a); return chan;
+const chan = [0, 0, 0, 0], cell = (i, j) => (((j & 127) * 128) + (i & 127)) * 4, wHalf = a => Math.min(31, 1.5 * a ** .6);
+/** Water courses of the plain at absolute X, z: [pale bed, dark threads, damp banks, depth of cut]; the same sums as wadi() in GLSL. The array is reused. */
+export function channels(x, z, fp = 2) {
+  const qx = x + (noise(x / 310, z / 310) - .5) * 190 + (noise(x / 83 + 31, z / 83 + 31) - .5) * 54 + (noise(x / 21 + 2, z / 21 + 2) - .5) * 11;
+  const qz = z + (noise(x / 310 + 17, z / 310 + 17) - .5) * 190 + (noise(x / 83 + 5, z / 83 + 5) - .5) * 54 + (noise(x / 21 + 47, z / 21 + 47) - .5) * 11;
+  const u = qx * DIR[0] + qz * DIR[1], v = -qx * DIR[1] + qz * DIR[0], ru = noise(x / 470 + 3, z / 470 + 3), wn = .72 + .56 * noise(x / 61 + 9, z / 61 + 9), i0 = Math.floor(u / WU);
+  let bed = 0, th = 0, bank = 0, cut = 0;
+  for (let i = i0 - 1; i <= i0; i++) {
+    const j0 = Math.floor(v / WV - .5 * (i & 1) + .5);
+    for (let j = j0 - 1; j <= j0 + 1; j++) {
+      const n = cell(i, j), jb = j - 1 + (i & 1) + net[n], m = cell(i + 1, jb), A = net[n + 1];
+      const ax = (i + .5 + net[n + 2]) * WU, ay = (j + .5 * (i & 1) + net[n + 3]) * WV, bx = (i + 1.5 + net[m + 2]) * WU - ax, by = (jb + .5 * ((i + 1) & 1) + net[m + 3]) * WV - ay;
+      const h = Math.max(0, Math.min(1, ((u - ax) * bx + (v - ay) * by) / (bx * bx + by * by))), d = Math.hypot(u - ax - bx * h, v - ay - by * h);
+      const wa = wHalf(A), w = (wa + (Math.min(wHalf(net[m + 1]), wa * 1.3 + 1) - wa) * h) * wn; if (d > w * 2.6 + 16) continue;
+      const on = Math.max(ss(.30, .62, ru + .06 * A - .12), ss(5, 12, A)); if (on <= 0) continue;
+      const soft = Math.max(w * .5, fp * .7), cov = (1 - ss(w - soft, w + soft, d)) * Math.min(1, 2.2 * w / fp) * on, wide = ss(3, 9, w);
+      bed = Math.max(bed, cov * mix(.35, 1, wide));
+      const t1 = Math.abs(noise(u / 74, (v + noise(u / 37, v / 37) * 16) / (5 + w * .34)) - .5);
+      th = Math.max(th, cov * mix(.85, 1 - ss(.025, .11, t1), wide));
+      bank = Math.max(bank, (1 - ss(w * 1.15 + 4, w * 2.2 + 15, d)) * on * ss(2, 6, w + fp * .1));
+      cut = Math.max(cut, (1 - ss(w * .55, w * 1.5 + 2.5, d)) * Math.min(1.7, .35 + w * .07) * on * Math.min(1, 2 * w / fp));
+    }
+  }
+  chan[0] = bed; chan[1] = th; chan[2] = bank; chan[3] = cut; return chan;
 }
-const drain = (x, z) => ss(.80, 1, crest((x + (noise(x / 190, z / 190) - .5) * 210) / 430 + 2.2, (z + (noise(x / 190 + 9, z / 190 + 9) - .5) * 210) / 430 + 2.2));
 const outcrop = (X, z) => ss(5500, 6300, X) * (1 - ss(9200, 10400, X)) * (z >= 0 ? 1 : 0);
 const edgeOf = (X, z, out) => { const sd = z > 0 ? 3.5 : 9.5; return Math.abs(z) - (400 + (noise(X / 760, sd) - .5) * 330 + (noise(X / 240, sd + 4) - .5) * 110 + out * 330); };
 /** Metres beyond the foot of the crags that crowd the wall (negative: still on the plain); -1e4 where there are none. */
@@ -214,13 +275,13 @@ export function landHeight(X, z) {
   }
   const co = (1 - ss(6200, 8200, X)) * ss(-9000, -7000, X) * ss(300, 620, az) * ss(15, 240, s);
   if (co > 0) {
-    const kn = Math.max(fbm(X / 540 + 2.7, z / 540 + 2.7, 5) - .37, 0) * 88, gu = crest((X + (noise(X / 170, z / 170) - .5) * 190) / 260 + 1.7, (z + (noise(X / 170 + 3, z / 170 + 3) - .5) * 190) / 260 + 1.7);
-    h += co * (kn - Math.min(kn * .5, 8) * gu + 1.6 * crest(X / 38, z / 38));
+    const kn = Math.max(fbm(X / 540 + 2.7, z / 540 + 2.7, 5) - .37, 0) * 88, gu = ridge((X + (noise(X / 170, z / 170) - .5) * 190) / 230 + 1.7, (z + (noise(X / 170 + 3, z / 170 + 3) - .5) * 190) / 230 + 1.7, 5);
+    h += co * (kn + Math.min(kn * .4, 7) * (gu - .55) + (fbm(X / 34, z / 34, 3) - .5) * 1.7);
   }
   const dry = (1 - ss(0, .4, rock)) * (1 - A[3]) * ss(12, 70, s);
   if (dry > 0 && az > 142) {
-    if (az < 860) { const c = channels(X, z); h -= dry * (1 - .75 * fan) * ss(142, 165, az) * (1 - ss(700, 860, az)) * ((1.05 * c[0] + .38 * c[1]) * mix(1, 1.9, co) - .34 * (1 - c[0]) * (noise(X / 19, z / 19) - .3)); }
-    if (az > 380) h -= dry * ss(380, 700, az) * 3.4 * drain(X, z) ** 2;
+    const c = channels(X, z), k = dry * (1 - .75 * fan) * ss(142, 165, az);
+    h -= Math.min(k * (c[3] + .25 * c[1] + co * 2.2 * c[2] * c[2]), Math.max(h - SEA_Y - .9, 0)); h += k * .34 * (1 - c[0]) * (noise(X / 19, z / 19) - .3);
   }
   if (X < -24000) { const f = ss(0, 5200, farShore(X, z)); h += f * (160 + 1700 * ridge(X / 7000 + 3, z / 7000 + 3, 6)); rock = Math.max(rock, f); }
   cr = Math.max(cr, X >= -20000 ? rock * ss(.02, .2, m) * .8 : 0);

@@ -9,14 +9,16 @@ import { rng } from '../core/rng.js';
 
 export const CARS = 8, CAR = 25, DOOR_X = 8.2, DOOR_W = 1.5;
 const LOW = [[1.05, -.62], [1.52, -.55], [1.66, -.25], [1.70, .2], [1.70, .85]], HIGH = [[1.665, 1.95], [1.64, 2.12], [1.50, 2.55], [1.18, 2.84], [.6, 2.98], [0, 3.02]];
-const HULL = [.74, .735, .72], BAND = [.018, .018, .02], WAIST = [.30, .17, .09];
+const HULL = [.74, .735, .72], BAND = [.018, .018, .02], SEAT = [.27, .235, .20];
 const flip = l => l.map(([z, y]) => [-z, y]).reverse();
 
 function shell() {                                       // one car's outside, minus door leaves
   const m = new Mesher(), doors = [-DOOR_X, DOOR_X], H = CAR / 2 - .12;
   const edges = [-H, ...doors.flatMap(d => [d - DOOR_W / 2, d + DOOR_W / 2]), H];
   const up = (mt, l, a, b, col, step) => { m.alongX(mt, l, a, b, col, step, true); m.alongX(mt, flip(l), a, b, col, step, true); };
-  for (let i = 0; i < 6; i += 2) { const a = edges[i], b = edges[i + 1]; up('gloss', LOW.slice(0, 4), a, b, HULL, 4); up('metal', LOW.slice(3), a, b, C.bronze, 40);
+  for (let i = 0; i < 6; i += 2) { const a = edges[i], b = edges[i + 1]; up('gloss', LOW.slice(0, 4), a, b, HULL, 4); up('gloss', [[1.70, .2], [1.70, .66]], a, b, HULL, 4); up('metal', [[1.703, .66], [1.703, .76]], a, b, C.bronze, 40); up('gloss', [[1.70, .76], [1.70, .85]], a, b, BAND);
+    // panel joints and the dark seal round each doorway
+    for (let x = a + 2; x < b - 1; x += 2.6) up('matte', [[1.665, -.25], [1.704, .2], [1.704, .66]], x - .012, x + .012, C.dark); for (const x of [a, b]) if (Math.abs(x) < H - .1) up('matte', [[1.665, -.25], [1.706, .2], [1.706, .85]], x - .035, x + .035, C.dark);
     // window band: black posts between panes 1.9 m wide
     const n = Math.max(1, Math.round((b - a - .3) / 2.0)), w = (b - a) / n;
     for (let k = 0; k <= n; k++) { const x = a + k * w, e = k === 0 || k === n ? .22 : .10; const p = Math.max(a, x - e), q = Math.min(b, x + e); up('gloss', [[1.70, .85], [1.665, 1.95]], p, q, BAND); }
@@ -44,7 +46,7 @@ function noseMesh() {
 function leaf() {                                        // half a door, x from 0 to .75, facing +z
   const m = new Mesher(), a = 0, b = DOOR_W / 2, z = 1.69;
   m.box('gloss', a, b, -.02, .85, z - .05, z, HULL); m.box('gloss', a, a + .09, .85, 1.95, z - .05, z - .01, BAND); m.box('gloss', b - .09, b, .85, 1.95, z - .05, z - .01, BAND); m.box('gloss', a, b, 1.95, 2.08, z - .06, z - .01, BAND);
-  m.quad('glass', [a + .09, .85, z - .02], [b - .09, .85, z - .02], [b - .09, 1.95, z - .02], [a + .09, 1.95, z - .02], [.10, .02, 0]); m.box('metal', a, b, .80, .84, z, z + .008, C.bronze); return m;
+  m.quad('glass', [a + .09, .85, z - .02], [b - .09, .85, z - .02], [b - .09, 1.95, z - .02], [a + .09, 1.95, z - .02], [.10, .02, 0]); m.box('metal', a, b, .66, .76, z, z + .008, C.bronze); m.box('matte', a, a + .014, 0, .85, z, z + .01, C.dark); m.box('metal', a + .11, a + .14, .95, 1.55, z, z + .03, C.steel); return m;
 }
 function leafIn() { const m = new Mesher(), b = DOOR_W / 2, z = 1.632; m.quad('matte', [b, .0, z], [0, .0, z], [0, .85, z], [b, .85, z], C.cream); for (const [x0, x1, y0, y1] of [[0, .09, .85, 1.95], [b - .09, b, .85, 1.95], [0, b, 1.95, 2.08]]) m.quad('matte', [x1, y0, z], [x0, y0, z], [x0, y1, z], [x1, y1, z], C.cream); m.box('metal', b - .16, b - .13, .7, 1.7, z - .05, z - .02, C.bronze); return m; }
 const ROWS = [...Array.from({ length: 13 }, (_, i) => -6.0 + i), 10.0, 10.95, 11.85, -10.0, -10.95, -11.85];
@@ -53,7 +55,7 @@ function seat(m, x, z, dir, fine) {
   const f = p => (dir > 0 ? p : p.slice().reverse()).map(([a, b]) => [x + a * dir, b]);
   const w = .232, back = f([[-.36, .30], [-.24, .30], [-.20, .46], [-.27, .80], [-.31, 1.02], [-.33, 1.20], [-.39, 1.21], [-.43, 1.02], [-.42, .7]]);
   const cush = f([[-.24, .30], [.20, .31], [.24, .36], [.22, .43], [-.02, .455], [-.22, .43]]), head = f([[-.31, 1.0], [-.265, 1.03], [-.275, 1.17], [-.33, 1.215]]);
-  m.alongZ('fabric', back, z - w, z + w, C.clay); m.alongZ('fabric', cush, z - w, z + w, C.clay);
+  m.alongZ('fabric', back, z - w, z + w, SEAT); m.alongZ('fabric', cush, z - w, z + w, SEAT);
   if (!fine) return; m.alongZ('fabric', head, z - .15, z + .15, C.cream); m.alongZ('fabric', f([[-.44, .55], [-.43, .55], [-.45, 1.1], [-.46, 1.1]]), z - .2, z + .2, C.navy);
 }
 function interior(fine) {

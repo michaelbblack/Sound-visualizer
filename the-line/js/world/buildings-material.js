@@ -20,15 +20,17 @@ float bRough, bMetal; vec3 bEmit, bBump; float bGlass;
 float bH(vec2 p, float s){ return lnHash(p + vec2(s * 1.37 + 3.1, s * 2.71 + mod(vBay, 97.) * 5.3)); }
 // anti-aliased line: d distance to its centre, w half width, f pixel footprint
 float bLine(float d, float w, float f){ return (1. - smoothstep(w - f * .5, w + f, d)) * min(1., (2. * w + f * .2) / (f + 1e-4)); }
+float ph0(float k){ return fract(k * .37); }
+vec3 bPane;                                    // window light found by bClad where it draws a glazed cuboid
 float bSeam(float x, float p, float w, float f){ return bLine(abs(fract(x / p + .5) - .5) * p, w, f); }
 vec3 bPalette(float id, float sd){
   float t = fract(sd * .6180339), u = fract(sd * .7548777);
   vec3 c = vec3(.50, .54, .59);                                              // pale steel
-  if (id < .5) c = mix(vec3(.60, .635, .665), vec3(.80, .81, .815), t);
-  else if (id < 1.5) c = mix(vec3(.15, .175, .20), vec3(.30, .335, .37), t);  // dark, slightly blued steel
-  else if (id < 2.5) c = mix(vec3(.165, .122, .092), vec3(.33, .24, .172), t);  // weathered bronze to copper
+  if (id < .5) c = mix(vec3(.64, .67, .69), vec3(.84, .845, .84), t);
+  else if (id < 1.5) c = t < .64 ? mix(vec3(.46, .50, .535), vec3(.62, .65, .67), u) : mix(vec3(.17, .195, .22), vec3(.31, .345, .38), u);  // blued steel, two in five of it dark
+  else if (id < 2.5) c = t < .38 ? mix(vec3(.55, .46, .355), vec3(.68, .59, .47), u) : mix(vec3(.25, .165, .108), vec3(.44, .30, .195), u);  // weathered bronze to copper, some champagne
   else if (id < 3.5) c = mix(vec3(.74, .70, .63), vec3(.86, .84, .80), t);   // pale stone
-  else if (id < 4.5) c = mix(vec3(.45, .36, .26), vec3(.60, .51, .39), t);   // warm concrete
+  else if (id < 4.5) c = mix(vec3(.50, .415, .315), vec3(.64, .56, .445), t);   // warm concrete
   else if (id < 5.5) c = mix(vec3(.30, .18, .11), vec3(.42, .28, .18), t);   // terracotta boards
   return c * (.88 + .24 * u); }
 // orthogonal maze of incised joints; returns coverage, and the slope towards the joint
@@ -37,7 +39,7 @@ float bMaze(vec2 m, float p, float s, float f, out vec2 g){
   if (bH(c, s) > .52) { if (p - e.x < d) { d = p - e.x; g = vec2(1., 0.); } } else if (p - e.y < d) { d = p - e.y; g = vec2(0., 1.); }
   if (bH(c - vec2(1., 0.), s) > .52 && e.x < d) { d = e.x; g = vec2(-1., 0.); }
   if (bH(c - vec2(0., 1.), s) <= .52 && e.y < d) { d = e.y; g = vec2(0., -1.); }
-  g *= smoothstep(.045, .015, d) * smoothstep(.04, .012, f);
+  g *= (1.-smoothstep(.015,.045,d)) * (1.-smoothstep(.012,.04,f));
   return bLine(d, .013, f); }
 /* The small cuboids of buildings-relief.js drawn on a flat face, for distances and heights where they are not built.
    up: 1 upright, 2 lying. Returns brightness; tilt is each front's own slight lean. */
@@ -46,7 +48,7 @@ float bCuboids(vec2 m, float up, float s, float f, out vec2 tilt, out float id){
   vec2 col = vec2(c * 2. + left, 7.); float L = mix(5., 13., bH(col, s)), y = m.y / L + bH(col, s + 1.) * 9., r = floor(y), v = (y - r) * L;
   id = bH(vec2(col.x, r), s + 2.); float d = id * id * 2.2, d2 = fract(id * 37.7), a = fract(id * 91.3); tilt = (vec2(d2, a) - .5) * .09;
   // shade in the steps: wide where this front lies deep, a thin dark edge where it stands proud
-  float q = .10 + (2.2 - d) * .27, sh = max(smoothstep(q + f, q * .35, e), smoothstep(q * 1.3 + f, q * .4, L - v)) * min(1., q * 1.6 / (f + .01));
+  float q = .10 + (2.2 - d) * .27, sh = max((1.-smoothstep(q * .35,q + f,e)), (1.-smoothstep(q * .4,q * 1.3 + f,L - v))) * min(1., q * 1.6 / (f + .01));
   float hi = bLine(min(w - e, v), .05, f) * step(.6, d);
   return (.56 + .50 * smoothstep(0., 1.3, d)) * (1. - .80 * sh) * (1. + .35 * hi); }
 /* What sheet metal reflects inside the canyon: a soft gradient from the shaded floor to the sky slot, bright along the
@@ -55,12 +57,15 @@ vec3 bSheen(vec3 p, vec3 r, float rough){
   float az = abs(p.z), dir = r.z < 0. ? -1. : 1.; bool outw = dir * p.z > 38.; float rz = max(abs(r.z), .12 + rough * .45);
   float t = clamp((outw ? max(97.5 - az, 0.) : 36. + az) / rz, 1., 320.), hy = p.y + r.y * t, soft = 8. + rough * 110., esc = smoothstep(500. - soft, 500. + soft * .35, hy);
   vec3 sky = mix(uSkyAmb, vec3(dot(uSkyAmb, vec3(.3, .5, .2))), .6), g = lnGlow(clamp(hy, 0., 500.)), w = g * (.62 + 1.3 * pow(abs(r.x), 3.)) + uSunColor * abs(uSunDir.z) * .06 * smoothstep(uBounce.w - 30., uBounce.w + 30., hy) * step(uSunDir.z * dir, 0.);
-  w += lnArt(vec3(p.x, clamp(hy, 0., 500.), 60.)) * vec3(1., .72, .46) * (.07 + .10 * smoothstep(16., 4., abs(mod(hy, 100.) - 4.)));
+  w += lnArt(vec3(p.x, clamp(hy, 0., 500.), 60.)) * vec3(1., .72, .46) * (.07 + .10 * (1.-smoothstep(4.,16.,abs(mod(hy, 100.) - 4.))));
   w *= mix(.45, 1., smoothstep(-.7, .15, r.y)); if (outw) w = mix(w, sky * .6, smoothstep(56., 72., az + 4.));
   return mix(w, sky * 1.2, esc); }
 void bClad(float id, float sd, vec2 m, float f, vec2 dx, vec2 dy, float up, out vec3 col){
   float lit = 1.; bBump = vec3((vec2(fract(sd * .4142), fract(sd * .7321)) - .5) * .085, 0.); float sd0 = sd;       // every cuboid leans a degree or two its own way
-  if (up > .5 && f < 6.) { vec2 tl; float ci; lit = bCuboids(m, up, sd, f, tl, ci); lit = mix(lit, .8, smoothstep(2.5, 6., f)); bBump.xy = tl; if (ci > .92) id = id < .5 ? 1. : id < 1.5 ? 2. : id < 2.5 ? 0. : id; sd += floor(ci * 60.); }
+  if (up > .5 && f < 6.) { vec2 tl; float ci; lit = bCuboids(m, up, sd, f, tl, ci); lit = mix(lit, .8, smoothstep(2.5, 6., f)); bBump.xy = tl; if (ci > .92) id = id < .5 ? 1. : id < 1.5 ? 2. : id < 2.5 ? 0. : id; sd += floor(ci * 60.);
+    if (ci < .13) {                                          // one in eight is glazed: rooms of their own warmth and brightness, a few dark
+      vec2 rm = m / vec2(2.4, 3.5), fr = abs(fract(rm) - .5) * vec2(2.4, 3.5); float h = bH(floor(rm / vec2(2., 1.)), sd + 4.), h2 = fract(h * 37.), bar = max(bLine(1.2 - fr.x, .06, f), bLine(1.75 - fr.y, .11, f));
+      bPane = mix(vec3(1., .60, .30), vec3(1., .82, .62), h2) * (step(.24, h) * (.25 + .75 * h2)) * (1. - bar) * smoothstep(.08, .5, lit) * (.05 + .62 * lnArt(vWP)) * (.75 + .5 * fract(rm.y)); lit *= mix(.22, .6, bar); } }
   col = bPalette(id, sd) * lit; vec2 g = vec2(0.); float X = mod(vBay * 140., 1400.);
   float streak = lnNoise(vec2(m.x * 1.7 + sd, m.y * .10)) * .6 + lnNoise(vec2(m.x * 6.1, m.y * .3 + sd)) * .4;
   float blot = lnFbm(m * .21 + sd * 3.7 + X);
@@ -75,8 +80,8 @@ void bClad(float id, float sd, vec2 m, float f, vec2 dx, vec2 dy, float up, out 
     float t = textureGrad(tMetal, m * .37, dx * .37, dy * .37).g, own = fract(sd * .5497);
     col *= .97 + .06 * ph; col *= .80 + .36 * streak; col *= .86 + .28 * t;
     // kept above .31: below that the canyon's reflection breaks into large squares
-    bRough = .33 + .20 * own + .10 * blot; bMetal = id < .5 ? .50 : .62;
-    if (id > 1.5) { float ox = smoothstep(.40, .70, blot + .25 * streak); col = mix(col, vec3(.29, .20, .14), ox * .3); col = mix(col, vec3(.17, .20, .18), smoothstep(.66, .92, blot * .8 + ph * .35) * .4); bRough = .40 + .22 * ox; bMetal = .58 - .25 * ox; }
+    bRough = .33 + .20 * own + .10 * blot; bMetal = id < .5 ? .40 : .50;
+    if (id > 1.5) { float ox = smoothstep(.40, .70, blot + .25 * streak); col = mix(col, vec3(.29, .20, .14), ox * .3); col = mix(col, vec3(.17, .20, .18), smoothstep(.66, .92, blot * .8 + ph * .35) * .4); bRough = .40 + .22 * ox; bMetal = .48 - .2 * ox; }
     col *= 1. - .68 * max(seam, mz);
   } else if (id < 3.5) {
     vec2 pl = vec2(3.6, 6.3); float ph = bH(floor(m / pl), sd), seam = max(bSeam(m.x, pl.x, .012, f), bSeam(m.y, pl.y, .012, f));
@@ -90,17 +95,34 @@ void bClad(float id, float sd, vec2 m, float f, vec2 dx, vec2 dy, float up, out 
     col *= mix(.72 + .5 * ph, .96, smoothstep(.1, .3, f)); col *= .8 + .4 * textureGrad(tTimber, m.yx * vec2(.2, .5) + ph, dx.yx * .3, dy.yx * .3).g / .4 * .7; col *= 1. - .6 * bSeam(m.x, .24, .018, f); bRough = .62; bMetal = 0.;
   }
 }
+/* Lined ceilings: timber coffers of uneven length between the beams (every 6.4 m), battens turning from one to the next.
+   Few carry light: a cove glowing round the edge, or a small group of downlights. glow is radiance. */
+void bCeiling(vec2 m, float sd, float f, vec2 dx, vec2 dy, out vec3 col, out vec3 glow){
+  float X = (m.x - 3.2) / 6.4, cx = floor(X), ex = (X - cx) * 6.4, half2 = step(.62, bH(vec2(cx, 5.), sd)), wx = mix(6.4, 3.2, half2), ix = floor(ex / wx); ex -= ix * wx;
+  float id = cx * 2. + ix, L = mix(2.6, 7.2, bH(vec2(id, 1.), sd)), Y = m.y / L + bH(vec2(id, 2.), sd) * 3., cy = floor(Y), ey = (Y - cy) * L;
+  float h = bH(vec2(id, cy), sd + 3.), h2 = fract(h * 17.7), h3 = fract(h * 91.3), turn = step(.72, h3);
+  vec2 q = min(vec2(ex, ey), vec2(wx - ex, L - ey)); float e = min(q.x, q.y), beam = 1. - smoothstep(.15, .17 + f, e);
+  vec2 b = turn > .5 ? m.yx : m; vec2 bx = turn > .5 ? dx.yx : dx, by = turn > .5 ? dy.yx : dy; float k = floor(b.x / .20), ph = lnHash(vec2(k, floor(b.y / 3.1 + ph0(k)) + sd));
+  col = mix(vec3(.40, .275, .175), vec3(.60, .44, .29), ph * (1.-smoothstep(.1,.3,f)) + .5 * smoothstep(.1, .3, f)) * (.82 + .36 * h2);
+  col *= .55 + .9 * textureGrad(tTimber, b.yx * vec2(.22, .6) + ph, bx.yx * vec2(.22, .6), by.yx * vec2(.22, .6)).g; col *= 1. - .72 * bSeam(b.x, .20, .02, f);
+  float lip = e - .17; col *= mix(1., .42, (1. - smoothstep(0., .55 + f, lip)) * (1. - beam)); col = mix(col, vec3(.30, .205, .135) * (.9 + .2 * h2), beam);     // the panel lies above its frame
+  float art = lnArt(vWP), cove = step(h, .15), spots = step(.15, h) * step(h, .43), r = max(lip, 0.);
+  glow = col * (vec3(1., .74, .50) * art * .10 + lnGlow(vWP.y) * vec3(1.12, 1., .84) * .55 * (1. - .6 * uNight));                                                       // light back from the paving
+  glow += cove * (1. - beam) * col * vec3(1., .66, .36) * (.10 + art * 2.6) * exp(-r * 1.7) * smoothstep(-.02, .10 + f, lip);
+  vec2 c = vec2(ex - wx * .5, ey - L * .5); float n = L > 4.6 ? 3. : 2., gap = 1.15, u = c.y + gap * n * .5, s = clamp(floor(u / gap), 0., n - 1.); vec2 d = vec2(c.x, u - (s + .5) * gap); float dd = dot(d, d);
+  float cap = 1. - smoothstep(.065, .075 + f, sqrt(dd)), small = min(1., .012 / (f * f + 1e-5)), ring = bLine(abs(sqrt(dd) - .105), .02, f);
+  col *= 1. - spots * .7 * ring; glow += spots * vec3(1., .70, .42) * ((.10 + art * 3.4) * cap * small + art * col * 1.1 * exp(-dd * 5.)); }
 float bPerson(vec2 p){ return max(step(length((p - vec2(0., 1.02)) / vec2(.22, .56)), 1.), max(step(length(p - vec2(0., 1.62)), .115), step(abs(p.x), .15) * step(p.y, .9))); }
 /* Radiance of the room seen through the window at uv (one unit per room). r points into the room. */
 vec3 bRoom(vec2 uv, vec3 r, vec3 dim, float kind, float sd, float f, float day, float art, float vary){
   vec2 c = floor(uv), q = uv - c; float h = bH(c, sd), h2 = fract(h * 17.13), h3 = fract(h * 91.7), h4 = fract(h * 293.3);
   float grand = step(3.5, abs(kind - 3.5) < .6 ? 9. : kind);                 // halls, shops, libraries: always lit
-  float occ = grand > .5 ? 1. : smoothstep(0., .08, mix(.13, .60, clamp(art * 1.25, 0., 1.)) - h2);
+  float occ = grand > .5 ? 1. : smoothstep(0., .08, mix(.13, .74, clamp(art * 1.25, 0., 1.)) - h2);
   if (kind > .5 && kind < 1.5) occ = max(occ * .8, step(h2, .55) * .75);
-  vec3 lampC = kind > .5 && kind < 1.5 ? vec3(1., .86, .70) : mix(vec3(1., .72, .45), vec3(1., .81, .60), h3);
-  float on = occ * mix(.55, 1., h4) * (grand > .5 ? mix(.62, .85, art) : .62);
+  vec3 lampC = kind > .5 && kind < 1.5 ? vec3(1., .86, .70) : mix(vec3(1., .62, .33), vec3(1., .82, .61), h3);
+  float on = occ * mix(.42, 1.12, h4) * (grand > .5 ? mix(.62, .85, art) : .62);
   vec3 wall = mix(vec3(.62, .56, .48), vec3(.72, .70, .66), h3);
-  if (h4 > .72) wall = mix(vec3(.42, .22, .12), vec3(.22, .29, .26), step(.86, h4));
+  if (h4 > .72) wall = mix(vec3(.37, .255, .175), vec3(.22, .29, .26), step(.86, h4));
   if (kind > 4.5 && kind < 5.5) wall = mix(vec3(.50, .38, .26), vec3(.62, .58, .52), step(.5, h3));
   vec3 avg = wall * (lampC * on * .52 + day * vec3(.42, .46, .5)); 
   float far = smoothstep(.22, .7, f); if (far > .995) return avg * mix(1., .9, vary);
@@ -163,11 +185,11 @@ void bWindow(vec3 V, vec3 N, vec3 T, float sd, float paint, float ao, float f1, 
   if (paint > .5) {
     // facade drawn on one flat face: slab edges, piers and shadowed reveals
     float sl = kind > 5.5 && kind < 6.5 ? .10 : mix(.15, .30, fract(sd * .37)), pr = fract(sd * .731) > .45 ? .13 : .03; float ff = f / max(dim.y, .1);
-    float band = clamp(smoothstep(sl + ff, sl - ff, q.y) + smoothstep(1. - .05 - ff, 1. - .05 + ff, q.y), 0., 1.), pier = smoothstep(pr + ff, pr - ff, min(q.x, 1. - q.x));
+    float band = clamp((1.-smoothstep(sl - ff,sl + ff,q.y)) + smoothstep(1. - .05 - ff, 1. - .05 + ff, q.y), 0., 1.), pier = (1.-smoothstep(pr - ff,pr + ff,min(q.x, 1. - q.x)));
     // about three in five stay blank, whole patches at a time
     float blank = step(.42, lnNoise(c * vec2(.55, .62) + sd * 3.1 + mod(vBay, 97.)) * .8 + .2 * bH(c + 31., sd)); float s = max(max(band, pier), blank); s = mix(s, sl + .05 + pr * 1.5, smoothstep(.35, 1.2, ff));
     vec3 cc; float gR = bRough; vec3 bb = bBump; bClad(paint - 1., sd, m, f, dx * dim.xy, dy * dim.xy, blank * step(4.6, dim.y) * (1. + step(.5, fract(sd * .618))), cc); bBump = mix(bb, bBump, step(.5, s));
-    float shade = 1. - .55 * smoothstep(.65, .95, q.y) * (1. - s); bEmit *= (1. - s) * shade; bGlass = 1. - s;
+    float shade = 1. - .55 * smoothstep(.65, .95, q.y) * (1. - s); bEmit = bEmit * (1. - s) * shade + bPane * s; bGlass = 1. - s;
     col = mix(col * shade, cc, s); bRough = mix(gR, bRough, s); bMetal = mix(1., bMetal, s); fr *= 1. - s;
   }
   col = mix(col, vec3(.055, .052, .05), fr); bEmit *= 1. - fr; bRough = mix(bRough, .42, fr); }
@@ -178,17 +200,18 @@ const color = /* glsl */`
   bRough = .7; bMetal = 0.; bEmit = vec3(0.); bBump = vec3(0.); bGlass = 0.; vec3 col = vec3(.5);
   vec2 dx = dFdx(vST), dy = dFdy(vST); vec3 V = normalize(vWP - cameraPosition), N = normalize(vWN), T = normalize(vWT);
   vec2 sc = id > 9.5 && id < 10.5 ? vRoom.xy * .1 : vec2(1.); float f = sqrt(max(dot(dx * sc, dx * sc), dot(dy * sc, dy * sc))) * .8;
-  if (id < 5.5) bClad(id, sd, vST, f, dx, dy, pa, col);
+  bPane = vec3(0.); if (id < 5.5) { bClad(id, sd, vST, f, dx, dy, pa, col); bEmit = bPane; }
   else if (id < 6.5) { col = vec3(.052, .050, .050); bRough = .42; bMetal = .6; }
   else if (id < 7.5) {
-    // timber soffits, battens running away from the canyon, with long light slots
+    // timber: boards on small undersides, coffers on wide ceilings
+    if (pa > .5) { bRough = .55; bCeiling(vST, sd, f, dx, dy, col, bEmit); } else {
     float b = floor(vST.x / .20), ph = lnHash(vec2(b, sd));
-    col = mix(vec3(.38, .265, .17), vec3(.54, .40, .27), ph * smoothstep(.3, .1, f) + .5 * smoothstep(.1, .3, f)); col *= .55 + .9 * textureGrad(tTimber, vST.yx * vec2(.22, .6) + ph, dx.yx * .4, dy.yx * .4).g; col *= 1. - .75 * bSeam(vST.x, .20, .02, f); bRough = .55;
-    float slot = bSeam(vST.x + sd * .1, 6.4, .055, f) * step(.5, pa); bEmit = vec3(1., .70, .40) * slot * (.12 + lnArt(vWP) * 5.); }
-  else if (id < 8.5) { vec3 g = textureGrad(tGrass, vST * .31, dx * .31, dy * .31).rgb; col = g * (.55 + .7 * lnFbm(vST * .33 + sd)) * vec3(.82, .95, .6); bRough = .95; }
+    col = mix(vec3(.38, .265, .17), vec3(.54, .40, .27), ph * (1.-smoothstep(.1,.3,f)) + .5 * smoothstep(.1, .3, f)); col *= .55 + .9 * textureGrad(tTimber, vST.yx * vec2(.22, .6) + ph, dx.yx * .4, dy.yx * .4).g; col *= 1. - .75 * bSeam(vST.x, .20, .02, f); bRough = .55; bEmit = col * vec3(1., .74, .50) * lnArt(vWP) * .07; } }
+  else if (id < 8.5) { vec3 g = textureGrad(tGrass, vST * .31, dx * .31, dy * .31).rgb; col = g * (.55 + .7 * lnFbm(vST * .33 + sd)) * vec3(.82, .95, .6); bRough = .95;
+    vec2 q = (fract(vST / 5.2 + sd * .17) - .5) * 5.2; bEmit = col * vec3(1., .68, .38) * lnArt(vWP) * (.10 + 2.4 * exp(-dot(q, q) * .9)); }   // low lamps among the planting
   else if (id < 9.5) { vec2 c = floor(vST / vec2(1.2, .6)); col = vec3(.44, .40, .34) * (.82 + .3 * lnHash(c + sd)); col *= 1. - .4 * max(bSeam(vST.x, 1.2, .01, f), bSeam(vST.y, .6, .01, f)); bRough = .62; }
   else if (id < 10.5) bWindow(V, N, T, sd, pa, ao, f, dx, dy, col);
-  else if (id < 11.5) { col = vec3(.7); bEmit = vec3(1., .70, .40) * (.2 + lnArt(vWP) * 6.); }
+  else if (id < 11.5) { float n = vST.x / 1.9 + sd * .37, on = step(lnHash(vec2(floor(n), sd)), .55) * bLine(abs(fract(n) - .5) * 1.9, .42, f); on = mix(on, .24, smoothstep(.5, 1.6, f)); col = vec3(.09, .075, .06); bEmit = vec3(1., .66, .36) * on * (.12 + lnArt(vWP) * 2.6); }   // short fittings, unevenly spaced
   else if (id < 12.5) { float n = lnNoise(vST * 5.3 + sd), k = lnNoise(vST * 17. + sd); col = mix(vec3(.030, .055, .014), vec3(.16, .24, .06), n * k * 1.8); col = mix(col, vec3(.42, .05, .16), step(.80, n) * step(fract(sd * .413), .22)); bRough = .9; bBump = vec3((vec2(n, k) - .5) * 1.2, 0.); }
   else if (id < 13.5) {
     // very distant bays: the relief itself becomes a pattern
@@ -198,6 +221,9 @@ const color = /* glsl */`
     float g = win * mix(step(.25, q.y), .75, smoothstep(.4, 1.5, f)); col = mix(col, vec3(.09, .10, .11), g * .8); bEmit = g * mix(on, .45, smoothstep(.8, 3., f)) * vec3(1., .7, .42) * (.04 + .62 * lnArt(vWP)); }
   else { col = vec3(.70, .67, .61) * (.92 + .1 * lnNoise(vST * .8)); bRough = .7; }
   float oc = mix(1., ao, id > 9.5 && id < 10.5 ? .6 : 1.);
+  // Cladding between the grounds: light passed back and forth across the canyon, and washes from the planted ledges and
+  // walks below. Weaker after dark, when the walls should fall back behind their windows.
+  if (id < 5.5) { float up = mod(vWP.y + .5, 100.), keep = 1. - .78 * uNight; bEmit += col * oc * lnInside(vWP) * keep * (lnGlow(vWP.y) * vec3(1.06, 1., .93) * .30 + lnArt(vWP) * vec3(1., .85, .68) * (.075 + .085 * exp(-up / 26.))); }
   diffuseColor.rgb = col * oc;
 }`;
 const rough = `roughnessFactor = clamp(bRough, .03, 1.); metalnessFactor = bMetal;`;

@@ -13,7 +13,7 @@ export const STEMS = { a: { X: 3541, z: -5 }, b: { X: 3592, z: 5 }, c: { X: 3452
 export const STEM_R = 1.9;
 // [stem, floor height, radius, centre offset x, z, inside: pool | lawn | grove]
 const LIST = [
-  ['a', 400, 17.5, 3, -1, 'lawn'], ['a', 446, 10.5, -5, 4, 'grove'], ['a', 479, 8, 3, 1, 'grove'], ['a', 300, 18, -3, 0, 'pool'], ['a', 352, 12.5, 4, 3, 'grove'],
+  ['a', 400, 17.5, 3, -1, 'lawn'], ['a', 446, 10.5, -5, 5, 'grove'], ['a', 479, 8, 3, 1, 'grove'], ['a', 300, 18, -3, 0, 'pool'], ['a', 352, 12.5, 4, 3, 'grove'],
   ['a', 200, 17, 4, -2, 'lawn'], ['a', 243, 11, -4, 3, 'grove'], ['a', 100, 18, 0, 0, 'pool'], ['a', 157, 12, 5, 2, 'grove'], ['a', 45, 11.5, -4, -2, 'grove'],
   ['b', 406, 14.5, 2, 1, 'pool'], ['b', 463, 11.5, -4, -4, 'grove'], ['b', 306, 14, -2, 2, 'lawn'], ['b', 338, 9, 4, -3, 'grove'], ['b', 206, 15, 1, 0, 'pool'], ['b', 263, 12, 3, -4, 'grove'],
   ['b', 106, 14, 0, 1, 'lawn'], ['b', 141, 9, -4, -3, 'grove'], ['b', 28, 13.5, 2, 1, 'lawn'], ['b', 67, 10, -4, -3, 'grove'],
@@ -100,14 +100,18 @@ export function shade(x, y, z) {
 /* ---------- water and forest ---------- */
 export const streamZ = X => -2 + 4.5 * Math.sin(X * .045) + 2 * Math.sin(X * .11 + 1);
 export const POOLS = Object.values(STEMS).map(t => ({ X: t.X, z: t.z, r: 9.5 }));
+// A visitor on the third street should see the water beside its stem, not as a film on it:
+// 1 where a fall stands clear on the inland side of the stem from there, less on the other side, 0 where the two line up.
+const STREET = { X: 3521, y: 300, z: 33 };
+const clear = (x, z, b) => { const at = (X, Z) => Math.atan2(X - STREET.X, STREET.z - Z); const d = at(x, z) - at(b.tx, b.tz); return Math.max(smooth(.03, .09, d), .4 * smooth(.12, .3, -d)); };
 /**
  * Overflow: every basin spills along part of its rim into whatever lies below that part, another
  * basin or a forest pool. [n of basin, angle from, angle to, landing height]
  */
 export const SPILLS = BASINS.flatMap((b, i) => {
   const lower = BASINS.filter(q => q.stem === b.stem && q.y < b.y - 8).sort((p, q) => q.y - p.y), out = []; let best = null;
-  for (let j = 0; j < 24; j++) { const a = j / 24 * TAU, w = (1.0 + (i * 37 % 5) * .3) / b.R; if (b.gaps.some(([g, h]) => Math.abs(Math.atan2(Math.sin(a - g), Math.cos(a - g))) < h + w + .12)) continue; const x = b.X + Math.cos(a) * (b.R + .5), z = b.z + Math.sin(a) * (b.R + .5), hit = lower.find(q => Math.hypot(x - q.X, z - q.z) < q.R - .8), pool = !hit && Math.hypot(x - b.tx, z - b.tz) < 9, over = lower.some(q => Math.abs(Math.hypot(x - q.X, z - q.z) - q.R) < 1.2); if (over || hit?.kind === 'lawn' || (!hit && !pool && b.y > 90)) continue;
-    const drop = hit ? b.y - hit.y : b.y, score = -Math.abs(drop - 46) + (Math.abs(z) < 12 ? 10 : 0) + (i * 7 + j * 5) % 11; if (!best || score > best[4]) best = [i, a - w, a + w, hit ? hit.y + basinH(hit, Math.hypot(x - hit.X, z - hit.z)) + .1 : 0, score]; }
+  for (let j = 0; j < 24; j++) { const a = j / 24 * TAU, w = (1.0 + (i * 37 % 5) * .3) / b.R; if (b.gaps.some(([g, h]) => Math.abs(Math.atan2(Math.sin(a - g), Math.cos(a - g))) < h + w + .12)) continue; const x = b.X + Math.cos(a) * (b.R + .5), z = b.z + Math.sin(a) * (b.R + .5), hit = lower.find(q => Math.hypot(x - q.X, z - q.z) < q.R - .8), pool = !hit && Math.hypot(x - b.tx, z - b.tz) < 9, over = lower.some(q => !(hit?.y === STREET.y && b.y < 360 && q.y < STREET.y) && Math.abs(Math.hypot(x - q.X, z - q.z) - q.R) < 1.2); if (over || hit?.kind === 'lawn' || (!hit && !pool && b.y > 90)) continue;
+    const drop = hit ? b.y - hit.y : b.y, aside = Math.abs(x - b.tx), score = -Math.abs(drop - 46) + (Math.abs(z) < 12 ? 10 : 0) - 3 * Math.max(0, 7 - aside) + (hit?.y === STREET.y ? 30 * clear(x, z, b) : 0) + (i * 7 + j * 5) % 11; if (!best || score > best[4]) best = [i, a - w, a + w, hit ? hit.y + basinH(hit, Math.hypot(x - hit.X, z - hit.z)) + .1 : 0, score]; }
   if (best && i % 4 !== 3) { b.spill = [((best[1] + best[2]) / 2 + TAU) % TAU, (best[2] - best[1]) / 2]; out.push(best); } return out;
 });
 export { TAU, clamp, lerp, vec };

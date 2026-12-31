@@ -88,7 +88,10 @@ function halfHall(coreBuilt) {
     const edges = [-122, ...DOORS.slice().sort((a, b) => a - b).flatMap(d => [d - .78, d + .78]), 122];
     for (let i = 0; i < edges.length; i += 2) { const a = edges[i], b = edges[i + 1], n = Math.max(1, Math.round((b - a) / 2.6));
       m.quad('glass', [a, .16, z], [b, .16, z], [b, 2.28, z], [a, 2.28, z], [.05, .02, 0]); m.box('metal', a, b, 0, .16, z - .05, z + .05, C.bronzeDark, 'b');
-      for (let j = 0; j <= n; j++) { const x = a + (b - a) * j / n, w = j === 0 || j === n ? .06 : .025; m.box('metal', x - w, x + w, .16, 2.28, z - .06, z + .06, j === 0 || j === n ? C.bronze : C.bronzeDark, 'tb'); } }
+      for (let j = 0; j <= n; j++) { const x = a + (b - a) * j / n, w = j === 0 || j === n ? .06 : .025; m.box('metal', x - w, x + w, .16, 2.28, z - .06, z + .06, j === 0 || j === n ? C.bronze : C.bronze, 'tb'); } }
+    // each doorway: a lit lintel, and a frosted band across the fixed panes between them
+    for (const d of DOORS) m.box('glow', d - .7, d + .7, 2.20, 2.245, z + face * .10 - .012, z + face * .10 + .012, [3.4, 3.2, 2.8]);
+    for (let i = 0; i < edges.length; i += 2) for (const [y0, y1] of [[.92, 1.06], [1.12, 1.15]]) m.quad('glass', [edges[i], y0, z + .012], [edges[i + 1], y0, z + .012], [edges[i + 1], y1, z + .012], [edges[i], y1, z + .012], [.42, .55, 0]);
   });
   // two bridges over the tracks, with stairs to the island and to the concourse
   for (const bx of [-BRIDGE_X, BRIDGE_X]) {
@@ -142,11 +145,14 @@ export function waitingSpots(density) {
   const r = rng(61, 9), out = [], put = (x, z, yaw, sit) => out.push({ x, y: sit ? .06 : 0, z, yaw, sit });
   for (const x of BENCH_X) for (const s of [-1, 1]) for (let k = -1; k <= 1; k++) if (r.chance(.42 * density)) { const t = r.chance(.5) ? 1 : -1; put(x + s * 1.9 + k * .95, COL_Z + t * .10, t * Math.PI / 2, true); }
   // loose groups near the platform doors, facing the track or each other
-  for (const [z, face] of [[7.3, -1], [17.7, 1], [25.3, -1]]) for (const d of DOORS) if (r.chance(.62 * density)) { const n = r.int(1, 3); for (let i = 0; i < n; i++) put(d + r.range(-2.4, 2.4), z - face * r.range(-.2, 1.3) , face * Math.PI / 2 + r.range(-.9, .9)); }
+  for (const [z, face] of [[7.3, -1], [17.7, 1], [25.3, -1]]) for (const d of DOORS) if (r.chance(1.1 * density)) { const n = r.int(2, 4); for (let i = 0; i < n; i++) put(d + r.range(-2.4, 2.4), z - face * r.range(-.2, 1.3) , face * Math.PI / 2 + r.range(-.9, .9)); }
+  // people standing or crossing between the columns
+  for (let i = 0; i < 34 * density; i++) { const x = r.range(-112, 112), z = r.range(9.6, 15.6), a = r.range(0, 6.28); if (Math.abs(z - COL_Z) < .7) continue; put(x, z, a); if (r.chance(.5)) put(x + Math.cos(a) * 1.05, z + Math.sin(a) * 1.05, a + Math.PI + r.range(-.4, .4)); }
   // queues for the lifts
   for (const x of LIFT_X) if (r.chance(.6 * density)) { const n = r.int(1, 4); for (let i = 0; i < n; i++) put(x + r.range(-1.2, 1.2), 43.2 - r.range(.2, 3.2), Math.PI / 2 + r.range(-.8, .8)); }
   for (let i = 0; i < 10 * density; i++) { const x = r.range(-60, 60), z = r.range(32, 38); if (Math.abs(x) < 12) continue; const a = r.range(0, 6.28); put(x, z, a); put(x + Math.cos(a) * 1.1, z + Math.sin(a) * 1.1, a + Math.PI + r.range(-.4, .4)); }
-  return out.filter(p => p.sit || !stationSolid(p.x, 0, p.z, .3, 1.7));
+  // nobody inside a wall, nor in the face of someone starting from the named place (x -6, z 8.6)
+  return out.filter(p => p.sit || !stationSolid(p.x, 0, p.z, .3, 1.7) && Math.hypot(p.x + 6, p.z - 8.6) > 3.4);
 }
 
 /** Lower end of the long escalators as seen from the hall (drawn at every station). */
@@ -227,7 +233,9 @@ export function buildStation(ctx, signs, people) {
   table.sign = mat('sign', 0, signs.atlas); table.strip = mat('sign', 0, signs.strips);
   const hall = new THREE.Group(), shaft = new THREE.Group(), T = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
   hall.add(halfHall(!!ctx.systems.lifts?.stationLobby).build(table, HALVES)); hall.add(column().build(table, COLS.flatMap(x => [T(x, 0, COL_Z), T(x, 0, -COL_Z)])));
-  const waiting = people && crowd(people, waitingSpots(.45 + .55 * ctx.q.density), 0, 11, HALVES); if (waiting) hall.add(waiting);
+  const spots = waitingSpots(.45 + .55 * ctx.q.density), waiting = people && crowd(people, spots, 0, 11, HALVES); if (waiting) hall.add(waiting);
+  // cases standing beside every third or so of them
+  if (waiting) { const bags = new Mesher(), r = rng(29, 4); for (const p of spots) if (!p.sit && r.chance(.36)) { const s = r.chance(.5) ? 1 : -1, x = p.x - Math.sin(p.yaw) * .48 * s, z = p.z + Math.cos(p.yaw) * .48 * s, h = r.range(.5, .72), c = r.pick([C.navy, C.leather, C.sand, C.steel, C.dark]); if (stationSolid(x, 0, z, .2, 1)) continue; bags.box('matte', x - .21, x + .21, .05, h, z - .13, z + .13, c, 'b'); bags.box('metal', x - .11, x + .11, h + .32, h + .345, z - .012, z + .012, C.steel); for (const e of [-.1, .1]) bags.box('metal', x + e - .008, x + e + .008, h, h + .33, z - .008, z + .008, C.steel, 'tb'); } hall.add(bags.build(table, HALVES)); }
   const lid = new Mesher(); lid.alongX('vault', [[33.5, 20.65], [37.5, 19.95], [42.5, 18.1]], 75, 90, C.white); const lidMesh = lid.build(table, HALVES); hall.add(lidMesh);
   const e = new Mesher(); escalatorShaft(e); houseInside(e); shaft.add(e.build(table, HALVES));
   const up = belt([ESC.lanes[0], ESC.lanes[1]]).build(table, HALVES), down = belt([ESC.lanes[2], ESC.lanes[3]]).build(table, HALVES); shaft.add(up, down);

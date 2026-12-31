@@ -47,7 +47,7 @@ export function createNear(ctx, site, tiersOf, proto) {
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz), tiers = tiersOf(t.p); if (!tiers || d > tiers.far + 6) continue;
         if (d > 17 && !steep) { const f = dx * cx + dz * cz, w = Math.abs(dx * -cz + dz * cx); if (Math.atan2(w - 5, f) > half) continue; }
         for (const k of tiers) {
-          if (d < k.in0 - 6 || d > k.out1 + 6) continue;
+          if (d < k.in0 / 1.12 - 6 || d > k.out1 + 6) continue;
           const q = pool(k); if (q.n >= q.cap) grow(q, Math.max(32, q.cap * 2));
           m4.compose(p3.set(t.x + sh, t.y, t.z), q4.setFromEuler(e3.set(0, t.yaw, 0)), s3.set(t.k, t.k * (t.sy ?? 1), t.k)); m4.toArray(q.mat, q.n * 16); q.col.set(t.col, q.n * 3); q.n++;
         }

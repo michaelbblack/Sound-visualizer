@@ -35,7 +35,39 @@ function lampPiece(K, s, low, lod) {
 export function bollard(K, x, y, z) { K.stamp('bollard', x, y, z, 0, k => bollardPiece(k, 0, 0, 0)); }
 function bollardPiece(K, x, y, z) { K.lathe('bronze', x, z, [[.08, y], [.08, y + .6]], 6); K.lathe('lamp', x, z, [[.075, y + .6], [.075, y + .76]], 6); K.lathe('bronze', x, z, [[.09, y + .76], [.09, y + .81], [0, y + .82]], 6); }
 /** Coin-free telescope at the railing; s = direction pointing away from the canyon */
-export function scope(K, solid, x, y, z, s) { K.lathe('dark', x, z, [[.16, y], [.05, y + .1], [.045, y + 1.15]], 7); K.bar('light', [x, y + 1.32, z + s * .28], [x, y + 1.26, z - s * .3], .15, .13, true); K.box('dark', x - .03, x + .03, y + 1.1, y + 1.24, z - .05, z + .05); block(solid, x, y, z, .15, .2, 1.4); }
+export function scope(K, solid, x, y, z, s) { block(solid, x, y, z, .2, .25, 1.5); K.stamp('scope', x, y, z, s > 0 ? Math.PI : 0, scopePiece); }
+/** A mounted viewer looking towards +z, 1.35 m high: turned foot and column, a yoke, a flared twin barrel with eyecups */
+function scopePiece(K) {
+  K.lathe('dark', 0, 0, [[.23, 0], [.23, .03], [.10, .07], [.055, .16], [.045, .95], [.07, 1.0], [.07, 1.06], [0, 1.07]], 10);
+  K.lathe('bronze', 0, 0, [[.062, .88], [.062, .95]], 10); for (const e of [-1, 1]) K.box('dark', e * .15 - .012, e * .15 + .012, 1.03, 1.34, -.045, .045); K.box('dark', -.16, .16, 1.03, 1.06, -.045, .045);
+  const tube = (m, x, r0, z0, r1, z1, n = 8) => { const p = (a, r, z) => [x + Math.cos(a) * r, 1.29 + Math.sin(a) * r - z * .05, z]; for (let i = 0; i < n; i++) { const a = i / n * 6.2832, b = (i + 1) / n * 6.2832; K.quad(m, [p(a, r0, z0), p(b, r0, z0), p(b, r1, z1), p(a, r1, z1)]); } };
+  for (const e of [-.066, .066]) { tube('dark', e, .038, -.30, .038, -.22); tube('light', e, .045, -.22, .055, .06); tube('light', e, .055, .06, .072, .30); tube('dark', e, .072, .30, .078, .34); tube('dark', e, .078, .34, .001, .325); tube('dark', e, .001, -.295, .038, -.30); }
+  K.box('dark', -.05, .05, 1.27, 1.35, -.12, .12);
+}
+/** Clumps of bending grass along a strip from a to b (x) at z, w deep: tapering two-sided blades, some with pale plumes */
+export function grasses(K, r, a, b, z, w, y, tall = .8, step = .5) {
+  if (Kit.lite) step *= 1.5;
+  const cols = [0x868b52, 0xa39c62, 0x6c7c48, 0xb8ae7a, 0x939766], n = Math.max(1, Math.round((b - a) / step));
+  for (let i = 0; i < n; i++) { const cx = a + (i + r()) * (b - a) / n, cz = z + r.range(-.4, .4) * w, H = tall * r.range(.65, 1.15), col = r.pick(cols), m = Kit.lite ? 7 : 12, sp = r();
+    K.stamp('grass' + col + m + (i & 3), cx, y, cz, sp * 6.28, k => { for (let j = 0; j < m; j++) { const t = j / m * 6.2832 + (i & 3), c = Math.cos(t), s = Math.sin(t), q = .5 + .5 * Math.sin(j * 7.3 + (i & 3) * 2.1), bend = .22 + .34 * q, h = .72 + .3 * (1 - q), g = .03, P = (d, h2, e) => [c * d - s * e, h2, s * d + c * e];
+      k.tint(col); k.quad('paint', [P(.03, 0, -g), P(.03, 0, g), P(bend * .45, h * .66, g * .9), P(bend * .45, h * .66, -g * .9)]); if (j % 3 === 0) k.tint(0xc9b78c); k.quad('paint', [P(bend * .45, h * .66, -g * .9), P(bend * .45, h * .66, g * .9), P(bend, h, g * .25), P(bend, h, -g * .25)]); } }, H, H, H); }
+}
+/** Long low trough of grasses and small shrubs along x */
+export function trough(K, solid, r, x0, x1, z0, z1, y, h, mat = 'bronze', tall = .8, step = .5) {
+  K.box(mat, x0, x1, y, y + h, z0, z1, 'y'); K.flat('soil', x0 + .05, x1 - .05, z0 + .05, z1 - .05, y + h + .006); if (solid) solid.push({ x0, x1, z0, z1, y0: y, y1: y + h + .3 });
+  const w = z1 - z0, zc = (z0 + z1) / 2; grasses(K, r, x0 + .15, x1 - .15, zc, w * .8, y + h - .02, tall, step);
+  for (let x = x0 + .5; x < x1 - .4; x += r.range(.9, 2.2)) leafCard(K, x, y + h + .22, zc + r.range(-.2, .2) * w, r.range(-1, 1), .5, r.range(-1, 1), r.range(.8, 1.2), r.range(.6, .9), r() * 6, GREEN[r.int(0, 3)]);
+}
+/** Backless timber bench on two bronze blades with a light line under its edge; seat .46 high */
+export function slab(K, solid, x, y, z, len) { block(solid, x, y, z, len / 2, .3, .5); const h = len / 2; K.box('timber', x - h, x + h, y + .38, y + .46, z - .3, z + .3); K.box('dark', x - h + .1, x + h - .1, y + .3, y + .38, z - .2, z + .2); K.box('lamp', x - h + .15, x + h - .15, y + .33, y + .36, z - .23, z + .23, 'yY'); for (const e of [-1, 0, 1]) K.box('bronze', x + e * (h - .6) - .04, x + e * (h - .6) + .04, y, y + .3, z - .24, z + .24, 'yY'); }
+/** Shade over the roof promenade: a leaning timber screen carried on one row of bronze posts, reaching out over the walk. s: side of z */
+export function shade(K, solid, x, y, s, len, lod) {
+  const h = len / 2, zp = s * 32.6, z0 = 27.7, z1 = 33.6, Y = d => y + 3.35 + (d - z0) * .06;
+  if (!lod) for (const e of [-1, 0, 1]) { const a = x + e * (h - .9); K.bar('bronze', [a, y, zp], [a, Y(32.6), zp], .1); K.bar('bronze', [a, y + 1.9, zp], [a, Y(30) - .1, s * 30], .06); K.bar('bronze', [a, Y(z0) - .06, s * z0], [a, Y(z1) - .06, s * z1], .07, .16); block(solid, a, y, zp, .08, .08, 3); }
+  for (const d of [z0, 30.2, z1]) K.bar('bronze', [x - h, Y(d) + .03, s * d], [x + h, Y(d) + .03, s * d], .07, .13);
+  const n = lod ? 5 : Math.round(len / .62); for (let i = 0; i <= n; i++) { const a = x - h + len * i / n, w = lod ? len / 12 : .3; K.bar('timber', [a, Y(z0) + .15, s * z0], [a, Y(z1) + .15, s * z1], w, .05); }
+  if (!lod) K.bar('lamp', [x - h + .3, Y(30.2) - .06, s * 30.2], [x + h - .3, Y(30.2) - .06, s * 30.2], .05, .03);
+}
 function umbrella(K, x, y, z, col, lod, R = 1.55) { K.stamp('umb' + col + '|' + lod + '|' + R, x, y, z, 0, k => umbrellaPiece(k, 0, 0, 0, col, lod, R)); }
 function umbrellaPiece(K, x, y, z, col, lod, R) {
   const n = lod ? 6 : 8; if (!lod) { K.tint(C.cream); K.lathe('paint', x, z, [[.028, y], [.028, y + 2.65]], 5); K.lathe('dark', x, z, [[.26, y], [.26, y + .06], [0, y + .07]], 8); }

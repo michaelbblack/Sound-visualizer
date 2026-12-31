@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { M } from '../materials.js';
 import { shaderMaterial, patch } from '../core/shared.js';
 import { outdoor } from './exterior-ground.js';
+import { STEP_GLSL } from './exterior-geo.js';
 import { X_WEST, X_EAST, HALF, HEIGHT, GLASS_IN, BAY } from '../config.js';
 
 // A strip along x that always has fine steps near the camera. position.x is an
@@ -26,7 +27,7 @@ const VS = /* glsl */`uniform float uOriginX; uniform vec3 uFace; varying vec3 v
     #endif
   }`;
 
-const PANEL = /* glsl */`
+const PANEL = STEP_GLSL + /* glsl */`
   // coverage of a line of width w repeating every period, filtered over a pixel
   float gint(float x,float p,float w){ float k=x/p; return floor(k)*w+min(fract(k)*p,w); }
   float gline(float x,float period,float w,float px){ float h=max(px*.75,w*.25); x+=w*.5; return (gint(x+h,period,w)-gint(x-h,period,w))/(2.*h); }
@@ -45,7 +46,7 @@ export function createWall(ctx) {
         vec2 cs=u/vec2(5.,4.); ivec2 id=ivec2(floor(cs)); if(side) id.x+=int(uOriginX/5.+.5); vec2 f=fract(cs)-.5;
         float h1=gHash(id),h2=gHash(id+ivec2(913,77)),h3=gHash(id+ivec2(41,1907));
         // each pane is hung a hair out of true, and bows a little in its frame
-        float keep=smoothstep(3.6,1.2,max(px.x*.8,px.y)); float rare=1.+2.2*step(.985,h3);
+        float keep=1.-smoothstep(.25,1.3,max(px.x*.8,px.y)); float rare=1.+2.2*step(.985,h3);
         vec2 tilt=(vec2(h1,h2)-.5)*vec2(.0022,.0025)*rare*keep*mix(.30,1.,smoothstep(420.,60.,dist));       // far off the steps between panes would only fray the picture
         float near=smoothstep(.9,.12,max(px.x*.8,px.y)); tilt+=f*(h3-.42)*.0030*near; tilt+=.0007*vec2(sin(u.y*.9+h1*6.),sin(u.x*.7+h2*6.))*near;
         // the whole 500 m sheet breathes in a gale
@@ -77,6 +78,15 @@ export function createWall(ctx) {
           c+=warm*lit*dusk*mix(.32,.15,uNight)*(1.-j)*mix(.5,1.,c0)*smoothstep(60.,420.,dist); }
         // the coping: a thin pale line that never falls below a pixel, so that the top edge stays drawn to the horizon
         float cp=side?clamp((vP.y-(501.25-max(1.5,px.y*1.2)))/px.y+.5,0.,1.)*min(1.,2.4/px.y+.25):0.; c=mix(c,vec3(.60,.58,.53)*(uSunColor*(max(uSunDir.y,0.)*.22+sun*.10)+uSkyAmb*1.05),cp*.8);
+        // seen from above the roof, the sheet would only hand back the sand below it and pass for a road: it is drawn
+        // darker and sky-tinted, deepening to its foot, with a deck line every 100 m and a bright roof edge
+        float down=side?smoothstep(.015,.16,-V.y)*smoothstep(520.,800.,cameraPosition.y):0.;
+        if(down>0.){ float up=clamp(vP.y/500.,0.,1.);
+          vec3 body=(uSkyAmb*vec3(.20,.29,.36)+uSunColor*sun*.012+refl*.16)*mix(.45,1.35,up);
+          float deck=min(gline(u.y,100.,max(3.,px.y),px.y*.6),1.), bay=min(gline(u.x+70.,560.,max(4.,px.x),px.x*.6),1.)*smoothstep(90.,30.,px.x);
+          body=mix(body,uSkyAmb*.62+uSunColor*.04,max(deck*.55,bay*.30));
+          c=mix(c,body,down*.88);
+          float edge=clamp((vP.y-(501.25-max(3.5,px.y*2.)))/px.y+.5,0.,1.); c=mix(c,vec3(.88,.87,.83)*(uSunColor*.30+uSkyAmb*1.1),edge*down); }
         c=airOut(c,cameraPosition.y,V,dist); c*=1.-.15*smoothstep(1500.,9000.,dist)*(1.-cp)*(1.-uNight);
         gl_FragColor=vec4(c,1.);
         #ifdef NIGHT

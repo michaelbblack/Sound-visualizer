@@ -1,4 +1,4 @@
-// Speed test: open with ?bench=1. Visits the main places, times real frames (CPU and GPU together),
+// Speed test: the button in the settings, or #speed-test (or ?bench=1) in the address. Visits the main places, times real frames (CPU and GPU together),
 // then holds one view for five minutes to see how far a fanless machine slows down. Nothing is sent anywhere.
 import { PLACES } from './places.js';
 const STOPS = ['boulevard', 'floor', 'roof', 'quay', 'gateway', 'desert', 'garden', 'park', 'falls', 'night', 'station', 'gale'];
@@ -15,13 +15,13 @@ function probe({ THREE, renderer }) {
 }
 
 export async function run(ctx) {
-  const Q = ctx.params, gl = ctx.renderer.getContext(), px = new Uint8Array(4), hold = +(Q.get('hold') ?? 300), shots = +(Q.get('n') ?? 45);
+  if (document.getElementById('speed')) return; const Q = ctx.params, gl = ctx.renderer.getContext(), px = new Uint8Array(4), hold = +(Q.get('hold') ?? 300), shots = +(Q.get('n') ?? 45);
   const box = document.createElement('div'), pre = document.createElement('textarea'), copy = document.createElement('button'), say = document.createElement('p');
-  box.style.cssText = 'position:fixed;z-index:99;left:16px;top:16px;width:min(680px,calc(100vw - 32px));padding:16px;box-sizing:border-box;background:#14191af2;color:#e8eceb;font:14px/1.45 ui-monospace,Menlo,monospace;border-radius:8px';
+  box.id = 'speed'; box.style.cssText = 'position:fixed;z-index:99;left:16px;top:16px;width:min(680px,calc(100vw - 32px));padding:16px;box-sizing:border-box;background:#14191af2;color:#e8eceb;font:14px/1.45 ui-monospace,Menlo,monospace;border-radius:8px';
   pre.readOnly = true; pre.setAttribute('aria-label', 'Speed test results'); pre.style.cssText = 'width:100%;height:320px;box-sizing:border-box;background:#0c1011;color:inherit;border:1px solid #3a4547;font:12px/1.45 inherit;font-family:inherit;padding:8px';
   copy.textContent = 'Copy results'; copy.style.cssText = 'margin-top:10px;padding:8px 14px;font:inherit;cursor:pointer'; copy.hidden = true;
   copy.onclick = async () => { pre.select(); try { await navigator.clipboard.writeText(pre.value); } catch { document.execCommand('copy'); } copy.textContent = 'Copied'; };
-  say.style.margin = '0 0 10px'; box.append(say, pre, copy); document.body.append(box);
+  say.style.margin = '0 0 10px'; box.append(say, pre, copy); document.body.append(box); const hide = ['title', 'ui', 'scale'].map(i => document.getElementById(i)).filter(Boolean); hide.forEach(e => { e.style.visibility = 'hidden'; });
   const line = t => { pre.value += t + '\n'; pre.scrollTop = pre.scrollHeight; };
 
   ctx.paused = true; ctx.scale = 1; ctx.resize();
@@ -59,5 +59,6 @@ export async function run(ctx) {
   }
   line(`geometry held ${(ctx.chunks.bytes / 1e6).toFixed(0)} MB, GL error ${gl.getError()}`);
   line(ctx.problems.length ? 'problems: ' + ctx.problems.join(' | ') : 'no errors reported');
-  say.textContent = 'Finished. Copy the results and paste them into the chat.'; copy.hidden = false; window.__bench = pre.value; ctx.paused = false;
+  say.textContent = 'Finished. Copy the results and paste them into the chat.'; copy.hidden = false; window.__bench = pre.value; ctx.paused = false; ctx.testing = false;
+  const shut = document.createElement('button'); shut.textContent = 'Close'; shut.style.cssText = copy.style.cssText + ';margin-left:8px'; shut.onclick = () => { box.remove(); hide.forEach(e => { e.style.visibility = ''; }); }; box.append(shut);
 }

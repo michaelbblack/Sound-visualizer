@@ -9,7 +9,7 @@ import { half } from './marina-gate.js';
 
 export const CH = { X: 30, root: 400, tip: 270, z: 0, pivot: 404 };
 const S = 4;                                         // storey height
-const PROFILE = [[404, 9.2], [396, 10.2], [380, 13.2], [362, 15.9], [344, 16.8], [326, 15.8], [308, 13.2], [292, 9.8], [280, 7.0], [272, 5.6], [268, 5.2]];
+const PROFILE = [[404, 9.2], [396, 10.2], [380, 16.0], [362, 20.4], [344, 22.8], [326, 21.6], [308, 17.0], [292, 12.0], [280, 8.4], [272, 5.6], [268, 5.2]];
 /** Mean radius at height y. */
 const radius = y => { for (let i = 1; i < PROFILE.length; i++) if (y >= PROFILE[i][0]) { const [y1, r1] = PROFILE[i], [y0, r0] = PROFILE[i - 1], t = Math.min(1, (y - y1) / (y0 - y1)), u = t * t * (3 - 2 * t); return r1 + (r0 - r1) * (t * .6 + u * .4); } return 5.2; };
 const turn = y => (404 - y) / 134 * 2.3;             // the lobes wind through 130 degrees on the way down
@@ -23,11 +23,13 @@ const PANE = /* glsl */`varying vec2 vQ;
   Pane pane(vec3 L){ vec2 q=vec2(vQ.x,L.y), cs=vec2(1.5,4.), id=floor(q/cs); Pane p; float a=lnHash(id), b=lnHash(floor(q/vec2(6.,12.))+11.); p.h=lnHash(id+5.)*.4+b*.6; p.low=smoothstep(-6.,-125.,L.y);
     p.k=.50+.75*p.low+.7*(b-.5); if(a<.14) p.k*=.25; else if(a>.93) p.k*=1.9;
     vec2 px=vec2(fwidth(q.x),fwidth(q.y))+1e-4, d=vec2(abs(fract(q.x/cs.x+.5)-.5)*cs.x,abs(fract(q.y/4.+.5)-.5)*4.);
-    p.ml=smoothstep(.03+px.x,.03,d.x)*min(1.,.07/px.x); p.ledge=smoothstep(.20+px.y,.20,d.y)*min(1.,.42/px.y); return p; }`;
+    p.ml=smoothstep(.03+px.x,.03,d.x)*min(1.,.07/px.x); p.ledge=smoothstep(.20+px.y,.20,d.y)*min(1.,.42/px.y);
+    // every third storey is a garden floor: a deep dark band, the one line of the plan that still counts from far out at sea
+    float d3=abs(fract(q.y/12.+.5)-.5)*12.; p.ledge=max(p.ledge,.92*smoothstep(.62+px.y,.62,d3)*min(1.,1.5/px.y)); return p; }`;
 const tintMat = shaderMaterial({ vertexShader: VP, fragmentShader: PANE + /* glsl */`varying vec3 vWP,vN,vL; varying vec2 vQ;
   void main(){ float d=distance(cameraPosition,vWP); vec3 V=(vWP-cameraPosition)/d; float c=clamp(abs(dot(V,normalize(vN))),0.,1.), path=1./max(sqrt(1.-(1.-c*c)*.43),.3);
     Pane p=pane(vL); vec3 g=mix(vec3(.80,.74,.72),vec3(.93,.66,.36),smoothstep(0.,.55,p.low)); g=mix(g,vec3(.90,.50,.30),p.h*p.low*.8);     // smoke at the neck, honey and then ember towards the lamp
-    vec3 t=pow(g,vec3(path*p.k*mix(1.15,.55,smoothstep(160.,620.,d)))); t*=1.-.9*pow(max(1.-c,0.),5.); t*=1.-.70*max(p.ml,p.ledge*.85);
+    vec3 t=pow(g,vec3(path*p.k*mix(1.15,.32,smoothstep(160.,620.,d)))); t*=1.-.9*pow(max(1.-c,0.),5.); t*=1.-.70*max(p.ml,p.ledge*.85);
     float hz=1.-exp(-d*mix(1./26000.,1./2600.,uInside)); gl_FragColor=vec4(mix(t,vec3(1.),hz),1.); }`.replace('varying vec2 vQ;', ''),
   side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
 const glowMat = shaderMaterial({ vertexShader: VP, fragmentShader: PANE + /* glsl */`varying vec3 vWP,vN,vL;
@@ -38,7 +40,8 @@ const glowMat = shaderMaterial({ vertexShader: VP, fragmentShader: PANE + /* gls
     float fwd=pow(max(dot(V,uSunDir),0.),3.); vec3 hue=mix(vec3(.50,.40,.36),vec3(1.,.46,.13),smoothstep(.1,.8,p.low));
     vec3 g=hue*(.20+.8*p.h*p.h)*min(p.k,1.2)*(uSkyAmb*.022+uSunColor*(.0006+.008*fwd+.026*(1.-fwd)*max(-uSunDir.x,0.)*(.3+abs(dot(N,uSunDir)))));
     vec2 rm=floor(vec2(vQ.x/3.,vL.y/4.)); float on=step(lnHash(rm+3.),.34+.30*uNight), f=fract(vL.y/4.); g+=vec3(1.,.62,.28)*on*(.35+.65*f)*(.035+1.0*uNight)*(.5+lnHash(rm+9.));
-    { float fr=smoothstep(160.,620.,d)*(1.-uNight); g=mix(g,g*.5+vec3(1.,.50,.15)*dot(uSunColor,vec3(.33))*smoothstep(-.02,.12,uSunDir.y)*(.035+.045*p.low)*(.35+1.1*p.h*p.h+.25*p.low)*(.30+.80*c*c),fr); }
+    { float fr=smoothstep(160.,620.,d)*(1.-uNight); vec3 sunl=uSunColor*smoothstep(-.02,.12,uSunDir.y); float rim=pow(1.-c,3.);      // light held in the thickness of the glass runs round its edge
+      g=mix(g,g*.35+mix(vec3(1.,.74,.46),vec3(1.,.60,.26),p.low)*sunl*(.020+.020*p.low)*(.25+1.5*p.h*p.h)+vec3(1.,.84,.60)*sunl*.17*rim,fr); }
     g+=vec3(1.,.58,.22)*exp(-max(vL.y+127.,0.)/7.)*(.28+3.*uNight);                              // the lamp room
     float bar=max(p.ml,p.ledge*.85); vec3 col=e*F*(1.-.6*bar)+uSunColor*sp*F*.4+g*(1.-.85*bar); float hz=1.-exp(-d*mix(1./26000.,1./2600.,uInside)); gl_FragColor=vec4(col*(1.-hz),1.); }`,
   side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor });
@@ -46,7 +49,7 @@ const glowMat = shaderMaterial({ vertexShader: VP, fragmentShader: PANE + /* gls
 const slabMat = patch(new THREE.MeshStandardMaterial({ color: 0xd8d2c4, roughness: .7 }), 'marina-chslab', {
   vPars: 'varying vec3 vOL, vON;', vertex: 'vOL=position; vON=normal;', fPars: 'varying vec3 vOL, vON;',
   color: 'if(vON.y>.5) diffuseColor.rgb=mix(vec3(.30,.20,.12),vec3(.38,.26,.16),lnHash(floor(vOL.xz*vec2(4.,.4)))); else if(vON.y>-.5) diffuseColor.rgb=vec3(.05,.042,.036); else diffuseColor.rgb*=.5;',
-  emissive: 'if(vON.y<-.5){ float q=length(vOL.xz), w=fwidth(q)+1e-3; float s=smoothstep(.10+w,.08,abs(fract(q/3.6)-.5)*3.6)*min(1.,.2/w); totalEmissiveRadiance+=vec3(1.,.70,.38)*(.06+s*1.5)*(.45+1.3*uNight); } totalEmissiveRadiance+=vec3(1.,.56,.22)*dot(uSunColor,vec3(.33))*.035*(1.-uNight)*smoothstep(160.,620.,distance(cameraPosition,vWP));',
+  emissive: 'if(vON.y<-.5){ float q=length(vOL.xz), w=fwidth(q)+1e-3; float s=smoothstep(.10+w,.08,abs(fract(q/3.6)-.5)*3.6)*min(1.,.2/w); totalEmissiveRadiance+=vec3(1.,.70,.38)*(.06+s*1.5)*(.45+1.3*uNight); } totalEmissiveRadiance+=vec3(1.,.56,.22)*dot(uSunColor,vec3(.33))*.035*(1.-uNight)*smoothstep(160.,620.,distance(cameraPosition,vWP))*.5;',
 });
 const coreMat = patch(new THREE.MeshStandardMaterial({ color: 0x2a211b, roughness: .5, metalness: .4 }), 'marina-chcore', {
   vPars: 'varying vec3 vOL, vON;', vertex: 'vOL=position; vON=normal;', fPars: `varying vec3 vOL, vON; ${ROOM_GLSL}`,
@@ -57,8 +60,8 @@ const bladeMat = patch(new THREE.MeshStandardMaterial({ color: 0xe9e2d6, roughne
   color: '{ float w=fwidth(vOL.y)+1e-4, f=abs(fract(vOL.y/2.)-.5)*2.; diffuseColor.rgb*=1.-.45*smoothstep(.05+w,.03,f)*min(1.,.08/w); }',
   emissive: 'totalEmissiveRadiance+=vec3(1.,.62,.30)*smoothstep(.90,.97,vQ.x)*(.10+2.6*uNight+.3*lnArt(vWP))+diffuseColor.rgb*uSkyAmb*.10;' });
 
-// The net: champagne metal, light enough to read as a gilded cage from far out at sea
-const netMat = patch(new THREE.MeshStandardMaterial({ color: 0xe2c89a, roughness: .36, metalness: .55 }), 'marina-chnet', { emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*(uSkyAmb*.22+uSunColor*.012*(1.-uNight)*smoothstep(160.,620.,distance(cameraPosition,vWP)));' });
+// The net: champagne metal, dark enough to read as a cage of fine lines against the lit air
+const netMat = patch(new THREE.MeshStandardMaterial({ color: 0x3b2817, roughness: .40, metalness: .55 }), 'marina-chnet', { emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*(uSkyAmb*.12);' });
 /** A flat ring-shaped floor following the outline at height y, with a square hole for the lift. */
 function plate(y, R, th, hole, seg = 30) {
   const sh = new THREE.Shape(); for (let i = 0; i < seg; i++) { const a = i / seg * Math.PI * 2, q = R(a); i ? sh.lineTo(Math.cos(a) * q, -Math.sin(a) * q) : sh.moveTo(q, 0); } sh.closePath();
@@ -75,7 +78,7 @@ export function createChandelier(ctx, walk) {
   const N = 20, rows = []; for (let y = 398; y > 270; y -= 8) rows.push(y); rows.push(270.2);
   const gp = [], gu = [], node = (i, j) => { const y = rows[j], a = (i + (j & 1) * .5) / N * Math.PI * 2; return { p: pt(y, a), u: a * 14 }; };
   const tri = (A, B, C) => { gp.push(...A.p, ...B.p, ...C.p); gu.push(A.u, 0, B.u, 0, C.u, 0); };
-  for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < N; i++) { const A = node(i, j), B = node(i + 1, j), C = node(j & 1 ? i + 1 : i, j + 1), D = node((j & 1 ? i + 1 : i) + 1, j + 1); tri(A, C, B); tri(B, C, D); const r = .17 - .05 * j / rows.length; b.bar(netMat, A.p, C.p, r, 5); b.bar(netMat, B.p, C.p, r, 5); if (j % 2 === 0) b.bar(netMat, A.p, B.p, r * .8, 4); }
+  for (let j = 0; j + 1 < rows.length; j++) for (let i = 0; i < N; i++) { const A = node(i, j), B = node(i + 1, j), C = node(j & 1 ? i + 1 : i, j + 1), D = node((j & 1 ? i + 1 : i) + 1, j + 1); tri(A, C, B); tri(B, C, D); const r = .23 - .07 * j / rows.length; b.bar(netMat, A.p, C.p, r, 5); b.bar(netMat, B.p, C.p, r, 5); if (j % 2 === 0) b.bar(netMat, A.p, B.p, r * .8, 4); }
   const gm = new THREE.BufferGeometry(); gm.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)); gm.setAttribute('uv', new THREE.Float32BufferAttribute(gu, 2)); gm.computeVertexNormals();
   // three blades wound round the tower, widest at its belly
   for (let k = 0; k < 3; k++) { const Pb = [], Ub = [], Ib = [], n = 44; for (let i = 0; i <= n; i++) { const t = i / n, y = 402 - t * 129, a = turn(y) + k * 2.0944, w = .35 + 3.7 * Math.pow(Math.max(Math.sin(Math.PI * Math.min(1, t * 1.04)), 0), .8); for (const e of [0, 1]) { Pb.push(...pt(y, a + e * .06, 1, .15 + e * w)); Ub.push(e, t); } if (i < n) { const o = i * 2; Ib.push(o, o + 1, o + 2, o + 1, o + 3, o + 2); } }

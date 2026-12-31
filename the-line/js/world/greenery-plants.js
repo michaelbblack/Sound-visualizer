@@ -69,7 +69,7 @@ export function tree(name, lod, density) {
     const inner = i >= s.lumps - Math.ceil(s.lumps * .14), t = (i + .5) / s.lumps, u = s.flat ? r.range(-.5, .8) : 1 - t * 1.55, a = i * 2.39996 + r.range(-.35, .35);
     const h = Math.sqrt(Math.max(0, 1 - u * u)), k = inner ? r.range(.1, .4) : r.range(.56, .9) * (1 - .3 * s.lump / s.rx);
     const R = s.lump * r.range(.78, 1.22), rad = s.flat ? Math.sqrt(t) * .92 : h * k;
-    lumps.push({ p: V(C.x + Math.cos(a) * rad * s.rx, C.y + (s.flat ? u * s.ry * .6 - rad * rad * .5 : (inner ? 0 : u) * k * s.ry * 1.05), C.z + Math.sin(a) * rad * s.rx), R, tint: r.range(-.1, .1), dark: r.range(.82, 1.1) });
+    lumps.push({ rich: r.range(-.13, .13), p: V(C.x + Math.cos(a) * rad * s.rx, C.y + (s.flat ? u * s.ry * .6 - rad * rad * .5 : (inner ? 0 : u) * k * s.ry * 1.05), C.z + Math.sin(a) * rad * s.rx), R, tint: r.range(-.16, .2), dark: r.range(.78, 1.24) });
   }
   // wood
   const stems = lod ? Math.min(2, s.stems) : s.stems, sides = lod ? 5 : 8;
@@ -104,9 +104,9 @@ export function tree(name, lod, density) {
     // occlusion: dark between and under the lumps and deep in the crown, open on the outside and on top
     const e = V((p.x - C.x) / s.rx, (p.y - C.y) / s.ry, (p.z - C.z) / s.rx), depth = THREE.MathUtils.smoothstep(e.length(), .2, .95), sky = THREE.MathUtils.clamp(e.y * .5 + .55, 0, 1);
     const own = .22 + .9 * THREE.MathUtils.smoothstep(rad * (.5 + .5 * y), -.2, .85);
-    const k = Math.max(.14, own * (.3 + .7 * depth) * (.5 + .55 * sky)) * l.dark * r.range(.84, 1.18), tip = own * depth * sky;
-    const bent = q => V(q.x - l.p.x, q.y - l.p.y, q.z - l.p.z).multiplyScalar(.9 / l.R).add(V((q.x - C.x) / s.rx * .6, (q.y - C.y) / s.ry * .6 + .3, (q.z - C.z) / s.rx * .6)).normalize();
-    b.card(CELL[lod && s.cells[0] !== 'acacia' && s.cells[0] !== 'olive' && s.cells[c % s.cells.length] === 'ficus' ? 'umbrella' : s.cells[c % s.cells.length]], p, ax.multiplyScalar(half), up.multiplyScalar(half), bent, [k * (1 + .28 * tip + l.tint), k * (1 + .22 * tip), k * (1 - .12 * tip - l.tint)], swayAt(p.y), lod ? .5 : 1);
+    const k = Math.max(.14, own * (.2 + .92 * depth) * (.68 + .5 * sky)) * l.dark * r.range(.84, 1.18), tip = own * depth * sky;
+    const bent = q => V(q.x - l.p.x, q.y - l.p.y, q.z - l.p.z).multiplyScalar(.5 / l.R).add(V((q.x - C.x) / s.rx * .95, (q.y - C.y) / s.ry * .8 + .35, (q.z - C.z) / s.rx * .95)).normalize();
+    b.card(CELL[lod && s.cells[0] !== 'acacia' && s.cells[0] !== 'olive' && s.cells[c % s.cells.length] === 'ficus' ? 'umbrella' : s.cells[c % s.cells.length]], p, ax.multiplyScalar(half), up.multiplyScalar(half), bent, [k * (1 + .28 * tip + l.tint), k * (1 + .22 * tip), k * (1 - .12 * tip - l.tint + l.rich)], swayAt(p.y), lod ? .5 : 1);
   }
   return b.build();
 }
@@ -153,14 +153,14 @@ export function sprigs(seed) {
 export function vine(seed, len, width, strands, lod = 0) {
   const r = rng(seed, 91), b = builder(), n = lod ? strands : Math.round(strands * 1.6);
   for (let i = 0; i < n; i++) {
-    const x = ((i + .5) / n - .5) * width + r.range(-.4, .4), L = len * r.range(.16, 1) * (.75 + .25 * Math.sin(i * 1.7)), w = Math.min(1.1, width / n * r.range(.7, 1.1)) * (lod ? 1.5 : 1);
-    const z = r.range(-.25, .45), yaw = r.range(-.6, .6), k = r.range(.55, 1.1), seg = lod ? 1 : Math.max(1, Math.min(3, Math.round(L / 2.6)));
+    const x = ((i + .5) / n - .5) * width + r.range(-.4, .4), L = len * r.range(.16, 1) * (.75 + .25 * Math.sin(i * 1.7)), w = Math.min(1.1, width / n * r.range(1.2, 1.7)) * (lod ? 1.5 : 1);
+    const z = r.range(-.25, .45), yaw = r.range(-.6, .6), k = r.range(.55, 1.1), tall = 4.2 * w, seg = lod ? 1 : Math.max(1, Math.ceil(L / (tall * .72)));   // short lengths, overlapped: one long card would pull its leaves into ribbons
     for (let j = 0; j < seg; j++) {
-      const y0 = .25 - L * j / seg, y1 = .25 - L * (j + 1) / seg - (j < seg - 1 ? .9 : 0), nrm = V(Math.sin(yaw) * -.6, .4, 1).normalize();
-      b.card(CELL.vine, V(x + j * r.range(-.15, .15), (y0 + y1) / 2, z - j * .06), V(Math.cos(yaw) * w, 0, Math.sin(yaw) * w), V(0, (y0 - y1) / 2, 0), nrm, [k, k, k * .95], .3 * Math.min(1, -y0 / 5), 1, .3 * Math.min(1, -y1 / 4));
+      const y0 = .25 - L * j / seg, y1 = .25 - L * (j + 1) / seg - (j < seg - 1 ? tall * .3 : 0), flip = j % 2 ? -w : w, shade = k * (.82 + .3 * ((j * 7 + i * 3) % 5) / 4), nrm = V(Math.sin(yaw) * -.6, .4, 1).normalize();
+      b.card(CELL.vine, V(x + j * r.range(-.15, .15), (y0 + y1) / 2, z - j * .06), V(Math.cos(yaw) * flip, 0, Math.sin(yaw) * flip), V(0, (y0 - y1) / 2, 0), nrm, [shade * (1 + .1 * Math.sin(i * 2.3)), shade, shade * .95], .3 * Math.min(1, -y0 / 5), 1, .3 * Math.min(1, -y1 / 4));
     }
   }
-  if (!lod) for (let i = 0; i < strands * 3; i++) {
+  if (!lod) for (let i = 0; i < strands * 2; i++) {
     const x = (r() - .5) * width, h = r.range(.3, .5), y = r.range(-.7, .45), z = r.range(0, .6), k = .4 + .6 * THREE.MathUtils.clamp(z + y * .6 + .2, 0, 1), a = r.range(-.7, .7);
     b.card(CELL[i % 3 ? 'round' : 'glossy'], V(x, y, z), V(Math.cos(a) * h, r.range(-.2, .2), Math.sin(a) * h), V(0, h * .9, r.range(-.25, .1)), V(Math.sin(a) * -.7, .5, .8).normalize(), [k, k, k * .95], .05, 1);
   }

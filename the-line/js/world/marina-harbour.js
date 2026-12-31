@@ -11,6 +11,7 @@ import { yachtGeometry, yachtMat } from './marina-ship.js';
 import { BASIN } from './marina-water.js';
 
 const awning = new THREE.MeshStandardMaterial({ color: 0x9c6a86, roughness: .8, side: THREE.DoubleSide });
+const bell = new THREE.MeshStandardMaterial({ color: 0x3a2718, roughness: .42, metalness: .6, side: THREE.DoubleSide });      // hanging lamps of the hall
 const canvas = new THREE.MeshStandardMaterial({ color: 0xf2ece0, roughness: .85, side: THREE.DoubleSide });
 export const BERTH = { X: 232, z: -49 };           // where the cruise ship lies, along the north quay
 const YG = {}; const yacht = k => YG[k] ??= yachtGeometry(k);
@@ -53,7 +54,8 @@ export function harbourBay(i, walk) {
     // timber ceiling under the first deck, coffered, with long lights
     for (const [a, c] of [[-70, -40], [-40, -20], [-20, 20], [20, 40], [40, 70]]) for (const [z0, z1] of [[44.6, 60], [60, 74], [74, 97]]) { if (a === -20 && z0 < 62) { pix.add(a, -9.6, 83.2 - (z0 > 50 ? .6 : 0), 84.1, s * z0, s * z1, K.TIMBER, r()); pix.add(9.6, c, 83.2, 84.1, s * z0, s * z1, K.TIMBER, r()); continue; } pix.add(a, c, 83 - (z0 > 50 && z0 < 70 ? .8 : 0), 84.1, s * z0, s * z1, K.TIMBER, r()); }
     for (let x = -66; x < 68; x += 5) if (Math.abs(x) > 12) { const h = r.range(1.6, 5); if (r.chance(.6)) plants.vine(x, 83.6, s * 44.6, 2.4, h * 1.7, s > 0 ? Math.PI : 0, r.pick(['sage', 'silver', 'violet'])); }
-    for (let x = -50; x <= 50; x += 20) if (x) for (const z of [54, 68]) { far.box(M.metalDark, x - .03, x + .03, 58, 83, s * z - .03, s * z + .03); const g = new THREE.SphereGeometry(1.5, 12, 8); g.scale(1, .72, 1); g.translate(x, 57.4, s * z); far.geo(M.lamp, g); }
+    for (let x = -50; x <= 50; x += 20) if (x) for (const z of [54, 68]) { // pendants: a bronze bell on a rod, the light under its rim
+      far.box(M.metalDark, x - .07, x + .07, 58.6, 83.2, s * z - .07, s * z + .07); const g = new THREE.CylinderGeometry(.28, 1.25, 1.9, 12, 1, true); g.translate(x, 57.8, s * z); far.geo(bell, g); const l = new THREE.CylinderGeometry(.62, .5, .22, 10); l.translate(x, 56.95, s * z); far.geo(M.lamp, l); }
     // the open arches: glass to the desert on a light frame
     for (let y = 12; y < 84; y += 12) far.box(M.metalDark, g0, g1, y - .16, y + .16, s * 95.8, s * 96.3); for (let x = g0 + 6.3; x < g1; x += 6.3) far.box(M.metalDark, x - .11, x + .11, 0, 84, s * 95.8, s * 96.2); walk.wall(X0 + g0, X0 + g1, 0, 6, s * 96, s * 98);
     // jetty to the lift core, a timber deck on piles

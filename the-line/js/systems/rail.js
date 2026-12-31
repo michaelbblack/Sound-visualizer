@@ -88,7 +88,7 @@ export async function create(ctx) {
     R.leave = service === 'direct' ? null : act('Get off at next stop', () => { R.off = !R.off; });
     R.skip = act('Skip to the approach', () => { const s = R.j.at(Math.max(0, R.t)); if (s.phase === 'run' && s.wait > 40) { R.t += s.wait - 40; R.jump = true; } });
     R.exit = act('Step out', () => alight());
-    P.mount({ name: 'train', step: rideStep, eject() { ride = null; ctx.ui.trip(null); } }, 'train');
+    P.mount({ name: 'train', walk: true /* the train moves the rider itself; this tells the touch controls to stay */, step: rideStep, eject() { ride = null; ctx.ui.trip(null); } }, 'train');
     return R;
   }
   /** Seconds since the doors' station stop began, and until it ends; Infinity when held. */
@@ -163,7 +163,7 @@ export async function create(ctx) {
     if (root.visible) {
       ambient(dt, X);
       if (ride) { pos[ride.k] = ride.X; gap[ride.k] = ride.open; trains[ride.k].visible = true; }
-      for (let k = 0; k < 4; k++) { const g = trains[k], mine = ride?.k === k; g.position.set(ctx.rx(pos[k]), 0, TRACKS[k]); if (!g.visible) continue; const o = gap[k]; g.doors(k === 2 ? 0 : o, k === 1 ? 0 : o); g.riders?.focus(X - pos[k], P.z - TRACKS[k]); g.detail(mine ? 2 : Math.abs(pos[k] - X) < 260 && Math.abs(TRACKS[k] - P.z) < 26 ? 1 : 0); }
+      for (let k = 0; k < 4; k++) { const g = trains[k], mine = ride?.k === k; g.position.set(ctx.rx(pos[k]), 0, TRACKS[k]); if (!g.visible) continue; const o = gap[k]; g.doors(k === 2 ? 0 : o, k === 1 ? 0 : o); g.riders?.focus(X - pos[k], P.z - TRACKS[k]); g.detail(mine || ctx.q.name !== 'low' && down && !ride && Math.abs(TRACKS[k] - P.z) < 14 && Math.abs(pos[k] - X) < 130 ? 2 : Math.abs(pos[k] - X) < 260 && Math.abs(TRACKS[k] - P.z) < 26 ? 1 : 0); }
       const u = RU.uTrk.value; u.set(pos[0] - S.X, pos[1] - S.X, pos[2] - S.X, pos[3] - S.X); all.forEach(k => { if (!trains[k].visible) u.setComponent(k, 1e6); });
       const v = ride ? ride.s?.v || 0 : 0; RU.uBlur.value = v * (ride ? ride.rate : 0) / 60; const inHall = ride ? 1 - ease(clamp((Math.abs(local) - HALL + 6) / 12, 0, 1)) : 0; RU.uHall.value = inHall * .55;
       const cars = station.hall.visible && Math.abs(local) < 420; if (ride && !cars) { single[0] = ride.k; tunnels.update(ctx.rx(X), isExpressTrack(ride.k) ? pair : single, 3, place.position.x); } else if (ride) { tunnels.update(ctx.rx(X), all, 4, place.position.x); } else tunnels.update(place.position.x, all, 4, place.position.x);
@@ -186,7 +186,7 @@ export async function create(ctx) {
     if (ride) { if (ride.open > .8 && ride.t > 0 && !ride.out) out.push({ X: p.X, y: p.y, z: p.z, r: 2, label: `Step out at ${stationName(sn).en}`, act: alight }); return out; }
     if (p.mode !== 'walk') return out; const n = nearestStation(p.X), S = STATIONS[n];
     if (Math.abs(p.y - RAIL_Y) < 1 && Math.abs(p.X - S.X) < 102) for (let k = 0; k < 4; k++) {
-      const d = Math.abs(p.z - TRACKS[k]); if (d > 4.6 || (isExpressTrack(k) && Math.sign(p.z) !== Math.sign(TRACKS[k]))) continue;
+      const d = Math.abs(p.z - TRACKS[k]); if (d > 5.4 || (isExpressTrack(k) && Math.sign(p.z) !== Math.sign(TRACKS[k]))) continue;
       const to = stationName(heading(n, k) > 0 ? LAST : 0).en, kind = isExpressTrack(k) ? 'express' : 'local train', at = { X: p.X, y: p.y, z: p.z + (TRACKS[k] - p.z) * .3, r: 3 };
       if (!stopsHere(n, k)) out.push({ ...at, label: 'Expresses do not stop here', act() { ctx.ui.toast('Only 9 of the 49 stations are express stations. Take the local from the other side of the platform.'); } });
       else if (gap[k] > .5) out.push({ ...at, label: `Board the ${kind} to ${to}`, act: () => board(k) });

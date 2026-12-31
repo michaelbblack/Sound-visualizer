@@ -273,11 +273,11 @@ body:not(.photo) #photohint{display:none}
 .touch #loc span{font-size:16px;line-height:1.2}
 .touch #shade{background:linear-gradient(#0d141599,transparent 22%,transparent 70%,#0d141573)}
 .touch #bar button{min-height:44px}
-.touch #bar kbd,.touch #prompt kbd,.touch #trip kbd{display:none}
+.touch #bar kbd,.touch #prompt kbd,.touch #trip kbd,.touch .list kbd{display:none}
 .touch #bar .menu{display:flex;margin-left:auto}
 .touch .items{display:none}
 .touch #bar.open .items{display:grid;background:var(--paper);color:var(--ink);text-shadow:none;padding:8px 6px;border-radius:2px;min-width:150px;justify-items:stretch}
-.touch #prompt{background:var(--on);color:#18211f;text-shadow:none;padding:4px 20px 0;border-radius:3px;font-size:19px}
+.touch #prompt{background:var(--on);color:#18211f;text-shadow:none;padding:4px 20px 0;border-radius:3px;font-size:19px;width:max-content;max-width:100%}
 .touch #compass{display:none}
 .touch #toast{top:calc(112px + env(safe-area-inset-top))}
 .touch #foot{bottom:calc(30px + env(safe-area-inset-bottom));max-width:calc(100vw - 32px)}
@@ -300,6 +300,7 @@ body:not(.photo) #photohint{display:none}
   .docked #bar{right:10px}
   #dock{left:0;right:0;width:auto;top:auto;bottom:0;max-height:62dvh}
   .docked #touch,.docked #stick,.docked #foot{opacity:0;visibility:hidden}
+  body:not(.touch).riding #loc{visibility:hidden;opacity:0}      /* a narrow window has room for one of the two readouts */
   .touch #foot{bottom:calc(166px + env(safe-area-inset-bottom))}
   .touch.riding #foot{bottom:calc(158px + env(safe-area-inset-bottom))}
   .touch.stuck #foot{bottom:calc(30px + env(safe-area-inset-bottom))}

@@ -37,7 +37,8 @@ export function createInput(ctx, root, host) {
   }
   function unlock() { wanted = false; if (locked()) document.exitPointerLock(); }
   document.addEventListener('pointerlockerror', () => fail());
-  document.addEventListener('pointerlockchange', () => { if (locked()) tried = true; else { keys.clear(); sync(); } host.lockChanged(locked()); });
+  document.addEventListener('pointerlockchange', () => { if (locked() && !wanted) return document.exitPointerLock();      // a panel opened while the request was on its way
+    if (locked()) tried = true; else { keys.clear(); sync(); } host.lockChanged(locked()); });
   addEventListener('mousemove', e => { if (locked() && Math.abs(e.movementX) < 300 && Math.abs(e.movementY) < 300) look(e.movementX, e.movementY); });
 
   // ---- pointers on the view: mouse drag, left-thumb stick, right-side look

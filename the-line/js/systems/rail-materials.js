@@ -23,6 +23,7 @@ const uniformsOnly = () => { const { reversed, ...u } = RU; return u; };
 
 const COMMON = /* glsl */`
 uniform float uStn, uBlur, uHall, uTime; uniform vec4 uTrk; uniform vec3 uDay;
+float dstep(float a, float b, float x){ return 1.-smoothstep(b,a,x); }   // falling from 1 at b to 0 at a
 float hash(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
@@ -33,52 +34,60 @@ const float TOP=21.;
 // distance to the axis of the nearest column (every 28 m, |z| = 12.5)
 vec2 colQ(vec2 xz){ return vec2(mod(xz.x,28.)-14., abs(xz.y)-12.5); }
 float flare(float y){ float u=clamp((y-7.)/14.,0.,1.); return .95+11.55*(1.-sqrt(1.-u*u)); }
-// radiance of the vault seen from below at a plan position
+// ribs are radial, 28 to a column: metres to the nearest one, for a point q from the column's axis
+float ribDist(vec2 q){ return abs(fract(atan(q.y,q.x)*4.45634)-.5)*.2244*length(q); }
+// from the axis of the nearest real column (none stand beyond |x| = 98)
+vec2 bayQ(vec2 xz){ return vec2(xz.x-(floor(clamp(xz.x,-98.,97.9)/28.)*28.+14.), abs(xz.y)-12.5); }
+// metres to the nearest light slot: along the ridges where two fans meet, and either side of the arcade beam
+float slotDist(vec2 xz){ float az=abs(xz.y); vec2 q=abs(bayQ(xz)); return az<25.?min(abs(14.-q.x),12.5-q.y):az-25.; }
+float gSoft=0.;                                         // metres of blur when a rough floor mirrors the slots
+// radiance of the vault seen from below at a plan position: plaster washed by the slots, shaded beside its ribs
 vec3 laylight(vec2 xz){
-  float az=abs(xz.y); vec3 day=vec3(1.,.97,.92)*1.75, warm=vec3(1.,.78,.54);
-  float cloud=.70+.5*noise(xz*.045+3.)*(.7+.6*noise(xz*.16));
-  if(az<25.){ vec2 q=colQ(xz); float d=length(q); float l=smoothstep(3.6,10.,d);
-    return mix(warm*(.16+.045*d), day*cloud, l*l*(3.-2.*l)); }
-  float t=smoothstep(25.2,28.5,az)*smoothstep(43.,37.,az);
-  return mix(warm*.55, day*.92*cloud, t); }
+  float az=abs(xz.y), s=slotDist(xz), wash=exp(-s*.27), c; vec3 day=vec3(1.,.965,.905), warm=vec3(1.,.76,.52);
+  if(az<25.){ vec2 q=bayQ(xz); float d=length(q), on=1.-smoothstep(12.3,12.9,d);
+    c=(.29+.64*wash)*mix(.66,1.,smoothstep(1.5,8.,d))*(1.-on*(.46*exp(-ribDist(q)*7.)+.16*exp(-ribDist(q)*2.2))); }
+  else { float r=abs(fract(xz.x/3.5+.5)-.5)*3.5; c=(.28+.56*wash+.30*exp(-max(43.6-az,0.)*.30))*(1.-.42*exp(-r*7.)-.16*exp(-r*2.2)); }
+  vec3 col=mix(warm,day,smoothstep(.18,.62,c))*c; float lip=smoothstep(.62,.68,s)*(1.-smoothstep(.84,.90,s));
+  return mix(col*(1.-.6*lip*step(gSoft,.01)), day*2.3, (1.-smoothstep(max(.50-gSoft,-.01),.62+gSoft*1.6,s))*.56/(.56+gSoft*.45)); }
 vec3 paint(vec3 p){ return vec3(.62,.62,.61)*(p.y>.85&&p.y<1.95?.22:1.)+(p.y>.85&&p.y<1.95?vec3(.30,.25,.18):vec3(0.)); }
 float box3(vec3 p, vec3 b){ vec3 q=abs(p)-b; return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.); }
-float gOcc=0.;                                          // distance to whatever hides the vault: columns, bridges, trains
 float hallMap(vec3 p){
   float d=TOP-p.y+step(43.6,abs(p.z))*14.; d=min(d,48.-abs(p.z)); d=min(d,124.5-abs(p.x));
   float o=p.y<15.?(length(colQ(p.xz))-flare(p.y))*.75:9.;
   float bx=abs(abs(p.x)-28.); o=min(o,box3(vec3(bx,p.y-6.2,max(abs(p.z)-1.,0.)),vec3(4.5,.42,32.)));
   float t=p.z<0.?(p.z<-12.?uTrk.x:uTrk.y):(p.z<12.?uTrk.z:uTrk.w); float tz=abs(abs(p.z)<12.5?abs(p.z)-3.6:abs(p.z)-21.4);
-  o=min(o,box3(vec3(p.x-t,p.y-1.2,tz),vec3(101.,1.85,1.65))); gOcc=o; if(p.y>=15.) o=(length(colQ(p.xz))-flare(p.y))*.75; return min(d,o); }
+  o=min(o,box3(vec3(p.x-t,p.y-1.2,tz),vec3(101.,1.85,1.65))); if(p.y>=15.) o=(length(colQ(p.xz))-flare(p.y))*.75; return min(d,o); }
 float gT=0.;
 vec3 hallShade(vec3 p){
   float az=abs(p.z), bx=abs(abs(p.x)-28.);
   if(p.y>5.6&&p.y<6.8&&bx<4.7&&az<33.2) return p.y<6.2?vec3(.42,.27,.16)+vec3(1.,.72,.42)*.7*line(bx,3.,.35):vec3(.5);
-  if(p.y>17.&&az<43.8){ vec2 q=colQ(p.xz); float rib=az<25.?smoothstep(.06,.035,abs(fract(atan(q.y,q.x)/6.2832*28.)-.5))*step(length(q),12.6):smoothstep(.12,.07,abs(fract(p.x/3.5+.5)-.5)*3.5);
-    return mix(laylight(p.xz), vec3(.34,.19,.10), rib*smoothstep(75.,25.,gT)); }
+  if(p.y>17.&&az<43.8){ vec2 q=colQ(p.xz); float rib=az<25.?dstep(.06,.035,abs(fract(atan(q.y,q.x)/6.2832*28.)-.5))*step(length(q),12.6):dstep(.12,.07,abs(fract(p.x/3.5+.5)-.5)*3.5);
+    return mix(laylight(p.xz), vec3(.34,.19,.10), rib*dstep(75.,25.,gT)); }
   if(az>47.5) return vec3(.60,.52,.42)*(.6+.6*smoothstep(0.,16.,p.y));
   if(length(colQ(p.xz))-flare(p.y)<.4) return mix(vec3(.40,.35,.28), laylight(p.xz), smoothstep(8.,17.,p.y));
   if(abs(p.x)>124.) return vec3(.22,.18,.13);
+  if(p.y>3.3) return mix(vec3(.40,.35,.28),laylight(p.xz),smoothstep(5.,17.,p.y));   // a ray that ran out of steps beside a fan
   return paint(p); }
 vec3 hallEnv(vec3 p, vec3 r, float rough){
   vec3 avgr=mix(vec3(.17,.14,.105), vec3(.92,.93,.92), smoothstep(-.3,1.,r.y));
   if(rough>.5) return avgr;
-  float t=.15, clear=1.; vec3 q=p; for(int i=0;i<34;i++){ q=p+r*t; float d=hallMap(q); clear=min(clear,gOcc/(t*rough*.14+.02)); gT=t; if(d<.03+t*.002||t>260.) break; t+=max(d,.04); }
+  float t=.15; vec3 q=p; for(int i=0;i<34;i++){ q=p+r*t; float d=hallMap(q); gT=t; if(d<.03+t*.002||t>260.) break; t+=max(d,.04); }
+  gSoft=rough>.05?clamp(gT*rough*.6,1.6,3.2):0.;           // wide enough to hide the uneven steps of rays that graze a fan
   vec3 c=q.y<.05&&r.y<0.?vec3(.24,.20,.155):hallShade(q);
-  c=mix(avgr*.8,c,mix(smoothstep(0.,1.,clear),1.,step(q.y,15.)*.6));      // a rough floor blurs the edges of what it mirrors
+  gSoft=0.; 
   return mix(c, avgr, min(rough*1.7,.85)); }
 // irradiance / pi in the hall
 vec3 hallIrr(vec3 p, vec3 n){
   float az=abs(p.z), up=.5+.5*n.y;
   float cd=length(colQ(p.xz)), nave=1.-smoothstep(24.,27.,az);
-  float open=mix(1.,mix(.52,1.08,smoothstep(0.,11.,cd)),nave)*mix(1.,.86,smoothstep(12.,0.,abs(az-25.)));
+  float open=mix(1.,mix(.52,1.08,smoothstep(0.,11.,cd)),nave)*mix(1.,.86,dstep(12.,0.,abs(az-25.)));
   vec3 e=mix(vec3(.20,.165,.125), vec3(.90,.92,.93)*open, up*up*.75+up*.25);
   // the side facing the bright middle of the nearest bay is lighter
   vec2 cq=colQ(p.xz); e*=1.+.28*dot(n.xz,cq/max(cd,.5))*step(cd,3.5)*nave;
-  float bx=abs(abs(p.x)-28.), s=smoothstep(8.,3.4,bx)*smoothstep(35.,31.,az)*smoothstep(6.4,5.6,p.y);
+  float bx=abs(abs(p.x)-28.), s=dstep(8.,3.4,bx)*dstep(35.,31.,az)*dstep(6.4,5.6,p.y);
   e*=mix(1.,.5,s); e+=vec3(1.,.70,.42)*s*(.10+.34*max(n.y,0.))*(.6+.4*cos((abs(p.x)-28.)*2.09));
   e*=mix(1.,.8,smoothstep(98.,126.,abs(p.x)));
-  e*=mix(1.,.30,smoothstep(0.,-1.1,p.y)*step(0.,TOP-p.y));
+  e*=mix(1.,.30,dstep(0.,-1.1,p.y)*step(0.,TOP-p.y));
   e+=vec3(1.,.88,.70)*.50*smoothstep(36.,47.,az)*(.45+.55*smoothstep(0.,18.,p.y))*step(9.,abs(p.x));
   e+=vec3(1.,.95,.86)*1.3*smoothstep(5.,30.,p.y)*smoothstep(43.,44.5,az);
   return e; }
@@ -89,12 +98,12 @@ vec3 tunIrr(vec3 wp, vec3 n){ float b=smoothstep(4.,16.,uBlur); return vec3(1.,.
 vec3 cabEnv(vec3 p, vec3 r){
   float tz=(sign(r.z)*1.5-p.z)/(abs(r.z)<1e-4?1e-4:r.z), ty=((r.y>0.?2.32:0.)-p.y)/(abs(r.y)<1e-4?1e-4:r.y);
   if(ty<tz){ float z=p.z+r.z*ty; if(r.y<0.) return vec3(.13,.11,.09);
-    float a=abs(z); return vec3(.62,.6,.57)+vec3(1.,.95,.86)*5.*smoothstep(.10,.07,abs(a-.86)); }
+    float a=abs(z); return vec3(.62,.6,.57)+vec3(1.,.95,.86)*5.*dstep(.10,.07,abs(a-.86)); }
   float y=p.y+r.y*tz, x=p.x+r.x*tz; if(y>.86&&y<1.92) return mix(vec3(.03,.028,.026),vec3(.7),uHall)+vec3(.35,.3,.24)*step(.86,abs(fract(x/2.)*2.-1.));
   return y>1.92?vec3(.68,.65,.6):vec3(.30,.25,.20); }
 vec3 cabIrr(vec3 p, vec3 n){
   float a=abs(p.z); vec3 e=mix(vec3(.86,.82,.75), vec3(1.22,1.17,1.08), .5+.5*n.y);
-  e*=mix(1.,.62,smoothstep(1.1,.0,p.y)*(.55+.45*smoothstep(.35,.7,a))); e+=vec3(1.,.93,.82)*.5*max(n.y,0.)*smoothstep(.6,.05,abs(a-.86))*smoothstep(.2,1.4,p.y);
+  e*=mix(1.,.62,dstep(1.1,.0,p.y)*(.55+.45*smoothstep(.35,.7,a))); e+=vec3(1.,.93,.82)*.5*max(n.y,0.)*dstep(.6,.05,abs(a-.86))*smoothstep(.2,1.4,p.y);
   e+=uHall*vec3(.5)*max(0.,-n.z*sign(p.z)+.3)*smoothstep(.2,1.2,p.y); return e; }
 // the inclined escalator shaft: light rings every 7 m, daylight pouring in at the top. d = metres below the canyon floor
 vec3 shaftIrr(vec3 p, vec3 n){ float d=48.-p.y, s=fract(p.x/3.5+.5)-.5;
@@ -136,10 +145,11 @@ vec3 env(vec3 r, float rough){
     return abs(vS.x)<124.6?hallEnv(vS,r,rough):tunIrr(vP+r*2.,r)*1.2;
   #endif
 }
-vec3 lit(vec3 alb, vec3 n, float rough, float metal){
+vec3 litF(vec3 alb, vec3 n, float rough, float metal, float f0){
   vec3 V=normalize(cameraPosition-vP), r=reflect(-V,n); float f=pow(1.-max(dot(n,V),0.),5.);
-  vec3 F0=mix(vec3(.04),alb,metal), F=F0+(max(vec3(1.-rough),F0)-F0)*f;
+  vec3 F0=mix(vec3(f0),alb,metal), F=F0+(max(vec3(1.-rough),F0)-F0)*f;
   return alb*(1.-metal)*irr(n)+env(r,rough)*F*mix(1.,.8,rough); }
+vec3 lit(vec3 alb, vec3 n, float rough, float metal){ return litF(alb,n,rough,metal,.04); }
 // The head-house stands where another builder's paving and furniture are. Its inside is
 // therefore drawn as a view through the doorway: only rays that pass the opening count, and
 // they take the depth of the doorway, so whatever stands inside the house is covered.
@@ -160,27 +170,29 @@ const BODY = {
   // polished pale stone, bronze inlays, studded warning strip along every platform edge
   floor: /* glsl */`vec3 n=normalize(vN); vec2 g=vUv; vec3 t=.47*texture2D(tA,g/vec2(4.2,4.2)+floor(g/vec2(1.4,.7)+.001)*vec2(.37,.61)).rgb;
     float az=abs(vS.z); vec3 a=t*mix(.80,1.02,hash(floor(g/vec2(1.4,.7))))*vec3(.98,.97,.95); float jt=max(line(g.x,1.4,.006),line(g.y,.7,.006)); a*=1.-.45*jt;
-    float rough=.24+.10*noise(g*2.);
-    float band=smoothstep(.02,.0,abs(az-25.9)-.35); a=mix(a,t*vec3(.42,.36,.30),band);
+    float rough=.13+.09*noise(g*2.);
+    float band=dstep(.02,.0,abs(az-25.9)-.35); a=mix(a,t*vec3(.42,.36,.30),band);
     float in0=min(min(abs(az-5.45),abs(az-19.55)),abs(az-23.25));
     #if ZONE==1
     a*=1.65;
     #else
     if(n.y>.5&&abs(vS.y)>.05) a*=.95;                    // bridge decks and stairs
     else if(n.y>.5){ if(in0<.32){ a=vec3(.30,.27,.24)*(.9+.2*hash(floor(g*8.))); rough=.4; }
-      else if(in0>.75&&in0<1.35){ vec2 q=fract(g/.15)-.5; float w=fwidth(g.x)+fwidth(g.y), s=smoothstep(.30,.16,length(q))*smoothstep(.12,.03,w); a=mix(vec3(.66,.50,.24),vec3(.92,.74,.42),s); rough=.55; n=normalize(n+vec3(q.x,0.,q.y)*s*1.4); }
+      else if(in0>.75&&in0<1.35){ vec2 q=fract(g/.15)-.5; float w=fwidth(g.x)+fwidth(g.y), s=dstep(.30,.16,length(q))*dstep(.12,.03,w); a=mix(vec3(.66,.50,.24),vec3(.92,.74,.42),s); rough=.55; n=normalize(n+vec3(q.x,0.,q.y)*s*1.4); }
       float inl=line(vS.x-14.,28.,.06)*step(5.9,az); a=mix(a,vec3(.45,.27,.14),inl); }
     else { a*=.8; rough=.5; }
     #endif
-    put(lit(a,n,rough,0.));`,
+    put(litF(a,n,rough,0.,rough<.3?.085:.04));`,          // polished stone
   stone: /* glsl */`vec3 n=normalize(vN); vec2 c=floor(vUv/vec2(2.8,1.4)); vec2 f=fract(vUv/vec2(2.8,1.4)); if(mod(c.x+c.y,2.)>.5) f.x=1.-f.x;
     vec3 t=texture2D(tB,(f*vec2(2.8,1.4)+c*vec2(0.,.33))/vec2(6.,5.)).rgb; vec3 a=mix(t,t*t*1.25+.05,.15)*vC*mix(.9,1.05,hash(c)); a=mix(a,vec3(.56,.49,.40)*(.55+a.g*1.0),.55)*1.22;
     a*=1.-.55*max(line(vUv.x,2.8,.012),line(vUv.y,1.4,.012)); put(lit(a,n,.34,0.));`,
-  // vault: plaster that turns into back-lit fabric between the ribs
-  vault: /* glsl */`vec3 n=normalize(vN); float az=abs(vS.z); vec3 l=laylight(vS.xz); float g=smoothstep(.75,1.9,l.g);
-    float seam=az<25.?line(length(colQ(vS.xz)),1.75,.05):line(az,2.2,.05);
-    vec3 sh=vec3(.70,.65,.58)*hallIrr(vS,n)+vec3(1.,.72,.44)*.30*exp(-max(vS.y-6.5,0.)*.16)*smoothstep(4.,7.5,vS.y); float low=smoothstep(17.,7.,vS.y); sh*=mix(1.,.94,low)*(1.-.25*line(vUv.y,1.75,.02)*(1.-g));
-    put(mix(sh,l,g*step(9.,vS.y))*(1.-.32*seam*g));`,
+  // vault: plaster panels between the ribs, washed from the light slots; the column below is lit by the hall
+  vault: /* glsl */`vec3 n=normalize(vN); float az=abs(vS.z), s=slotDist(vS.xz); vec2 q=bayQ(vS.xz); float d=length(q), seam, tone;
+    if(az<25.){ seam=line(d,1.75,.035); tone=hash(vec2(mod(floor(atan(q.y,q.x)*4.45634+.5),28.),floor(d/1.75+.5))+floor(vS.xz/vec2(28.,25.))*7.); }
+    else { seam=line(az-25.,2.2,.035); tone=hash(vec2(floor(vS.x/3.5),floor((az-25.)/2.2+.5))); }
+    float solid=smoothstep(.60,.90,s); vec3 l=laylight(vS.xz)*mix(1.,(1.-.42*seam)*mix(.90,1.06,tone),solid);
+    vec3 sh=vec3(.66,.61,.54)*hallIrr(vS,n)*(1.-.25*line(vUv.y,1.75,.02)); sh+=vec3(1.,.72,.44)*.16*exp(-max(vS.y-6.5,0.)*.2)*smoothstep(3.,7.5,vS.y);
+    put(mix(sh,l,smoothstep(8.,15.,vS.y)));`,
   metal: /* glsl */`vec3 n=normalize(vN); float b=texture2D(tA,vUv*vec2(.5,.5)).r; float rough=.24+.18*b; put(lit(vC*(.85+.3*b),normalize(n+(b-.5)*.05),rough,1.));`,
   matte: /* glsl */`vec3 n=normalize(vN); float g=ZONE==1?1.:.9+.2*noise(vUv*7.)*noise(vUv*1.3+4.); put(lit(vC*g,n,.75,0.));`,
   gloss: /* glsl */`vec3 n=normalize(vN); put(lit(vC,n,.12,0.));`,
@@ -234,16 +246,16 @@ void main(){ if(abs(vS.x)<124.) discard; vec3 n0=normalize(vN),n=n0; vec3 a; flo
       float d=1.-smoothstep(.6,3.,B); float f=fbm(vec2(x*1.7,s*1.7)); vec3 rk=mix(vec3(.27,.225,.185),vec3(.50,.42,.335),clamp(mix(.5,f,d),0.,1.)*.45+.30*big+.25*noise(vec2(x*.12,s*2.6+x*.1)));
       rk=mix(rk,vec3(.46,.44,.42),smoothstep(.52,.60,noise(vec2(x*.09+5.,s*.35)))*.75);            // sprayed concrete
       float hole=line(s,.82,.05)*step(.5,noise(vec2(x*.24,floor(s/.82+.5)*7.)))*d; rk*=1.-.55*hole;  // half-barrels of the blast holes
-      vec2 q=vec2(mod(x,2.)-1.,mod(s,2.)-1.); float plate=smoothstep(.13,.11,max(abs(q.x),abs(q.y)))*d; rk=mix(rk,vec3(.34,.33,.31),plate);
+      vec2 q=vec2(mod(x,2.)-1.,mod(s,2.)-1.); float plate=dstep(.13,.11,max(abs(q.x),abs(q.y)))*d; rk=mix(rk,vec3(.34,.33,.31),plate);
       a=rk*mix(1.,.72+.56*streak,1.-d); }
     else { float r=line(x,2.,.03)*(1.-smoothstep(.3,1.2,B)), l=line(s+floor(x/2.)*1.3,3.9,.03)*(1.-smoothstep(.6,2.,B)); a=vec3(.46,.45,.43)*(.86+.2*big)*mix(1.,.8+.4*streak,smoothstep(.6,2.,B)); a*=1.-.6*max(r,l);
-      vec2 q=vec2(mod(x,2.)-1.,mod(s,1.3)-.65); a*=1.-.5*smoothstep(.11,.09,length(q*vec2(.6,1.)))*(1.-smoothstep(.2,.8,B)); }
+      vec2 q=vec2(mod(x,2.)-1.,mod(s,1.3)-.65); a*=1.-.5*dstep(.11,.09,length(q*vec2(.6,1.)))*(1.-smoothstep(.2,.8,B)); }
     // cross passage to the next tunnel every 140 m
     float cx=mod(x,140.)-70.; if(vC.r>.5&&abs(cx)<1.7&&y>0.&&y<2.5){ add=mix(vec3(.62,.60,.52),vec3(.95,.92,.82),y/2.5)*(1.-.5*smoothstep(1.2,1.7,abs(cx))); a=vec3(0.); }
     if(vC.r>.5&&abs(cx)<1.1&&y>2.65&&y<3.05) add=vec3(.05,1.,.38)*1.6;
   } else if(vK<1.5) a=vec3(.17,.165,.16)*(.8+.4*noise(vec2(x/max(1.,B),s*4.)));
   else a=vC*(.85+.3*noise(vec2(x/max(1.,B*2.),s*6.)));
-  float ldx=(mod(-vP.x+10.,20.)-10.)*(1.-soft); vec3 ld=normalize(vec3(ldx,(1.95-y)*.8,0.)+n0*(vK<.5?1.5:3.)); float L=lamps(vP.x,soft)*mix(.35+1.1*max(dot(n,ld),0.),1.,soft); float wash=smoothstep(3.6,1.2,abs(y-1.95));
+  float ldx=(mod(-vP.x+10.,20.)-10.)*(1.-soft); vec3 ld=normalize(vec3(ldx,(1.95-y)*.8,0.)+n0*(vK<.5?1.5:3.)); float L=lamps(vP.x,soft)*mix(.35+1.1*max(dot(n,ld),0.),1.,soft); float wash=dstep(3.6,1.2,abs(y-1.95));
   vec3 e=vec3(1.,.83,.60)*(.07+L*(.26+1.1*wash*(vK<.5?1.:.5)))*(.72+.28*n.y)+vec3(.55,.62,.72)*.05;
   vec3 c=a*e+add; float far=exp(-distance(cameraPosition,vP)/190.); gl_FragColor=vec4(mix(vec3(.060,.050,.038),c,far),1.); }`;
 /** The rock tunnel; geometry carries aIn (inward normal), aK (0 wall, 1 invert, 2 fittings), uv (perimeter total, position). */
@@ -255,4 +267,4 @@ export const pillarMaterial = () => cache.get('pil') || (cache.set('pil', new TH
 /** Lamps and other glowing things that smear with speed: instance scale x is the streak length. */
 export const lampMaterial = () => cache.get('lamp') || (cache.set('lamp', new THREE.ShaderMaterial({ uniforms: uniformsOnly(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: 'varying vec3 vS; varying vec2 vE; uniform float uStn; void main(){ vec4 w=modelMatrix*instanceMatrix*vec4(position,1.); vE=vec2(position.x,position.y); vS=vec3(w.x-uStn,w.y+48.,w.z); gl_Position=projectionMatrix*viewMatrix*w; }',
-  fragmentShader: `varying vec3 vS; varying vec2 vE; ${COMMON} void main(){ if(abs(vS.x)<124.) discard; float e=mix(1.,smoothstep(.5,.25,abs(vE.x)),smoothstep(1.,4.,uBlur)); gl_FragColor=vec4(vec3(1.,.80,.52)*9.*e*min(1.,1.6/max(1.6,uBlur*.8)),1.); }` })), cache.get('lamp'));
+  fragmentShader: `varying vec3 vS; varying vec2 vE; ${COMMON} void main(){ if(abs(vS.x)<124.) discard; float e=mix(1.,dstep(.5,.25,abs(vE.x)),smoothstep(1.,4.,uBlur)); gl_FragColor=vec4(vec3(1.,.80,.52)*9.*e*min(1.,1.6/max(1.6,uBlur*.8)),1.); }` })), cache.get('lamp'));

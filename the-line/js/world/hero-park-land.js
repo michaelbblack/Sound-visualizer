@@ -75,6 +75,7 @@ export function terrace(S, core) {
   const make = (B, mat, o) => { const g = new THREE.BufferGeometry(), n = B.P.length / 3, nn = new Float32Array(n * 3); for (let i = 0; i < n; i++) nn[i * 3 + 1] = 1; g.setAttribute('position', new THREE.Float32BufferAttribute(B.P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nn, 3)); g.setAttribute('aEx', new THREE.Float32BufferAttribute(B.E, 4)); g.setIndex(B.I); S.mesh(g, mat, o); };
   make(G, MT.ground, { cast: false }); make(pool, MT.pool, { cast: false });
   W.box(K.EARTH, a0, a1, Y - 15, Y + WATER - .02, 96.9, 97.3, 16 | 32, 5); if (lod > 1) { trees(S, core, r); return; }
+  W.quad(K.PAVE, [[core - 9.8, Y - .02, AXIS + 9.8], [core + 9.8, Y - .02, AXIS + 9.8], [core + 9.8, Y - .02, 44], [core - 9.8, Y - .02, 44]], 3);      // the lawn stops at the trunk: close the gaps between its ribs
   S.wall(core - 9.5, core + 9.5, Y, Y + 84, 47.4, AXIS + 9.6); for (const s of [-1, 1]) S.wall(core + s * 9.3 - .3, core + s * 9.3 + .3, Y, Y + 84, 44.2, 47.6);
   if (S.crowd) S.crowd.skip = (x, z) => KEEP.some(k => Math.hypot(x + core - k[0], z - k[1]) < 9);      // nobody right in front of the saved views
   if (core === 140) water(S); ring(S, core, r); piers(S, core, r); trees(S, core, r); beds(S, core, r); kiosks(S, core, r); people(S, core, r);

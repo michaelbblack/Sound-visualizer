@@ -86,7 +86,7 @@ export async function create(ctx) {
   const outside = new THREE.Group(); ctx.scene.add(outside);
   const cn = canal(CANAL_WEST, BASIN.x0, walk), bs = outerBasin(walk); { const m = TAXI_STOPS[0]; taxiPier(cn.b, walk, m.X, m.X, 1, 53.2, 60); } addMeshes(outside, [...cn.b.take(bs.b).meshes().map(m => ({ ...m, cast: m.cast && !SLIM.has(m.material) })), ...bs.plants.meshes(0, { cast: false }, true)]);
   const fine = addMeshes(new THREE.Group(), bs.fine.meshes().map(m => ({ ...m, cast: false }))); outside.add(fine);
-  outside.add(vista([[620, 38], [1010, 33], [1560, 35], [2300, 31], [3500, 33], [5600, 30]]));
+  outside.add(vista([[349.4, -1], [620, 38], [1010, 33], [1560, 35], [2300, 31], [3500, 33], [5600, 30]]));
   const fleets = new THREE.Group(); outside.add(fleets); { const l = fleet(bs.boats, 31, WATER_Y, true); addMeshes(fleets, l.map(m => ({ ...m, cast: false }))); l.forEach((m, k) => m.src.forEach((b, i) => { const s = bs.boats.find(q => q.x === b.x && q.z === b.z); s.o = fleets.children[k]; s.i = i; s.m = m.matrices.slice(i * 16, i * 16 + 16); s.c = m.colors.slice(i * 3, i * 3 + 3); })); }
   // boats within a stone's throw are swapped for their full version: rails, fenders, lines, seams in the deck
   const CLOSE = 70, SLOTS = 26, none = new THREE.Matrix4().makeScale(0, 0, 0), mt = new THREE.Matrix4(), tint = new THREE.Color(), detail = {}; let cX = 1e9, cZ = 1e9;
@@ -172,9 +172,9 @@ export async function create(ctx) {
     /** Board the taxi at once (used by the pier prompt, tours and tests). */
     ride(to) { const p = ctx.player; taxi.aboard = true; depart(to); p.X = taxi.X - 1.5; p.y = taxi.y; p.z = taxi.z; vehicle.clock = 1; p.mount(vehicle); },
     update(dt) {
-      const p = ctx.player, near = p.X < 9500; if (outside.visible !== near) for (const o of [outside, water.group, water.wakes, ship.g, taxi.g, chand.group, ...craft.map(c => c.g)]) o.visible = near;
+      const p = ctx.player, near = p.X < 9500, seen = near && (p.X < 3300 || Math.abs(p.z) > 98 || p.y > 480); if (outside.visible !== near) for (const o of [outside, water.group, water.wakes, ship.g, taxi.g, chand.group, ...craft.map(c => c.g)]) o.visible = near;
       chand.update(dt); sail(dt); ferry(dt, p); cruise(dt); if (!near) return;
-      const show = ctx.chunks.root.visible || p.y > -20; for (const o of [outside, water.group, water.wakes, ship.g, taxi.g, chand.group]) o.visible = show;
+      const show = ctx.chunks.root.visible || p.y > -20; for (const o of [outside, water.group, water.wakes, ship.g, taxi.g, chand.group]) o.visible = show && (seen || o === water.group); // deep in the canyon the harbour is behind two kilometres of haze
       fleets.visible = p.X < 430 || p.y > 150; fine.visible = p.X < 120 && p.X > -1100 && p.y < 120; if (fleets.visible) berths(p); outside.position.set(ctx.rx(0), 0, 0); water.wakes.position.set(0, WATER_Y, 0); groves();
       const far = p.X > 1190 ? p.X - 1190 : p.X < CANAL_WEST ? CANAL_WEST - p.X : 0; water.update(far < 220 && p.y < 330 && p.y > -4);
     },

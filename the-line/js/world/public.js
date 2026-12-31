@@ -12,10 +12,12 @@ import { decks, rail, bridge } from './public-edges.js';
 import * as P from './public-plan.js';
 import * as F from './public-furniture.js';
 import { buildSigns, totem } from './public-signs.js';
+import { loadFigures, Crowd } from './hero-park-people.js';
 
 export * from './public-plan.js';
 
 const L = -70, R = 70, WATER = -.3;
+let figures = null;                                 // posed people for the galleries
 const kerbMat = (v, k) => ['sand', 'white', 'bronze', 'concrete'][hash(v, k, 5) % 4];
 
 /** Ranges of [-70,70] left after removing holes [[a,b],...] */
@@ -81,6 +83,7 @@ function boulevard(K, v, k, lod, solid) {
     if (lod) slots(1); else { K.near(k, () => slots(0)); K.away(k, () => slots(1)); }
     for (let i = -5; i < 5; i++) { const x = i * 14 + 7; if (Math.abs(x) > 12) F.lamp(K, lod ? null : solid, x, y, s * 38.4, false, lod + 1); }
     if (k && !lod) K.near(k, () => {
+      for (let i = -4; i <= 4; i++) { const x = i * 14; if (i && !p.bridges.some(b => b.level === k && Math.abs(b.x - x) < b.w / 2 + .8)) K.box('lamp', x - .5, x + .5, y + .16, y + .21, s * 26.17, s * 26.22, 'xXy'); }
       for (let i = -4; i <= 4; i++) { if (!i) continue; const x = i * 14; if (p.bridges.some(b => b.level === k && Math.abs(b.x - x) < b.w / 2 + 2.4)) continue;
         if (r.chance(.6)) F.bench(K, solid, x, y, s * 27.25, s > 0 ? Math.PI : 0, 2.4); else if (r.chance(.6)) F.scope(K, solid, x, y, s * 26.75, s); }
       // water rill beside the planting
@@ -89,23 +92,40 @@ function boulevard(K, v, k, lod, solid) {
     });
   }
 }
+/** A lowered timber soffit over the last metres before the glass, hung on rods, with warm light along its edge */
+function lookout(K, q, y, z, lod) {
+  const a = q.x0 + .4, b = q.x1 - .4, h = y + 5.3; K.box('bronze', a, b, h, h + .5, z(90.2), z(90.32)); K.box('bronze', a, b, h + .12, h + .3, z(90.32), z(97), lod ? '' : 'xX'); K.box('bronze', a, b, h, h + .5, z(96.9), z(97), 'xX');
+  K.box('lamp', a + .2, b - .2, h + .06, h + .1, z(90.34), z(90.42)); if (lod) return;
+  const n = Math.round((b - a) / .42), p = (b - a) / n; K.tint(0xa58e70); for (let i = 0; i < n; i++) K.box('paint', a + (i + .12) * p, a + (i + .88) * p, h + .02, h + .12, z(90.5), z(96.8), 'YzZ');
+  for (let i = 0; i <= 4; i++) { const x = a + .6 + (b - a - 1.2) * i / 4; for (const d of [91, 96]) K.box('dark', x - .015, x + .015, h + .3, y + q.h, z(d) - .015, z(d) + .015, 'yY'); }
+}
+/** Visitors at the glass, standing still: [pose, x from the middle, |z|, turn from facing out] */
+const LOOKERS = [['stand', -4.9, 95.5, .25], ['stand', -4.1, 95.6, -.5], ['stand', 3.9, 95.5, .1], ['walk', 8.2, 94.1, 1.4], ['stand', 6.3, 88.3, .5]];
+function lookers(v, k) {
+  const crowd = new Crowd(figures); crowd.pick = v * 5 + k; for (const q of plan(v).portals) if (q.level === k) { const w = q.x1 - q.x0, c = (q.x0 + q.x1) / 2; for (const [pose, x, d, turn] of LOOKERS) if (Math.abs(x) < w / 2 - 1.5) crowd.add(pose, c + x, k * 100, q.side * d, (q.side > 0 ? 0 : Math.PI) + turn); }
+  const m = crowd.mesh(0); if (!m) return null; const s = m.geometry.userData.split.near; m.geometry.setDrawRange(0, s.all); return { ...m, y0: k * 100, y1: k * 100, reach: 14 };
+}
 function galleries(K, v, lod, walk, solid) {
   for (const q of plan(v).portals) {
     const y = q.level * 100, s = q.side, w = q.x1 - q.x0, cx = (q.x0 + q.x1) / 2, z = a => s * a, r = rng(v, q.level, s, 61);
     if (walk) walk.push({ x0: q.x0 + .05, x1: q.x1 - .05, z0: Math.min(z(FACE - .5), z(96.9)), z1: Math.max(z(FACE - .5), z(96.9)), y });
     if (lod > 1) continue;
-    rail(K, solid, 'x', q.x0, q.x1, z(96.6), y, lod); for (const x of [q.x0 + .25, q.x1 - .25]) for (let a = 48; a < 96; a += 8) K.box('lamp', x - .05, x + .05, y, y + .05, z(a), z(a + 1.6), 'y');
-    K.box('timber', q.x0 + 1.2, q.x1 - 1.2, y, y + .03, z(84), z(96.2), 'y');
+    // along the glass a leaning ledge in place of a railing: oak top, bronze front on a lit shadow gap
+    K.box('white', q.x0, q.x1, y + .14, y + .74, z(96.45), z(97.4), 'xXyY'); K.box('timber', q.x0, q.x1, y + .74, y + .80, z(96.28), z(97.46), 'xX'); K.box('dark', q.x0, q.x1, y, y + .14, z(96.62), z(97.4), 'xXyY'); K.box('lamp', q.x0 + .1, q.x1 - .1, y + .10, y + .13, z(96.58), z(96.62), 'xXy');
+    if (solid) solid.push({ x0: q.x0, x1: q.x1, z0: Math.min(z(96.3), z(97.5)), z1: Math.max(z(96.3), z(97.5)), y0: y, y1: y + 1.1 });
+    lookout(K, q, y, z, lod);
+    for (const x of [q.x0 + .25, q.x1 - .25]) for (let a = 48; a < 96; a += 8) K.box('lamp', x - .05, x + .05, y, y + .05, z(a), z(a + 1.6), 'y');
     K.box('dark', q.x0, q.x1, y, y + .02, z(43.85), z(44.15), 'y');
     if (lod) continue;
     K.near(q.level, () => {
-    for (const e of [-.3, .3]) { F.bench(K, solid, cx + e * w, y + .03, z(92.8), s > 0 ? 0 : Math.PI, 3.2); F.bench(K, solid, cx + e * w, y, z(60), Math.PI / 2, 3); F.bench(K, solid, cx + e * w, y, z(72), Math.PI / 2, 3); }
-    F.scope(K, solid, cx + 2, y + .03, z(95.6), -s); F.scope(K, solid, cx - 2.6, y + .03, z(95.6), -s);
+    for (const e of [-.3, .3]) { F.slab(K, solid, cx + e * w, y, z(92.8), Math.min(7.4, w * .33)); F.bench(K, solid, cx + e * w, y, z(60), Math.PI / 2, 3); F.bench(K, solid, cx + e * w, y, z(72), Math.PI / 2, 3); }
+    F.scope(K, solid, cx + 1.7, y, z(95.5), -s); F.scope(K, solid, cx - 1.7, y, z(95.5), -s);
+    for (const [a, b, d] of [[cx - 8.6, cx - 5.5, 95.3], [cx + 5.5, cx + 8.6, 95.3], [cx - w * .3 - 2.6, cx - w * .3 + 2.6, 90.6], [cx + w * .3 - 2.6, cx + w * .3 + 2.6, 90.6]]) F.trough(K, solid, r, a, b, Math.min(z(d), z(d + .9)), Math.max(z(d), z(d + .9)), y, .42, 'bronze', .85, .34);
     F.pot(K, solid, cx - w * .3, y, z(66), 1.1); F.pot(K, solid, cx + w * .3, y, z(66), 1.1); F.pot(K, solid, cx - w * .3, y, z(52), .9); F.pot(K, solid, cx + w * .3, y, z(52), .9);
     // a shallow rill down the middle, planters and long tables either side of it
     for (const e of [-1, 1]) K.box('dark', cx + e * .55, cx + e * .75, y, y + .05, z(47), z(82), 'y'); K.box('dark', cx - .75, cx + .75, y, y + .05, z(46.8), z(47), 'y'); K.box('dark', cx - .75, cx + .75, y, y + .05, z(82), z(82.2), 'y'); K.flat('water', cx - .55, cx + .55, z(47), z(82), y + .035);
     for (const e of [-1, 1]) for (const a of [50, 57, 64, 71, 78]) F.planter(K, solid, cx + e * 2.1, y, z(a), .55, 1.6);
-    for (const e of [-1, 1]) for (const a of [54, 66]) F.longTable(K, solid, cx + e * w * .22, y, z(a)); K.box('timber', cx - w * .5 + 1.2, cx + w * .5 - 1.2, y, y + .02, z(84), z(84.3), 'y');
+    for (const e of [-1, 1]) for (const a of [54, 66]) F.longTable(K, solid, cx + e * w * .22, y, z(a));
     if (w > 24) F.cafe(K, solid, r, cx, y + .03, z(88), 15, 5, 0);
     });
   }
@@ -180,7 +200,19 @@ function roof(K, v, lod, solid) {
     for (let i = -5; i < 5; i++) { const x = i * 14 + 7; if (Math.abs(x) > 12) F.lamp(K, solid, x, y, s * P.ROOF_POSTS[0], true, 1); F.lamp(K, solid, x, y, s * P.ROOF_POSTS[1], true, 1); }
     K.near(5, () => {
       for (let i = -4; i <= 4; i++) F.bench(K, solid, i * 14 + (i % 2 ? 4 : 2), y, s * 95.35, s > 0 ? 0 : Math.PI, 2.6);
-      for (let i = -10; i < 10; i++) { const x = i * 7 + 3.5; if (Math.abs(x) < 12) continue; for (const a of P.ROOF_BOLLARDS) if (!beds.some(b => x > b.x0 - .2 && x < b.x1 + .2 && s * a > b.z0 - .2 && s * a < b.z1 + .2) && !(a < 34 && heads.some(b => Math.abs(b.x - x) < b.w / 2 + .5))) F.bollard(K, x, y, s * a); }
+      for (let i = -10; i < 10; i++) { const x = i * 7 + 3.5; if (Math.abs(x) < 12) continue; for (const a of P.ROOF_BOLLARDS) if (!beds.some(b => x > b.x0 - .2 && x < b.x1 + .2 && s * a > b.z0 - .2 && s * a < b.z1 + .2) && a > 34) F.bollard(K, x, y, s * a); }
+    });
+  }
+  // the promenade: a planted strip between the walk and the beds, screens for shade, benches looking into the canyon
+  for (const s of [-1, 1]) {
+    const free = gapsOut([[-13.4, 13.4], ...heads.map(b => [b.x - b.w / 2 - 2, b.x + b.w / 2 + 2])]), g = rng(v, s, 557), at = [];
+    for (const [a, b] of free) for (let x = a + 7; x + 7 < b; x += 27) at.push(x);
+    const shades = lo => { for (const x of at) F.shade(K, lo ? null : solid, x, y, s, 11, lo); };
+    if (lod) { shades(1); continue; } K.away(5, () => shades(1));
+    K.near(5, () => { shades(0);
+      const Z = (a, b) => s > 0 ? [a, b] : [-b, -a]; for (const x of at) { F.slab(K, solid, x, y, s * 33.3, 5.2); }
+      for (const [a, b] of gapsOut([[-13.4, 13.4], ...heads.map(q => [q.x - q.w / 2 - 2, q.x + q.w / 2 + 2]), ...at.map(x => [x - 5.7, x + 5.7])])) if (b - a > 1.5) F.trough(K, solid, g, a, b, ...Z(32.15, 32.98), y, .4, 'sand', .95, .55);
+      for (let i = -4; i <= 4; i++) { const x = i * 14; if (!i || heads.some(q => Math.abs(q.x - x) < q.w / 2 + 2.6)) continue; F.bench(K, solid, x, y, s * 27.2, s > 0 ? Math.PI : 0, 2.4); }
     });
   }
   const draw = lo => { let n = 0; for (const s of [-1, 1]) for (const cx of [-55, -28, 28, 55]) F.roofFeature(K, lo ? null : solid, rng(v, n, 556), kinds[n++], cx, y, s * 55, lo); };
@@ -208,17 +240,25 @@ export function buildVariant(v, lod, kind) {
     if (!lod) for (let k = land ? 0 : 1; k <= 5; k++) K.near(k, () => { for (const s of [-1, 1]) for (const x of [-12.2, 12.2]) totem(K, solid, x, k * 100, s * 38.9); });
   }
   if (near) walks(walk);
-  return { meshes: K.meshes(), walk, solid };
+  const meshes = K.meshes(); if (near && figures) for (let k = 1; k < 5; k++) { const m = lookers(v, k); if (m) meshes.push(m); }
+  return { meshes, walk, solid };
 }
 
+export const views = [
+  { id: 'roof', name: 'Open roof', note: 'Full sun, full wind, and the drop beside you', X: 3042, y: 500, z: 26.6, yaw: -36, pitch: -16, hour: 16.9 },
+  { id: 'gallery', name: 'Gallery facing the desert', note: 'Cut through the building to the glass', X: 3127.2, y: 300, z: 91.9, yaw: 53, pitch: -5, hour: 16.8 },
+];
 /** Floors that are not flat: canyon floor and roof lawns, for chunks.extraGround */
 export function groundAt(X, z, ymax) {
   if (X < X_WEST || X > X_EAST) return null;
   const i = bayAt(X); return P.groundHeight(variantOf(i), kindOf(i), Math.max(-70, Math.min(70, X - i * BAY)), z, ymax);
 }
 export async function create(ctx) {
-  Kit.lite = (ctx.q?.density ?? 1) < .8 ? 1 : 0;
+  Kit.lite = (ctx.q?.density ?? 1) < .8 ? 1 : 0; if (ctx.q?.name !== 'low') figures = await loadFigures(ctx).catch(() => null);
   ctx.chunks?.extraGround.push(groundAt);
-  return { name: 'public', buildVariant, buildBay: (i, lod) => lod === 0 && kindOf(i) !== 'gate' ? buildSigns(i) : null,
+  // figures in the galleries: full models within 45 m, the light ones beyond and in the shadow maps
+  const seen = new WeakSet(), hook = () => { for (const [i, c] of ctx.chunks.live) { if (seen.has(c.group)) continue; seen.add(c.group); for (const o of c.group.children) { const g = o.geometry, s = o.userData.mod === 'public' && g.userData.split; if (!s) continue;
+    const mid = g.boundingSphere || (g.computeBoundingSphere(), g.boundingSphere), set = q => g.setDrawRange(q.start, q.all); o.onBeforeRender = () => set(Math.hypot(i * BAY + mid.center.x - ctx.player.X, mid.center.z - ctx.player.z) < mid.radius + 30 ? s.near : s.far || s.near); o.onBeforeShadow = () => set(s.far || s.near); } } };
+  return { name: 'public', views, update: hook, buildVariant, buildBay: (i, lod) => lod === 0 && kindOf(i) !== 'gate' ? buildSigns(i) : null,
     bridgeBeds: P.bridgeBeds, bedY: P.bedY, falls: P.falls, streamAt: P.streamAt, floorY: P.floorY, groundAt };
 }

@@ -26,7 +26,7 @@ function basin(S, b) {
   }
   // glazed rim, planted trough, inner upstand
   const H = a => .74 * gap(a) - .12, rimP = lod > 1 ? [[0, low], [.3, -.3], [.2, 1], [-RIM, 1]] : [[0, low], [.24, -.95], [.38, -.3], [.27, 1], [-.12, 1]];
-  w.grid(N, rimP.length - 1, (i, j) => { const a = ang(i), [o, h] = rimP[j], R = b.R + o; return [b.X + Math.cos(a) * R, y + (h === 1 ? H(a) : h), b.z + Math.sin(a) * R, a * b.R, h === 1 ? .6 : h, 0]; }, F.GLAZE, { closed: true, flip: true, seed });
+  w.grid(N, rimP.length - 1, (i, j) => { const a = ang(i), [o, h] = rimP[j], R = b.R + o; return [b.X + Math.cos(a) * R, y + (h === 1 ? H(a) : h), b.z + Math.sin(a) * R, a * b.R, h === 1 ? .6 : h, 0]; }, F.GLAZE, { closed: true, flip: true, seed: 40 + seed });
   if (lod < 2) { const ring = (r0, y0, r1, y1, fin, o) => w.grid(N, 1, (i, j) => { const a = ang(i), R = j ? r1 : r0, h = j ? y1 : y0; return [b.X + Math.cos(a) * R, y + (h < 0 ? H(a) + h : h === 9 ? H(a) : h), b.z + Math.sin(a) * R, a * b.R, h === 9 ? H(a) - R : h < 0 ? h - R : h - R]; }, fin, { closed: true, flip: true, seed, ...o });
     ring(b.R - .12, -.08, b.R - RIM + .14, -.08, F.SOIL); ring(b.R - RIM + .14, 9, b.R - RIM, 9, b.open ? F.TIMBER : F.CONCRETE); if (b.open) ring(b.R - RIM, 9, b.R - RIM, 0, F.GLAZE);
     const foot = stemR(500) * 1.085 + .10, top = b.kind === 'pool' ? 1.3 : 1.5; w.grid(18, 2, (i, j) => { const a = i / 18 * TAU, R = foot + (j === 2 ? -.12 : 0); return [b.tx + Math.cos(a) * R, y + (j ? top : -.2), b.tz + Math.sin(a) * R, a * 2.2, y + j * 1.2]; }, F.GLAZE, { closed: true, flip: true, seed });      // glazed foot of the stem
@@ -130,7 +130,7 @@ function decks(S) {
   const { lod, X0, X1, core, r } = S;
   for (const s of [-1, 1]) for (let k = 1; k <= 5; k++) {
     const y = k * 100, Z = z => s * z; level(S, k === 5 ? 500 : y); const { w } = S; const gaps = k < 5 ? BRIDGES.filter(b => b.deck === s && b.level === y).map(b => [b.x, b.w / 2 + 1.1]) : ROOF_BRIDGES.map(b => [b.X, b.w + .3]);
-    const nx = lod ? 4 : 28, top = (z0, z1, nz) => w.grid(nx, nz, (i, j) => { const x = lerp(X0, X1, i / nx), z = lerp(z0, z1, j / nz); return [x, y, Z(z), x - 3500, Z(z)]; }, F.PAVE, { seed: 1, flip: s > 0 });
+    const nx = lod ? 4 : 28, top = (z0, z1, nz) => w.grid(nx, nz, (i, j) => { const x = lerp(X0, X1, i / nx), z = lerp(z0, z1, j / nz); return [x, y, Z(z), x - 3500, Z(z)]; }, F.PAVE, { seed: 90, flip: s > 0 });
     top(EDGE, 46, lod ? 1 : 4); top(46, 97.5, 1); w.quad([X0, y - 1.2, Z(EDGE)], [X1, y - 1.2, Z(EDGE)], [X1, y - 1.2, Z(97)], [X0, y - 1.2, Z(97)], F.SOFFIT, {});
     w.box(X0, X1, y - 16, y - 14.7, Z(EDGE + .4), Z(97.5), F.CONCRETE, { under: F.SOFFIT, skip: 'xX', seed: 1 });
     w.quad([X0, y - 14.7, Z(31)], [X1, y - 14.7, Z(31)], [X1, y - 1.2, Z(31)], [X0, y - 1.2, Z(31)], F.ROOM, { seed: k * 3 + s, uv: [0, y - 14.7, 0], u: [1, 0, 0] });
@@ -211,7 +211,7 @@ function air(S) {
     // where it lands: foam with running rings, wet stones, a puff of spray
     const x = b.X + dc * (R + 1.1), z = b.z + ds * (R + 1.1), f = W * .5 + 1.7; S.fall.add([x - f, y + (y > 1 ? .12 : .16), z - f], [0, 0, f * 2], [f * 2, 0, 0], [-n - 1, 0, f * 2, .85]);
     if (y > 1 && S.lod < 2) for (let i = 0; i < 7; i++) { const a = i / 7 * TAU + n, d = W * .5 + .9 + (i * 37 % 5) * .12; rock(S, x + Math.cos(a) * d, y - .12, z + Math.sin(a) * d, .32 + (i * 53 % 7) * .07, 60); }
-    if (S.lod < 2) for (const e of [.7, 2.3]) { const w2 = W * .6 + 2.6, t = [Math.cos(c + e), Math.sin(c + e)], up = 2.6; S.mist.add([x - t[0] * w2, y - up * .42, z - t[1] * w2], [t[0] * w2 * 2, 0, t[1] * w2 * 2], [0, up * 1.5, 0], [n * .7 + e, w2 * 2, up, .11]); } }
+    if (S.lod < 2) for (const e of [.7, 2.3]) { const w2 = W * .6 + 3.2, t = [Math.cos(c + e), Math.sin(c + e)], up = clamp(h * .11, 2.6, 5.5); S.mist.add([x - t[0] * w2, y - up * .42, z - t[1] * w2], [t[0] * w2 * 2, 0, t[1] * w2 * 2], [0, up * 1.5, 0], [n * .7 + e, w2 * 2, up, .30]); } }
   for (let x = S.X0 + 8; x < S.X1; x += 19) { const a = S.r.range(-12, 12), h = S.r.range(8, 13); S.mist.add([x, .5, 24 + a], [S.r.range(-6, 6), 0, -48], [0, h, 0], [x * .13, 48, h, .15]); }
   for (const [X, y0, k] of [[3476, 60, .09], [3426, 80, .10], [3344, 60, .11], [3660, 70, .09]]) if (S.has(X)) S.veil.add([X, y0, 30], [0, 0, -60], [0, 325, 0], [X * .37 % 17, 60, 325, k]);
 }

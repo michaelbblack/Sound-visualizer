@@ -42,7 +42,7 @@ function relief(st, h, k) {
   return 47 + 4 * t;
 }
 const PALETTES = {                       // weights for [steel, blue steel, bronze, stone, sand, terracotta]
-  V: [42, 24, 25, 5, 2, 2], H: [38, 20, 27, 10, 3, 2], O: [32, 21, 30, 9, 3, 5], T: [32, 16, 26, 16, 7, 3], B: [32, 17, 20, 23, 5, 3],
+  V: [44, 20, 19, 12, 3, 2], H: [40, 17, 20, 17, 4, 2], O: [37, 18, 23, 14, 4, 4], T: [34, 14, 20, 21, 8, 3], B: [34, 15, 16, 27, 5, 3],
 };
 const weighted = (ws, t) => { let s = ws.reduce((a, b) => a + b) * t; for (let i = 0; i < ws.length; i++) if ((s -= ws[i]) < 0) return i; return ws.length - 1; };
 

@@ -19,8 +19,14 @@ export function skinMaterial(tex, final) {
       float a = t.a * .8 + t2.a * .2 + vSkin.w * 1.3 - 1.;
       diffuseColor.a = clamp(a * 9. + .5, 0., 1.);
       vec3 leaf = t.rgb * (.35 + .75 * t.a) * (.55 + 1.5 * t2.a);
-      float pick = lnHash(floor(vTile * 53.)) * .7 + lnNoise(vTile * 9.) * .3;
-      leaf = mix(leaf, vSkin.rgb * (.12 + 1.1 * t.a * t.a) * (.6 + .8 * pick), smoothstep(pick - .06, pick + .06, vBloom) * smoothstep(.25, .45, t.a));
+      // blossom: single five-petalled flowers 2-4.5 cm across on green leaves; far off they melt into a mottled tint
+      vec2 q = vTile * 72., cell = floor(q); float px = sqrt(length(dFdx(q)) * length(dFdy(q))), h1 = lnHash(cell), h2 = lnHash(cell + 71.);
+      vec2 c = fract(q) - vec2(.38 + .24 * h2, .38 + .24 * fract(h1 * 7.3)); float R = mix(.2, .38, fract(h2 * 5.7)), rr = length(c);
+      float edge = R * (.76 + .24 * cos(5. * atan(c.y, c.x + 1e-5) + h1 * 6.28)), soft = max(px * .7, .02);
+      float one = (1. - smoothstep(edge - soft, edge + soft, rr)) * step(h1, vBloom * .85) * smoothstep(.22, .4, t.a);
+      float many = vBloom * .62 * smoothstep(.2, .5, t.a) * smoothstep(.15, .75, vBloom * .7 + lnNoise(vTile * 9.) * .5), melt = smoothstep(.22, .7, px);
+      vec3 petal = vSkin.rgb * (.75 + .5 * h2) * mix(.55, 1.15, smoothstep(0., R, rr)) + vec3(.16, .12, .02) * (1. - smoothstep(.12, .3, rr / R));
+      leaf = mix(leaf, mix(petal, vSkin.rgb * (.2 + 1. * t.a * t.a), melt), mix(one, many, melt));
       diffuseColor.rgb *= leaf; }`,
     normal: /* glsl */`{ // relief of the single leaves
       vec2 dx = dFdx(vTile), dy = dFdy(vTile); float k = .075 / (1. + 90. * max(length(dx), length(dy)));
@@ -45,6 +51,16 @@ export function skinBuilder() {
       T.push(tu / TILE, tv / TILE); cov.push(a.cover); const c = a.tint || [1, 1, 1], e = a.hue || [0, 0, 0]; C.push(c[0], c[1], c[2]); S.push(e[0], e[1], e[2], a.cover); B.push(a.bloom || 0);
     }
     const p = (i, j) => (base + j * row + i) * 3;
+    // the tile follows the true length of the surface, or leaves would stretch over the shoulders of a billow
+    for (const [n1, n2, step, pick] of [[nu, nv, 1, 0], [nv, nu, row, 1]]) {              // along each row, then along each column
+      // one stretch per step for the whole blanket: stretching each line by its own length would shear the leaves
+      const other = pick ? 1 : row, flat = pick ? h / nv : w / nu, unit = T[(base + step) * 2 + pick] - T[base * 2 + pick]; let far = 0;
+      for (let a = 1; a <= n1; a++) {
+        let sum = 0, n = 0; for (let b = 0; b <= n2; b++) { const k = base + b * other + a * step, q = k - step; if (cov[k - base] < .06 && cov[q - base] < .06) continue; sum += Math.hypot(P[k * 3] - P[q * 3], P[k * 3 + 1] - P[q * 3 + 1], P[k * 3 + 2] - P[q * 3 + 2]) / flat; n++; }
+        far += (n ? Math.min(3, sum / n) : 1) - 1;
+        for (let b = 0; b <= n2; b++) T[(base + b * other + a * step) * 2 + pick] += far * unit;
+      }
+    }
     for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
       const a = p(Math.min(nu, i + 1), j), b = p(Math.max(0, i - 1), j), c = p(i, Math.min(nv, j + 1)), d = p(i, Math.max(0, j - 1));
       const x1 = P[a] - P[b], y1 = P[a + 1] - P[b + 1], z1 = P[a + 2] - P[b + 2], x2 = P[c] - P[d], y2 = P[c + 1] - P[d + 1], z2 = P[c + 2] - P[d + 2];

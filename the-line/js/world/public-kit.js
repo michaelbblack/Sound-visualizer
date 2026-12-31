@@ -41,6 +41,7 @@ function ico(d) {
  */
 export class Kit {
   static REACH = 62; static NEAR = null; casts = true;
+  static JOIN = {};                               // metals, stone and timber that share one material: { name: { to, col } }
   static lite = 0;                                // 1 on phones and medium quality: fewer facets and small parts
   constructor(mats, far = null) { this.mats = mats; this.far = far; this.b = new Map(); this.layers = new Map(); this.reset(); this.col = this.tc = 0x00ffffff; this.ex = [0, 0, 0, 0]; }
   at(x, y, z, rot = 0, s = 1) { this.x = x; this.y = y; this.z = z; this.rot = rot; this.cs = Math.cos(rot); this.sn = Math.sin(rot); this.s = s; return this; }
@@ -51,7 +52,8 @@ export class Kit {
   near(k, fn) { return this.layer('n' + k, fn); }
   away(k, fn) { return this.layer('a' + k, fn); }
   layer(id, fn) { if (this.id === id) return fn(); const b = this.b, far = this.far, was = this.id; let l = this.layers.get(id); if (!l) this.layers.set(id, l = new Map()); this.b = l; this.far = Kit.NEAR; this.id = id; try { fn(); } finally { this.b = b; this.far = far; this.id = was; } }
-  buf(m) { if (this.far) { const f = this.far[m]; if (f === undefined) return null; if (f === 'keep') { this.col = this.tc; let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; } this.col = m === 'paint' ? this.tc : f; m = this.far.to || 'far'; } else this.col = this.tc; let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; }
+  buf(m) { this.solid = false; if (this.far && this.far[m] !== 'keep') { const f = this.far[m]; if (f === undefined) return null; this.solid = m !== 'paint'; this.col = this.solid ? f : this.tc; m = this.far.to || 'far'; }
+    else { const j = this.raw ? null : Kit.JOIN[m]; if (j) { this.solid = true; this.col = j.col; m = j.to; } else this.col = this.tc; } let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; }
   vert(b, x, y, z, nx, ny, nz) {
     const k = b.n++, s = this.s, cs = this.cs, sn = this.sn, p = b.p, nn = b.nn, i = k * 3, j = k * 4;
     p[i] = (x * cs + z * sn) * s + this.x; p[i + 1] = y * s + this.y; p[i + 2] = (-x * sn + z * cs) * s + this.z;
@@ -60,12 +62,12 @@ export class Kit {
   }
   /** Append a cached piece: make(K) draws it once at the origin, key must name every option it depends on */
   stamp(key, x, y, z, rot, make, sx = 1, sy = 1, sz = 1) {
-    let q = protos.get(key); if (!q) { const k = new Kit(this.mats); make(k); q = [...k.b].map(([m, b]) => ({ m, n: b.n, t: b.t, p: b.p.slice(0, b.n * 3), nn: b.nn.slice(0, b.n * 4), c: b.c.slice(0, b.n), a: b.a && b.a.slice(0, b.n * 4), i: b.i.slice(0, b.t) })); protos.set(key, q); }
+    let q = protos.get(key); if (!q) { const k = new Kit(this.mats); k.raw = true; make(k); q = [...k.b].map(([m, b]) => ({ m, n: b.n, t: b.t, p: b.p.slice(0, b.n * 3), nn: b.nn.slice(0, b.n * 4), c: b.c.slice(0, b.n), a: b.a && b.a.slice(0, b.n * 4), i: b.i.slice(0, b.t) })); protos.set(key, q); }
     { const X = x * this.cs + z * this.sn; z = -x * this.sn + z * this.cs + this.z; x = X + this.x; y += this.y; rot += this.rot; }
     const cs = Math.cos(rot), sn = Math.sin(rot), scaled = sx !== 1 || sy !== 1 || sz !== 1;
     for (const o of q) { const b = this.buf(o.m); if (!b) continue; b.room(o.n, o.t); const k0 = b.n, P = b.p, N = b.nn, op = o.p, on = o.nn;
       for (let v = 0, i = 0, j = 0, I = k0 * 3, J = k0 * 4; v < o.n; v++, i += 3, j += 4, I += 3, J += 4) { const px = op[i] * sx, pz = op[i + 2] * sz; let nx = on[j], ny = on[j + 1], nz = on[j + 2]; if (scaled) { nx /= sx; ny /= sy; nz /= sz; const l = 127 / Math.sqrt(nx * nx + ny * ny + nz * nz); nx *= l; ny *= l; nz *= l; } P[I] = px * cs + pz * sn + x; P[I + 1] = op[i + 1] * sy + y; P[I + 2] = -px * sn + pz * cs + z; N[J] = nx * cs + nz * sn; N[J + 1] = ny; N[J + 2] = -nx * sn + nz * cs; }
-      if (this.far && o.m !== 'paint' && this.far[o.m] !== 'keep') b.c.fill(this.col, k0, k0 + o.n); else b.c.set(o.c, k0); if (b.ex) b.a.set(o.a, k0 * 4);
+      if (this.solid) b.c.fill(this.col, k0, k0 + o.n); else b.c.set(o.c, k0); if (b.ex) b.a.set(o.a, k0 * 4);
       for (let t = 0, T = b.t; t < o.t; t++) b.i[T + t] = o.i[t] + k0; b.n += o.n; b.t += o.t; }
   }
   /** skip: string of faces to leave out, from 'xXyYzZ' (capital = positive side) */

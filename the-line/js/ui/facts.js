@@ -9,7 +9,7 @@ const SECTIONS = () => [
   ['What this is', [
     [REP, 'The Line was announced as a city 170 km long, 500 m high and 200 m wide. ', L('Project profile', 'https://www.worldconstructionnetwork.com/projects/the-line-saudi-arabia/')],
     [REP, 'Construction was suspended in September 2025, and 2026 reporting puts any completion after 2030. ', L('Status summary', 'https://houseofsaud.com/neom-2026-the-line-saudi-arabia-status-update/')],
-    [OUR, 'The massing, interiors, planting, vehicles and furniture are ours. They follow published descriptions and the look of official renderings, which are not copied or shipped here. No studio designed what you see.'],
+    [OUR, 'The massing, districts, planting, vehicles and set pieces are our own designs, shaped by the announced dimensions. Official renderings guided the light, the materials and the density; none is copied or shipped here. No studio designed what you see.'],
   ]],
   ['Length and modules', [
     [REP, '135 modules, each 800 m long. ', L('Ground Engineering', 'https://www.geplus.co.uk/news/neom-piling-progresses-on-the-lines-marina-20-03-2025/'), ' Another report says 140. ', L('Blooloop', 'https://blooloop.com/technology/news/saudi-arabia-neom-the-line-documentary-crown-prince-architects/')],
@@ -39,7 +39,7 @@ const SECTIONS = () => [
     [REP, 'Transport nodes that move up and sideways instead of ordinary lifts. ', L('Gulf News', 'https://gulfnews.com/business/property/whats-it-like-to-live-inside-saudi-arabias-the-line-neom-chief-unveils-key-features-1.500050479')],
     [REP, 'The nearest real product is a ropeless lift designed for about 5 m/s, ', L('TK Elevator MULTI', 'https://www.tkelevator.com/uk-en/products/multi/'), '. As far as we know it has run in a test tower but not in regular service.'],
     [SUM, 'At 5 m/s the ride from the ground to the roof takes about 1 minute 45 seconds, without stops.'],
-    [OUR, 'Cabin sizes, the sideways lanes inside the decks, and a shuttle stop every 840 m.'],
+    [OUR, 'Our cabins are faster than that: 10 m/s up and 8 m/s sideways, in lanes inside the decks. Cabin sizes and a shuttle stop every 840 m are ours too.'],
   ]],
   ['Light', [
     [REP, 'The mirrored wall is vision glass: daylight comes in from the sides as well as the open roof. ', L('Interview, Designboom', 'https://www.designboom.com/architecture/neom-line-saudi-arabia-vertical-city-interview-tarek-qaddumi-08-11-2022/')],
@@ -55,7 +55,7 @@ const SECTIONS = () => [
     [REP, 'The first section, about 2.5 km long, around an inland harbour for very large cruise ships. ', L('Dezeen', 'https://www.dezeen.com/2025/02/17/hidden-marina-the-line-megacity/')],
     [REP, 'A 30-storey building was to hang upside down over it. Architects are reported to have warned that it could swing like a pendulum and fall. ', L('Heise', 'https://www.heise.de/en/news/Megaproject-The-Line-has-likely-failed-11074023.html')],
     [SUM, 'A stiff body 130 m tall hung from its top swings with a period of about 19 seconds.'],
-    [OUR, 'Its size and the 400 m gateway are read off renderings. We put the marina at the coast end; trade press numbers its modules 45 to 47.'],
+    [OUR, 'Ours is called the Lantern, and it is our own design: 130 m tall, with more of its weight near the top, so it swings a little faster, about once in 17 seconds. The 400 m gateway height is read off renderings. We put the marina at the coast end; trade press numbers its modules 45 to 47.'],
   ]],
   ['Credits', [
     [null, 'People: ', L('Microsoft Rocketbox', 'https://github.com/microsoft/Microsoft-Rocketbox'), ', MIT licence, notice in assets/people.'],

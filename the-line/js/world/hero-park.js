@@ -50,8 +50,17 @@ export async function create(ctx) {
   const blades = createBlades(ctx, X0, bladeHeight, bladeCover);
   // What is drawn of each folded mesh: light models a bay away and in the shadow maps, small things only in the sharp
   // map, and nothing in it from a storey the visitor is not on. See hero-park-fold.js.
-  const seen = new WeakSet(), here = (o, reach = 90) => Math.abs(o.geometry.userData.mid - ctx.player.y) < reach;
-  function hook() { for (const i of BAYS3) { const c = ctx.chunks.live.get(i); if (!c || seen.has(c.group)) continue; seen.add(c.group); const far = () => Math.abs(ctx.player.X - i * BAY) > 90; for (const o of c.group.children) if (o.userData.mod === 'hero-park') ranges(o, far, here); } }
+  const seen = new WeakMap(), here = (o, reach = 90) => Math.abs(o.geometry.userData.mid - ctx.player.y) < reach;
+  function hook() { for (const i of BAYS3) { const c = ctx.chunks.live.get(i); if (!c || seen.has(c.group)) continue; const own = c.group.children.filter(o => o.userData.mod === 'hero-park'); seen.set(c.group, own); const far = () => Math.abs(ctx.player.X - i * BAY) > 90; for (const o of own) ranges(o, far, here); } }
+  // On the shore the ground itself hides the storeys below: the lowest thing in sight is on the line from the eye over the
+  // canyon edge to the far glass. What tops out under that line is not drawn. chunks.js owns `visible`, so this uses layers. The
+  // lower storeys' architecture still goes into the wide shadow map, which the haze outside the glass reads: see ranges().
+  const EDGE_Z = 26, UPPER = 300, BED = 290, MARGIN = 2;      // BED: just under the pool, the lowest thing on the shore itself
+  function lowest() {
+    const p = ctx.player, a = p.X - X0, e = p.y + p.eye; if (a < -70 || a > 350 || p.z < EDGE_Z + 8 || p.z > 97 || e < 294 || e > 380) return -1e9;
+    return Math.min(BED, e - (e - UPPER) * (p.z + 100) / (p.z - EDGE_Z) - MARGIN);
+  }
+  function hideBelow() { const y = lowest(); for (const i of BAYS3) { const c = ctx.chunks.live.get(i), own = c && seen.get(c.group); if (own) for (const o of own) { const below = o.userData.top < y; if (o.geometry.userData.layers) o.userData.below = below; else o.layers.mask = below ? 0 : 1; } } }
   let open = false;
   function buildBay(i, lod) {
     const j = BAYS3.indexOf(i); if (j < 0) return null;
@@ -65,7 +74,7 @@ export async function create(ctx) {
     return S.part();
   }
   return { name: 'hero-park', heroes: ['park'], buildBay, update() {
-    blades.update(); hook(); if (!open) open = openWindow(ctx);
+    blades.update(); hook(); hideBelow(); if (!open) open = openWindow(ctx);
     air.uniforms.uClear.value = ctx.systems.exterior ? 1 : 0;
   } };
 }

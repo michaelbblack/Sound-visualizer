@@ -11,7 +11,7 @@ import { plan, variantOf } from '../layout.js';
 import { BAY, BAYS, EDGE, bayAt, kindOf } from '../config.js';
 import { makeAtlas, makeIvy } from './greenery-atlas.js';
 import { SPECIES, tree, tuft, sprigs, vine } from './greenery-plants.js';
-import { bake, impostorMaterial, impostorQuad, EYE, PLANAR } from './greenery-impostor.js';
+import { bake, impostorMaterial, impostorQuad, EYE, PLANAR, SWITCH, JITTER } from './greenery-impostor.js';
 import { skinMaterial, skinBuilder, TILE } from './greenery-skin.js';
 import { createNear } from './greenery-near.js';
 
@@ -45,25 +45,36 @@ const SWAY = /* glsl */`
   mat3 m3 = mat3(gm); transformed += transpose(m3) * wo / max(dot(m3[0], m3[0]), 1e-4);
   vLeaf = min(aWind.y * 4., 1.);
   #ifdef GREEN_FADE
-    float gd = distance(o, uGreenEye.xyz); vFade = vec2(aFade.y > 0. ? smoothstep(aFade.x, aFade.y, gd) : 1., smoothstep(aFade.z, aFade.w, gd));
+    float gd = distance(o, uGreenEye.xyz) * ${JITTER('o')}; vFade = vec2(aFade.y > 0. ? smoothstep(aFade.x, aFade.y, gd) : 1., smoothstep(aFade.z, aFade.w, gd));
     if (projectionMatrix[3][3] > .5) vFade = step(.5, vFade);
     if (vFade.x <= 0. || vFade.y >= 1.) transformed = vec3(0.);
   #endif
 }`;
-// Light through the leaf when the sun is behind it; directLight already carries the shadow.
+// full sun and the grade both push greens: leaves start out a little greyer than they were painted
+const SOBER = 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.3, .6, .1))), .26 * vLeaf);';
+// Light through the leaf when the sun is behind it; directLight already carries the shadow. A crown also passes
+// light on from leaf to leaf, so its shaded side still glows: `crown` ignores what the plant itself blocks.
 const THROUGH = /* glsl */`{
   vec3 lnV = normalize(vWP - cameraPosition), nw = inverseTransformDirection(normal, viewMatrix);
-  float back = pow(max(dot(lnV, uSunDir), 0.), 2.), thin = back * .8 + max(-dot(nw, uSunDir), 0.) * .3 + .05;
-  gl_FragColor.rgb += vLeaf * diffuseColor.rgb * (vec3(1.22, 1.22, .62) * directLight.color * thin * RECIPROCAL_PI   ) + vLeaf * reflectedLight.indirectDiffuse * vec3(.75, .72, .3);
+  float mu = max(dot(lnV, uSunDir), 0.), back = mu * mu, thin = back * .7 + max(-dot(nw, uSunDir), 0.) * .35 + .06;
+  vec3 crown = uSunColor * lnGlassSun(vWP) * (lnSunFar(vWP) * lnWallShade(vWP) * (.09 + .18 * back));
+  // on the open roof every leaf sees half the sky or more
+  float roof = smoothstep(498., 501., vWP.y) * lnInside(vWP);
+  vec3 sky = max((diffuseColor.rgb + vLeaf * vec3(.026, .032, .015)) * uSkyAmb * (roof * (1.5 + .5 * nw.y)) - reflectedLight.indirectDiffuse, vec3(0.));
+  // leaves are thin: in open shade they pass on the light of the sky slot and of the lamps from every side
+  vec3 slot = uSkyAmb * (1.5 * lnSkyVis(vWP) * lnInside(vWP)) * (1. - roof) + vec3(1., .86, .66) * ((.27 - .17 * uNight) * lnArt(vWP));
+  gl_FragColor.rgb += sky + vLeaf * diffuseColor.rgb * (vec3(1., 1.06, .86) * (directLight.color * thin + crown) * RECIPROCAL_PI + vec3(1., 1., .7) * slot)
+    + vLeaf * (reflectedLight.indirectDiffuse + sky) * vec3(1.02, 1., .66);
 }`;
 function foliage(material, key, fade) {
   if (fade) material.defines = { ...material.defines, GREEN_FADE: 1 };
   return patch(material, 'green-' + key + (fade ? '-near' : ''), {
     uniforms: { uGreenEye: EYE }, vPars: VPARS, vertex: SWAY,
     fPars: 'varying float vLeaf;\n#ifdef GREEN_FADE\nvarying vec2 vFade;\n#endif',
-    color: '#ifdef GREEN_FADE\n{ float j = lnIGN(gl_FragCoord.xy); if (vFade.x <= j || vFade.y > j) discard; }\n#endif',
+    color: '#ifdef GREEN_FADE\n{ float j = lnIGN(gl_FragCoord.xy); if (vFade.x <= j || vFade.y > j) discard; }\n#endif\n' + SOBER,
     // normals are authored to point out of the crown on both faces of a leaf card
-    normal: 'normal = mix(normal, normalize(vNormal), vLeaf);', final: THROUGH });
+    // and a leaf lets the sun in from either side, so the shadow lookup must not give up on cards that face away
+    normal: 'normal = mix(normal, normalize(vNormal), vLeaf); if (vLeaf > .5) nonPerturbedNormal = normalize((viewMatrix * vec4(uSunDir, 0.)).xyz);', final: THROUGH });
 }
 function depthOf(material) {
   const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: material.map, alphaTest: material.alphaTest, side: THREE.DoubleSide }), fade = !!material.defines?.GREEN_FADE;
@@ -106,10 +117,10 @@ async function palmModel() {
 // Which stand-in a species uses: [picture, scale against the pictured plant]
 const LOOKS = ['big', 'broad', 'tall', 'olive', 'acacia', 'palm', 'bush'];
 const LIKE = { big: ['big', 1], broad: ['broad', 1], ficus: ['broad', .8], lean: ['broad', .72], tall: ['tall', 1], olive: ['olive', 1], small: ['olive', .68], mangrove: ['olive', .95], acacia: ['acacia', 1], palm: ['palm', 1],
-  maple: ['broad', .72, [3.4, 1.05, .7]], bush: ['bush', 1], bloom: ['bush', 1, [3.6, .55, 2.1]], autumn: ['bush', 1, [4, 1.35, .6]], white: ['bush', 1, [1.9, 1.5, 1.9]] };
+  maple: ['broad', .72, [3.4, 1.05, .7]], bush: ['bush', 1], bloom: ['bush', 1, [2.7, .72, 1.75]], autumn: ['bush', 1, [2.9, 1.25, .7]], white: ['bush', 1, [1.9, 1.5, 1.9]] };
 const TUFTS = new Set(['sprigs', 'grass', 'reed']), CURTAIN = [3, 3, 6, 6, 6, 10, 10, 10];
 // drifts of colour, linear
-const HUES = { magenta: [.44, .045, .17], red: [.26, .042, .032], amber: [.5, .2, .03] };
+const HUES = { magenta: [.31, .06, .145], red: [.21, .05, .036], amber: [.36, .185, .055] };
 
 export async function create(ctx) {
   const density = ctx.q.density;
@@ -136,18 +147,19 @@ export async function create(ctx) {
   const PIC = Object.fromEntries(LOOKS.map((n, i) => [n, { i, ...sphere(n) }]));
   const pics = bake(ctx.renderer, LOOKS.map(n => ({ ...PIC[n], parts: n === 'palm' ? palm.map(p => ({ geometry: p.far.geometry, map: p.far.material.map, cut: p.far.leaf ? .4 : 0, tint: p.far.material.color })) : [{ geometry: geo(n + '0'), map: atlas, cut: .45 }] })),
     CURTAIN.map((len, i) => ({ w: 5.4, y0: -len - .1, y1: 1, parts: [{ geometry: geo('vine' + i), map: atlas, cut: .45 }] })), density > .5 ? 2048 : 1024);
-  const imp = impostorMaterial(pics, THROUGH, a2c);
+  const imp = impostorMaterial(pics, THROUGH, a2c, SOBER);
 
   // ------------------------------------------------------------ tiers: how far each kind is drawn in full
   const D = density > .9 ? 1 : density > .5 ? .8 : .42, TIERS = new Map();
   function tiersOf(p) {
     let t = TIERS.get(p); if (t) return t;
-    const two = (a, b, cast) => [{ key: p + '0', in0: 0, in1: 0, out0: a * .82 * D, out1: a * D, cast }, { key: p + '1', in0: a * .82 * D, in1: a * D, out0: b * .88 * D, out1: b * D, cast }];
-    if (TUFTS.has(p)) { const f = (p === 'reed' ? 44 : 25) * D; t = [{ key: p, in0: 0, in1: 0, out0: f * .75, out1: f }]; }
-    else if (p.startsWith('vine')) t = [{ key: p, in0: 0, in1: 0, out0: 46 * .88 * D, out1: 46 * D, cast: true }];
-    else if (p === 'palm') t = [{ key: p, in0: 0, in1: 0, out0: 80 * .88 * D, out1: 80 * D, cast: true }];
-    else if (SPECIES[p].foot) t = two(17, 34, false);
-    else t = SPECIES[p].cy < 5 ? two(21, 52, true) : two(27, 66, true);
+    // each plant changes over within SWITCH metres, at a distance of its own: no belt of half-drawn plants
+    const two = (a, b, cast) => [{ key: p + '0', in0: 0, in1: 0, out0: a * D - SWITCH, out1: a * D, cast }, { key: p + '1', in0: a * D - SWITCH, in1: a * D, out0: b * D - SWITCH, out1: b * D, cast }];
+    if (TUFTS.has(p)) { const f = (p === 'reed' ? 46 : 32) * D; t = [{ key: p, in0: 0, in1: 0, out0: f - SWITCH, out1: f }]; }
+    else if (p.startsWith('vine')) t = [{ key: p, in0: 0, in1: 0, out0: 40 * D - SWITCH, out1: 40 * D, cast: true }];
+    else if (p === 'palm') t = [{ key: p, in0: 0, in1: 0, out0: 80 * D - SWITCH, out1: 80 * D, cast: true }];
+    else if (SPECIES[p].foot) t = two(20, 40, false);
+    else t = SPECIES[p].cy < 5 ? two(24, 52, true) : two(29, 64, true);
     t.far = t.at(-1).out1; TIERS.set(p, t); return t;
   }
 
@@ -239,15 +251,21 @@ export async function create(ctx) {
         carpet(bed, 5, { bush: outer ? .05 : .16, tuft: .9, grass: .7, tint: sun, bare: outer ? .62 : .45, high: .25 });
         for (let i = 0, n = Math.round(bed.trees * (outer ? 2.2 : 1.4)); i < n; i++) {
           const x = r.range(bed.x0 + 1.5, bed.x1 - 1.5), z = r.range(bed.z0 + 1.5, bed.z1 - 1.5), u = r(), s = harbour && u < .35 ? 'palm' : u < (outer ? .45 : .3) ? 'acacia' : u < .8 ? 'olive' : 'small';
-          if (clearOfCore(x, z, SPECIES[s]?.rx || 3)) add(s, x, bedY(bed, x, z) - .12, z, s === 'palm' ? r.range(.7, 1) : r.range(.75, 1.15), 5, { tint: s === 'palm' ? [1, 1, 1] : sun, w: .5 * r() });
+          if (clearOfCore(x, z, SPECIES[s]?.rx || 3)) add(s, x, bedY(bed, x, z) - .12, z, s === 'palm' ? r.range(.7, 1) : r.range(.75, 1.15), 5, { tint: s === 'palm' ? [1, 1, 1] : sun, w: (outer ? .1 : 0) + .5 * r() });
         }
       }
     }
-    // the roof edge: uneven clumps of palms and shrubs outside the promenade, read against the sky from the desert
-    for (const side of [-1, 1]) for (let x = -70 + r.range(4, 26); x < 66; x += r.range(20, 52)) {
-      const n = r.int(1, 3), wide = 3 + n * 2.6, z = side * 96.4; carpet({ level: 5, side, y: 500.02, x0: x - wide / 2, x1: x + wide / 2, z0: side > 0 ? 95.4 : -97.3, z1: side > 0 ? 97.3 : -95.4 }, 5, { bush: .5, tall: 1.1, bare: .1, tint: sun });
-      for (let i = 0; i < n; i++) add('palm', x + (i - (n - 1) / 2) * 3.1 + r.range(-.9, .9), 500, z, r.range(.8, 1.18), 5, { w: 0, pin: true, tint: [.95, .95, .95] });
-      for (let i = 0, m = r.int(1, 3); i < m; i++) { const s = r.chance(.6) ? 'olive' : 'small'; add(s, x + r.range(-wide, wide) * .6, 500, z, r.range(.75, .95), 5, { w: 0, pin: true, tint: [.9, .95, .9] }); }
+    // the roof line: loose groves in the outer lawns, just inside the promenade. From the desert only their crowns
+    // show over the edge: a dense stand here, two palms there, then nothing for a while.
+    const g = rng(v, 5252, harbour ? 1 : 0), mood = v % 3;                      // 0 wooded, 1 a few groups, 2 almost bare
+    for (const side of [-1, 1]) for (let x = -70 + g.range(4, 60); x < 66; x += g.range(...[[14, 40], [26, 72], [50, 120]][mood])) {
+      const n = mood === 2 ? g.int(1, 3) : g.chance(.35) ? g.int(6, 10) : g.int(2, 5), wide = 1.6 + n * g.range(.8, 1.9), palms = g.chance(.55), tall = g.range(.85, 1.25), stood = [];
+      for (let i = 0; i < n * 2 && stood.length < n; i++) {
+        const px = x + (g() + g() - 1) * wide, pz = side * g.range(82, 88.6), bed = p.beds.find(b => b.level === 5 && b.side === side && Math.abs(b.z0) > 60 && px > b.x0 + 1.2 && px < b.x1 - 1.2);
+        const s = palms ? g.chance(.78) ? 'palm' : 'small' : g.chance(.5) ? 'olive' : g.chance(.6) ? 'acacia' : 'small', gap = s === 'palm' ? 2.1 : SPECIES[s].rx * 1.1;
+        if (!bed || !clearOfCore(px, pz, 3) || stood.some(q => Math.hypot(q[0] - px, q[1] - pz) < gap)) continue; stood.push([px, pz]);
+        add(s, px, bedY(bed, px, pz) - .12, pz, tall * g.range(.7, 1.15), 5, { w: 0, pin: true, sy: g.range(.88, 1.15), yaw: g() * 6.283, tint: s === 'palm' ? [.95, .95, .95] : sun });
+      }
     }
 
     // bridge gardens and their trailing sides
@@ -271,7 +289,8 @@ export async function create(ctx) {
         return { cover: side * (1.02 - .1 * q - smooth(.55, 1.05, q)), out: (.08 + thick * (.25 + 1.3 * b) * (1 - .55 * q)) * side, bloom: d?.amt || 0, hue: HUES[d?.kind], tint: [k, k, k] }; };
       skins.push({ o: flip ? [X(0), y + .15, Z(0)] : [X(w), y + .15, Z(w)], u: flip ? [dir[0], 0, dir[1]] : [-dir[0], 0, -dir[1]], v: [0, -1, 0], n: [face[0], 0, face[1]], w, h: H, fine: 1.5, max: 1, area: w * H, tile: (s, t) => [a(flip ? s : w - s), t - y], at: (s, t) => at(flip ? s : w - s, t) });
       const yaw = Math.atan2(face[0], face[1]);
-      for (let s = .8; s < w - .4; s += r.range(1, 3)) { const L = long(s); if (L < .5) continue; const k = r.range(.4, 1.05) * r.range(.9, 1.35) * Math.min(1, .55 + L * .15); add(bushType(a(s), y, face[0] + face[1]), X(s) + face[0] * .15, y - r.range(.45, .95) * k, Z(s) + face[1] * .15, k, level, { sy: r.range(.9, 1.35), w: .3 + .7 * r() }); }
+      for (let s = .8; s < w - .4; s += r.range(1, 3)) { const L = long(s); if (L < .5) continue; const k = r.range(.4, 1.1) * Math.min(1, .55 + L * .15), sy = r.range(.9, 1.35), off = .92 * k;   // hung outside the edge, crest at most a hand above it: walks stay clear
+        add(bushType(a(s), y, face[0] + face[1]), X(s) + face[0] * off, y + .2 - 1.3 * k * sy - r.range(0, .4) * k, Z(s) + face[1] * off, k, level, { sy, w: .3 + .7 * r() }); }
       for (let s = 1.6; s < w - 1; s += r.range(3, 5)) { const L = long(s); if (L < 1.4 || r.chance(.25)) continue; const n = L > 6.5 ? r.int(5, 7) : L > 3.4 ? r.int(2, 4) : r.int(0, 1), h = Math.min(room, L * r.range(.9, 1.3)); add('vine' + n, X(s) + face[0] * (.3 + thick * .5), y - .1, Z(s) + face[1] * (.3 + thick * .5), 1, level, { yaw, sy: h / CURTAIN[n], w: .2 + .8 * r() }); }
     };
     for (const b of p.bridges) for (const e of [-1, 1]) spill(b.x + e * (b.w / 2 + .1), b.level * 100 - .15, -23, [0, 1], [e, 0], 46, b.level, b.kind === 'slim' ? 3.4 : 5, 9, v + e * .37 + b.level * 1.7, .5);
@@ -342,15 +361,15 @@ export async function create(ctx) {
         const n = +t.p[4], len = CURTAIN[n], mid = (1 - len - .1) / 2; m4.compose(v3.set(t.x, t.y + mid * t.sy, t.z), q4.setFromEuler(e3.set(0, t.yaw, 0)), s3.set(2.7 * grow, (len + 1.1) / 2 * t.sy, 1));
         M.push(...m4.elements); C.push(...t.col); A.push(PLANAR + n, far, mid * t.sy, 0); continue;
       }
-      const [look, scale, hue] = LIKE[t.p], P = PIC[look], k = t.k * scale * grow, lean = (SPECIES[t.p]?.lean || 0) * t.k, up = P.cy * k * t.sy / grow;
+      const [look, scale, hue] = LIKE[t.p], P = PIC[look], k = t.k * scale * (t.pin ? Math.min(grow, 1.1) : grow), lean = (SPECIES[t.p]?.lean || 0) * t.k, up = P.cy * t.k * scale * t.sy;
       m4.compose(v3.set(t.x + Math.sin(t.yaw) * lean, t.y + up, t.z + Math.cos(t.yaw) * lean), q4.setFromEuler(e3.set(0, t.yaw, 0)), s3.set(P.R * k, P.R * k * t.sy, P.R * k));
-      M.push(...m4.elements); C.push(t.col[0] * (hue?.[0] ?? 1), t.col[1] * (hue?.[1] ?? 1), t.col[2] * (hue?.[2] ?? 1)); A.push(P.i, far, up, 0);
+      M.push(...m4.elements); C.push(t.col[0] * (hue?.[0] ?? 1), t.col[1] * (hue?.[1] ?? 1), t.col[2] * (hue?.[2] ?? 1)); A.push(P.i, far, up, lean);
     }
     return M.length ? { geometry: impostorQuad(new Float32Array(A)), ...imp, matrices: new Float32Array(M), colors: new Float32Array(C), cast: true, receive: true } : null;
   }
 
   // Blankets take a while to work out, so the ones needed next are made ahead, a few milliseconds a frame.
-  const blankets = new Map(), coarse = density > .9 ? 1 : density > .5 ? 1.15 : 1.9;
+  const blankets = new Map(), coarse = density > .9 ? 1 : density > .5 ? 1.4 : 1.9;
   function blanket(v, kind, lod, ms = Infinity) {
     const id = `${v}|${kind}|${lod}`; let j = blankets.get(id); if (!j) blankets.set(id, j = { i: 0, b: skinBuilder(), g: undefined }); if (j.g !== undefined) return j.g;
     const { skins } = site(v, kind), cell = [1, 2.1, 6][lod] * coarse, least = [0, 14, 60][lod], t0 = performance.now();

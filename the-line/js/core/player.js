@@ -17,6 +17,11 @@ export function createPlayer(ctx) {
   p.dismount = (X = p.X, y = p.y, z = p.z) => { p.vehicle = null; p.mode = 'walk'; p.X = X; p.y = y; p.z = z; p.vy = 0; ctx.emit('mode', 'walk'); };
   p.teleport = (X, y, z, yaw, pitch = 0) => { p.vehicle?.eject?.(); p.vehicle = null; if (p.mode !== 'drone') p.mode = 'walk'; p.X = X; p.y = y; p.z = z; p.vy = 0; if (yaw != null) p.yaw = yaw; p.pitch = pitch; ctx.emit('teleport'); };
   p.toggleDrone = () => { if (p.vehicle) return; if (p.mode === 'drone') { const g = ctx.chunks.groundAt(p.X, p.z, p.y); if (g == null) return ctx.ui.toast('No floor below to land on'); p.mode = 'walk'; } else { p.mode = 'drone'; } ctx.emit('mode', p.mode); };
+  /** Something narrow (a post, a bollard) is dead ahead: drift round it instead of standing still. A wall or railing has no way round, so it still stops you. */
+  function sidestep(x, z, step, dt) {
+    const free = (X, Z) => { const g = !ctx.chunks.blocked(X, p.y, Z) && ctx.chunks.groundAt(X, Z, p.y); return g !== false && g != null && g > p.y - 1.2; };
+    for (const o of [.35, .7, 1.05]) for (const s of [1, -1]) { const a = -z * s, b = x * s; if (free(p.X + a * o, p.z + b * o) && [.2, .5, .8].every(d => free(p.X + a * o + x * d, p.z + b * o + z * d))) { const u = a * 1.5 * dt, w = b * 1.5 * dt; step(u, w) || step(0, w) || step(u, 0); return; } }
+  }
   p.update = dt => {
     const I = p.input, k = 1 - Math.exp(-dt * 9), fast = I.run;
     const d = p.dir(), len = Math.hypot(I.f, I.s) || 1, n = Math.max(1, len);
@@ -36,7 +41,7 @@ export function createPlayer(ctx) {
     }
     const step = (dx, dz) => { const nx = p.X + dx, nz = p.z + dz; if (ctx.chunks.blocked(nx, p.y, nz)) return false; const g = ctx.chunks.groundAt(nx, nz, p.y); if (g == null || g < p.y - 1.2) return false; p.X = nx; p.z = nz; return true; };
     const dx = (d.x * vf - d.z * vs) * dt, dz = (d.z * vf + d.x * vs) * dt;
-    if (dx || dz) { if (!step(dx, dz)) { step(dx, 0) || (vf *= .8); step(0, dz) || (vs *= .8); } }
+    if (dx || dz) { if (!step(dx, dz)) { const X0 = p.X, z0 = p.z; step(dx, 0) || (vf *= .8); step(0, dz) || (vs *= .8); const m = Math.hypot(dx, dz); if ((p.X - X0) * dx + (p.z - z0) * dz < m * m * .2) sidestep(dx / m, dz / m, step, dt); } }
     const g = ctx.chunks.groundAt(p.X, p.z, p.y);
     if (g != null) { if (p.y > g + .02) { p.vy -= 9.8 * dt; p.y = Math.max(g, p.y + p.vy * dt); } else { p.y += (g - p.y) * Math.min(1, dt * 14); p.vy = 0; } }
     p.speed = Math.hypot(vf, vs); p.bob += p.speed * dt;

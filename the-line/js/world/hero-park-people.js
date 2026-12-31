@@ -1,6 +1,6 @@
 // Park district, still figures that give the terrace its scale: people sitting on the grass
 // and at tables, standing in groups, caught in mid-stride. Posed once from the CC0/MIT cast,
-// thinned to about 1800 triangles (about 350 from the next bay and in shadow maps) and folded into one mesh. The moving crowd is systems/people.js.
+// thinned to about 1800 triangles (about 700 beyond 90 m, and a seamless light one for shadow maps and for bays 140 m away) and folded into one mesh. The moving crowd is systems/people.js.
 import * as THREE from 'three';
 import { glb } from '../core/assets.js';
 import { patch } from '../core/shared.js';
@@ -26,20 +26,20 @@ export async function loadFigures(ctx) {
       if (pose === 'chair') { legs(-1.45, 1.45); turn('Spine', X, .12); for (const s of ['L', 'R']) { turn(s + ' UpperArm', X, -.5); turn(s + ' Forearm', X, -.9); } }
       if (pose === 'sit') { legs(-2.0, 1.55, .25); turn('Spine', X, .15); for (const s of ['L', 'R']) { turn(s + ' UpperArm', X, -.75); turn(s + ' Forearm', X, -.45); } }
       if (pose === 'lounge') { legs(-1.75, .55, .1); turn('Spine', X, -.38); for (const s of ['L', 'R']) turn(s + ' UpperArm', X, .55); }
-      scene.updateMatrixWorld(true); const parts = [], v = new THREE.Vector3(); let low = 1e9;
-      skins.forEach((s, k) => { s.skeleton.update(); const src = s.geometry, n = src.attributes.position.count, P = new Float32Array(n * 3); for (let i = 0; i < n; i++) { s.getVertexPosition(i, v).applyMatrix4(s.matrixWorld); P.set([v.x, v.y, v.z], i * 3); low = Math.min(low, v.y); } parts.push([thin(P, src, fine), thin(P, src, .29)]); });
-      const lift = pose === 'sit' || pose === 'lounge' ? low + .04 : low;
-      const [near, far] = [0, 1].map(l => join(parts.map((gs, k) => { const g = gs[l], uv = g.attributes.uv, n = uv.count, q = new Float32Array(n); for (let i = 0; i < n; i++) uv.setXY(i, ...sheet.uv(first[k], uv.getX(i), uv.getY(i))); g.translate(0, -lift, 0); q.fill(/body/.test(skins[k].material.name) ? 1 : 0); g.setAttribute('aBody', new THREE.BufferAttribute(q, 1)); return { geometry: g }; }))); (out[pose] ??= []).push({ near, far });
+      scene.updateMatrixWorld(true); const parts = [], v = new THREE.Vector3(); let sole = 1e9;
+      skins.forEach((s, k) => { s.skeleton.update(); const src = s.geometry, n = src.attributes.position.count, P = new Float32Array(n * 3); for (let i = 0; i < n; i++) { s.getVertexPosition(i, v).applyMatrix4(s.matrixWorld); P.set([v.x, v.y, v.z], i * 3); sole = Math.min(sole, v.y); } parts.push([thin(P, src, fine), thin(P, src, .29), thin(P, src, .2, false)]); });
+      const lift = pose === 'sit' || pose === 'lounge' ? sole + .04 : sole;
+      const [near, far, low] = [0, 1, 2].map(l => join(parts.map((gs, k) => { const g = gs[l], uv = g.attributes.uv, n = uv.count, q = new Float32Array(n); for (let i = 0; i < n; i++) uv.setXY(i, ...sheet.uv(first[k], uv.getX(i), uv.getY(i))); g.translate(0, -lift, 0); q.fill(/body/.test(skins[k].material.name) ? 1 : 0); g.setAttribute('aBody', new THREE.BufferAttribute(q, 1)); return { geometry: g }; }))); (out[pose] ??= []).push({ near, far, low });
     }
   }));
   Object.defineProperty(out, 'material', { value: sheet.material() });
   Object.defineProperty(out, 'few', { value: ctx.q.name !== 'high' });      // fewer poses, fewer draws
   return out;
 }
-/** Vertex clustering that keeps texture seams. */
-function thin(P, src, c) {
+/** Vertex clustering. With seams it keeps the breaks in the texture; without, far fewer triangles for the same outline. */
+function thin(P, src, c, seams = true) {
   const uv = src.attributes.uv, idx = src.index, map = new Map(), re = new Uint32Array(P.length / 3), sum = [], T = [];
-  for (let i = 0; i < re.length; i++) { const f = P[i * 3 + 1] > 1.45 ? .68 : 1, key = `${Math.floor(P[i * 3] / c / f)},${Math.floor(P[i * 3 + 1] / c / f)},${Math.floor(P[i * 3 + 2] / c / f)},${Math.floor(uv.getX(i) * 12)},${Math.floor(uv.getY(i) * 12)}`; let q = map.get(key); if (q === undefined) { q = sum.length; map.set(key, q); sum.push([0, 0, 0, 0]); T.push(uv.getX(i), uv.getY(i)); } re[i] = q; const s = sum[q]; s[0] += P[i * 3]; s[1] += P[i * 3 + 1]; s[2] += P[i * 3 + 2]; s[3]++; }
+  for (let i = 0; i < re.length; i++) { const f = P[i * 3 + 1] > 1.45 ? .68 : 1, key = `${Math.floor(P[i * 3] / c / f)},${Math.floor(P[i * 3 + 1] / c / f)},${Math.floor(P[i * 3 + 2] / c / f)},${seams ? Math.floor(uv.getX(i) * 12) + ',' + Math.floor(uv.getY(i) * 12) : ''}`; let q = map.get(key); if (q === undefined) { q = sum.length; map.set(key, q); sum.push([0, 0, 0, 0]); T.push(uv.getX(i), uv.getY(i)); } re[i] = q; const s = sum[q]; s[0] += P[i * 3]; s[1] += P[i * 3 + 1]; s[2] += P[i * 3 + 2]; s[3]++; }
   const I = [], N = new Float32Array(sum.length * 3), weld = new Map(); for (let t = 0; t < idx.count; t += 3) { const a = re[idx.getX(t)], b = re[idx.getX(t + 1)], d = re[idx.getX(t + 2)]; if (a !== b && b !== d && a !== d) I.push(a, b, d); }
   const O = new Float32Array(sum.length * 3); sum.forEach((s, i) => O.set([s[0] / s[3], s[1] / s[3], s[2] / s[3]], i * 3));
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(O, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(T, 2)); g.setIndex(I); g.computeVertexNormals();
@@ -62,6 +62,6 @@ function clothes() {
 export class Crowd {
   constructor(figures) { this.f = figures; this.m = new Map(); this.k = 0; }
   add(pose, x, y, z, yaw, who) { if (!this.f || this.skip?.(x, z, y)) return; if (this.few) pose = pose === 'walk2' ? 'walk' : pose === 'lounge' ? 'sit' : pose; const set = this.f[pose]; this.k++; const i = ((who ?? 0) + this.k * 7 + (this.pick ?? 0)) % set.length, key = pose + i; let e = this.m.get(key); if (!e) this.m.set(key, e = { set: set[i], m: [], who: [] }); const c = Math.cos(yaw), s = Math.sin(yaw), h = .92 + .12 * ((this.k * .37) % 1), q = n => { const v = Math.sin((this.k + (this.pick ?? 0) * 31) * n) * 43758.5453; return (v - Math.floor(v)) * 255 | 0; }; e.who.push([q(12.9), q(78.2), q(37.7), 0]); e.m.push(c * h, 0, -s * h, 0, 0, h, 0, 0, s * h, 0, c * h, 0, x, y, z, 1); }
-  mesh(lod = 0) { if (!this.m.size) return null; const geometry = fold([...this.m.values()].map(({ set, m, who }) => ({ near: lod ? set.far : set.near, far: set.far, matrices: m, cast: lod ? 0 : 1, tag: n => who[n] })), [['uv', 2, 'unorm16'], ['aBody', 1, 'unorm8']]); return { geometry, material: this.f.material, cast: !lod, receive: true, order: 0 }; }
+  mesh(lod = 0) { if (!this.m.size) return null; const geometry = fold([...this.m.values()].map(({ set, m, who }) => ({ near: lod ? set.low : set.near, far: lod ? set.low : set.far, low: lod ? undefined : set.low, matrices: m, cast: lod ? 0 : 1, tag: n => who[n] })), [['uv', 2, 'unorm16'], ['aBody', 1, 'unorm8']]); return { geometry, material: this.f.material, cast: !lod, receive: true, order: 0 }; }
 }
 export { Z };

@@ -24,8 +24,11 @@ let saved = null; try { saved = localStorage.getItem('line-quality'); } catch {}
 
 const canvas = document.getElementById('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true });
-// Metal's pow is undefined for any base below zero, even one rounded to -1e-9, and one bad pixel spreads through bloom. Every shader gets a safe one.
-{ const g = renderer.getContext(), put = g.shaderSource.bind(g); g.shaderSource = (s, t) => put(s, t.replace(/^\s*#version[^\n]*\n/, v => v + '#define pow(a,b) pow(abs(a),b)\n')); }
+// Metal leaves pow undefined for any base below zero, even one rounded to -1e-9, and smoothstep undefined when its edges
+// run high to low. One bad pixel spreads through bloom, so every shader gets a safe version of both.
+{ const g = renderer.getContext(), put = g.shaderSource.bind(g), V = ['float', 'vec2', 'vec3', 'vec4'], fn = (e, x) => `highp ${x} safeStep(highp ${e} a,highp ${e} b,highp ${x} x){ highp ${x} t=clamp((x-a)/(b-a),0.,1.); return t*t*(3.-2.*t); }`;
+  const SAFE = '#define pow(a,b) pow(abs(a),b)\n' + [...V.map(v => fn('float', v)), ...V.slice(1).map(v => fn(v, v))].join('\n') + '\n#define smoothstep(a,b,x) safeStep(a,b,x)\n';
+  g.shaderSource = (s, t) => put(s, t.replace(/^\s*#version[^\n]*\n(?:[^\S\n]*(?:#extension[^\n]*)?\n)*/, v => v + SAFE)); }
 const gl = renderer.getContext(), gpuInfo = gl.getExtension('WEBGL_debug_renderer_info');
 const gpu = String(gl.getParameter(gpuInfo ? gpuInfo.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
 // Plain Apple chips (the fanless MacBook Air is the design target) start on medium; Safari only says "Apple GPU".
@@ -82,7 +85,7 @@ async function boot() {
     const n = +(Q.get('frames') || 3), dt = +(Q.get('dt') || 1 / 30);
     for (let i = 0; i < n; i++) frame(dt, i === 0);
     const inf = renderer.info; window.__shot = { calls: inf.render.calls, tris: inf.render.triangles, geoms: inf.memory.geometries, textures: inf.memory.textures, problems, reversed };
-  } else { requestAnimationFrame(loop); if (Q.has('bench')) import('./bench.js').then(m => m.run(ctx)); }
+  } else { requestAnimationFrame(loop); ctx.speedTest = () => { ctx.testing = true; return import('./bench.js').then(m => m.run(ctx)); }; if (Q.has('bench') || location.hash === '#speed-test') ctx.speedTest(); }
 }
 /** Compile shaders behind the title, not on first sight of each thing. Then one real frame for shadows and the picture passes. */
 async function warm() {
@@ -90,7 +93,7 @@ async function warm() {
   await compile(); frame(1 / 60, true);
 }
 async function compile() {
-  renderer.debug.checkShaderErrors = Q.has('debug'); renderer.setRenderTarget(ctx.pipeline.main); let job;
+  renderer.debug.checkShaderErrors = SHOT || Q.has('debug'); renderer.debug.onShaderError = (g, p, v, f) => ctx.problem('shader', new Error(((g.getShaderInfoLog(v) || '') + (g.getShaderInfoLog(f) || '') || g.getProgramInfoLog(p)).slice(0, 400))); renderer.setRenderTarget(ctx.pipeline.main); let job;
   try { job = renderer.compileAsync(scene, camera); } catch (e) { ctx.problem('warm', e); } renderer.setRenderTarget(null);
   try { await Promise.race([job, new Promise(r => setTimeout(r, 20000))]); } catch (e) { ctx.problem('warm', e); }
 }
@@ -125,7 +128,7 @@ function frame(dt, first) {
 }
 ctx.frame = frame;                                       // lets the test tools step time by hand
 const pace = createPace(ctx); let last = 0;
-function loop(t) { requestAnimationFrame(loop); const dt = Math.min(.06, (t - last) / 1000 || .016); const ms = t - last; last = t; if (!ctx.paused) { if (ctx.ready && !Q.has('bench')) pace(ms); frame(dt, false); } }
+function loop(t) { requestAnimationFrame(loop); const dt = Math.min(.06, (t - last) / 1000 || .016); const ms = t - last; last = t; if (!ctx.paused) { if (ctx.ready && !ctx.testing) pace(ms); frame(dt, false); } }
 /** The nearest thing the player can use right now, or null. */
 ctx.nearest = () => { const p = ctx.player; let best = null, bd = 1e9; for (const s of Object.values(ctx.systems)) for (const a of s.interactables?.(p) || []) { const d = Math.hypot(a.X - p.X, (a.y - p.y) * 1.5, a.z - p.z); if (d < (a.r || 3) && d < bd) { bd = d; best = a; } } return best; };
 window.LINE = ctx;

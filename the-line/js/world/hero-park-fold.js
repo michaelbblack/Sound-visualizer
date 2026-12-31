@@ -7,12 +7,12 @@ import * as THREE from 'three';
 const packs = new WeakMap();
 function packed(g, { name, k, a: { constructor: T } }) { let m = packs.get(g); if (!m) packs.set(g, m = {}); return m[name] ??= k === 1 ? g.attributes[name].array : T.from(g.attributes[name].array, x => Math.max(0, Math.min(1, x)) * k + .5); }
 /**
- * items: [{ near, far, matrices, cast, tag? }]. near and far are geometries with the same attributes;
+ * items: [{ near, far, matrices, cast, tag? }]. near, far and the optional low (for shadow maps only) are geometries with the same attributes;
  * cast: 2 throws a shadow in every map, 1 only in the sharp one, 0 never. tag(n): four bytes for instance n.
  * extra: further attributes to copy, [name, size, 'f32' | 'unorm8' | 'unorm16'].
  */
 export function fold(items, extra = []) {
-  items = [...items].sort((a, b) => b.cast - a.cast); const lods = items.some(e => e.far && e.far !== e.near) ? ['near', 'far'] : ['near'];
+  items = [...items].sort((a, b) => b.cast - a.cast); const lods = items.some(e => e.far && e.far !== e.near) ? ['near', 'far'] : ['near']; if (items.some(e => e.low)) lods.push('low');
   let nv = 0, ni = 0; for (const l of lods) for (const e of items) { const g = e[l] || e.near, n = e.matrices.length / 16; nv += g.attributes.position.count * n; ni += g.index.count * n; }
   if (!ni) return null;
   const P = new Float32Array(nv * 3), N = new Int8Array(nv * 4), I = new Uint32Array(ni), tags = items.some(e => e.tag) ? new Uint8Array(nv * 4) : null;
@@ -29,7 +29,7 @@ export function fold(items, extra = []) {
         for (let f = 0; f < ix.length; f++) I[i + f] = ix[f] + v; i += ix.length; v += c; }
       s.all = i - s.start; if (e.cast) s.near = s.all; if (e.cast > 1) s.wide = s.all; } }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 4, true)); for (const x of X) g.setAttribute(x.name, new THREE.BufferAttribute(x.a, x.size, x.norm)); if (tags) g.setAttribute('aWho', new THREE.BufferAttribute(tags, 4, true));
-  g.setIndex(new THREE.BufferAttribute(I, 1)); split.near.shade = (split.far || split.near); g.userData.split = split; g.setDrawRange(0, split.near.all); return g;
+  g.setIndex(new THREE.BufferAttribute(I, 1)); split.near.shade = split.low || split.far || split.near; g.userData.split = split; g.setDrawRange(0, split.near.all); return g;
 }
 /** Static meshes of one material joined into one: [{ geometry }] with equal attributes. */
 export function join(list) {
@@ -48,6 +48,6 @@ export function ranges(o, far, here) {
     o.onBeforeRender = () => { const r = lod(); set(r.start, r.all); };
     o.onBeforeShadow = (r, ob, c, sc) => { const q = s.near.shade, wide = sc.right > 60; set(q.start, wide ? q.wide : here(o) ? q.near : 0); }; }
   else if (L) { // architecture: solid parts first, then those too thin for a shadow, then fine parts for visitors on the storey
-    o.onBeforeRender = () => g.setDrawRange(0, L.fine && here(o, L.reach) ? L.solid + L.skin + L.fine : L.solid + L.skin);
-    o.onBeforeShadow = (r, ob, c, sc) => g.setDrawRange(0, (sc.right > 60 ? here(o, 260) : here(o)) ? L.solid : 0); }
+    o.onBeforeRender = () => g.setDrawRange(0, o.userData.below ? 0 : L.fine && here(o, L.reach) ? L.solid + L.skin + L.fine : L.solid + L.skin);
+    o.onBeforeShadow = (r, ob, c, sc) => g.setDrawRange(0, (sc.right > 60 ? here(o, 260) : here(o) && !o.userData.below) ? L.solid : 0); }
 }

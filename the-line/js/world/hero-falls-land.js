@@ -3,7 +3,6 @@
 // level 3 boulevard, so shuttles and lift lobbies stay clear underneath).
 import * as THREE from 'three';
 import { rng } from '../core/rng.js';
-import { BAY0, bayOf } from './hero-falls-kit.js';
 
 export const T = 316;                                    // promenade level
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x, mix = (a, b, t) => a + (b - a) * t;
@@ -57,7 +56,7 @@ export const DISHES = [[98, 50, 370, 15, 'water'], [74, 33, 358, 19, 'water'], [
 const [DA, DB, DC] = DISHES, toward = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
 /** Pours: [dish, direction, half angle, level it lands on, land s, land z]. */
 const pour = (d, a, w, y) => ({ d, a, w, y, s: d[0] + Math.cos(a) * (d[3] + 2.2), z: d[1] + Math.sin(a) * (d[3] + 2.2) });
-export const POURS = [pour(DA, toward(DA, DB), .30, DB[2] - .3), pour(DB, toward(DB, DC), .22, DC[2] - .3), pour(DB, 1.30, .23, T + 1.5), pour(DB, 1.72, .07, T + 1.5), pour(DB, .86, .05, T + 1), pour(DC, -.30, .20, WATER), pour(DC, .06, .06, WATER), pour(DC, -.62, .045, WATER)];
+export const POURS = [pour(DA, toward(DA, DB), .30, DB[2] - .3), pour(DB, toward(DB, DC), .22, DC[2] - .3), pour(DB, 1.27, .29, T + 1.5), pour(DB, 1.76, .12, T + 1.5), pour(DB, .82, .09, T + 1), pour(DC, -.30, .25, WATER), pour(DC, .11, .10, WATER), pour(DC, -.68, .08, WATER)];
 /** Runs of s along the pool's outer bank with a planted trough and a bench */
 export const BANKS = [[-15, -3], [2, 14], [20, 30], [35, 45], [89, 97]];
 export const splash = (s, z) => { let f = 0; for (const p of POURS) if (p.y < 330) f = Math.max(f, 1.15 * Math.exp(-(((s - p.s) ** 2 + (z - p.z) ** 2) / (6 + 170 * p.w * p.w * 4)))); return f; };
@@ -72,13 +71,6 @@ export function floorAt(s, z) {
 export const ground = (s, z) => floorAt(s, z) ?? T;
 
 /** Half-metre map for shaders that plant or wet things by position: height, open to grass, wet, dryness. */
-/** Metres behind the front edge of a planted step (99 elsewhere), on the same grid as fieldTexture */
-export function edgeTexture() {
-  const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h).fill(99), c = new Float32Array(TIERS);
-  for (let i = 0; i < w; i++) { const s = s0 + i / 2, x = Math.abs(s - Math.round(s / 140) * 140); for (let k = 0; k < TIERS; k++) c[k] = contour(k, s);
-    for (let j = 0; j < h; j++) { const z = z0 + j / 2; let k = 0; while (k < TIERS && c[k] < z) k++; if (k && k < TIERS && kindAt(k, s) === 'plant' && !(x < 11 && z > 42 && z < 65)) d[j * w + i] = z - c[k - 1]; } }
-  const t = new THREE.DataTexture(d, w, h, THREE.RedFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
-}
 export const FIELD = { s0: -210, z0: 14, w: 841, h: 168, k: 2 };
 export function fieldTexture() {
   const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h * 4), c = new Float32Array(TIERS);
@@ -89,21 +81,12 @@ export function fieldTexture() {
   const t = new THREE.DataTexture(d, w, h, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
 }
 
-/** One low mound of leaves, unit size, for the shader that spreads it round the visitor. uv = tone, height; tones above .8 are flowers */
-export function moundGeometry(seed, leaves) {
-  const r = rng(seed, 23), P = [], N = [], U = [], I = [], V = (x, y, z) => new THREE.Vector3(x, y, z);
-  for (let i = 0; i < leaves; i++) { const a = i * 2.39996 + r.range(-.4, .4), h = Math.sqrt((i + .4) / leaves), q = Math.sqrt(1 - h * h * .92), k = r.range(.72, 1.06), out = V(Math.cos(a) * q, h * .8 + .1, Math.sin(a) * q).normalize(), p = V(Math.cos(a) * q * .56 * k, .06 + h * .62 * k, Math.sin(a) * q * .56 * k);
-    const flower = r() < .3 && h > .35, s = flower ? r.range(.035, .055) : r.range(.07, .115), nn = out.clone().add(V(r.range(-.6, .6), r.range(-.1, .6), r.range(-.6, .6))).normalize(), t = V(r.range(-1, 1), r.range(.2, 1), r.range(-1, 1)).cross(nn).normalize(), b = nn.clone().cross(t), base = P.length / 3, tone = flower ? r.range(.84, 1) : r.range(0, .76); if (flower) p.addScaledVector(out, .05);
-    for (const [e, f] of [[0, -1], [.42, .1], [0, 1.15], [-.42, .1]]) { const w = flower ? 1.8 : 1, v = p.clone().addScaledVector(t, e * s * w).addScaledVector(b, f * s); P.push(v.x, Math.max(0, v.y), v.z); N.push(out.x, out.y, out.z); U.push(tone, Math.min(1, v.y / .72)); } I.push(base, base + 1, base + 2, base, base + 2, base + 3); }
-  return { P, N, U, I };
-}
-
 export const floorPath = s => -9 * Math.sin(s * .031 + .6) - 3.5 * Math.sin(s * .083);
 export const FLOOR_POOL = { s: 75, z: -17, rs: 17, rz: 9 };
 const RISER = { c: 0xb7a78f, p: 0, a: 1 }, COPE = { c: 0xe2d5bf, p: 0, a: 1 }, BOARD = { c: 0x8d6647, p: 2 }, WALL = { c: 0x9c9080, p: 0, a: 1 };
 /** Terraces, plaza, basins and pool. Land style: m 'land', fx = paved, wet, bare, dryness; water: still, foam, ripple, depth */
 export function landMeshes(K, lod) {
-  const st = [2, 5, 12, 35][lod], land = fx => ({ m: 'land', fx }), PAVED = land([1, 0, 0, .5]), up = [0, 1, 0], flat = (f, g, y, n = 1) => s => Array.from({ length: n + 1 }, (_, j) => [y, mix(f(s), g(s), j / n)]), ground2 = (s, y, z) => [s, z], c = k => s => contour(k, s);
+  const st = [3, 5, 12, 35][lod], land = fx => ({ m: 'land', fx }), PAVED = land([1, 0, 0, .5]), up = [0, 1, 0], flat = (f, g, y, n = 1) => s => Array.from({ length: n + 1 }, (_, j) => [y, mix(f(s), g(s), j / n)]), ground2 = (s, y, z) => [s, z], c = k => s => contour(k, s);
   const floor = (a, b, f, g, y, style, step = st) => K.sweep(a, b, step, flat(f, g, y), style, { uv: ground2, hint: up });
   const wall = (a, b, f, y0, y1, style, dz, step = st) => K.sweep(a, b, step, s => [[y0, f(s)], [y1, f(s)]], style, { hint: [0, 0, dz] });
   const lip = lipZ, e = edgeAt, front = c(0), [p0, p1] = POOL, [c0, c1] = CANAL;
@@ -114,18 +97,18 @@ export function landMeshes(K, lod) {
   const still = (s, y, z) => [1, splash(s, z), .3, .8], ps = [1.6, 3, 7, 20][lod];
   K.sweep(p0, p1, ps, flat(poolOut, poolIn, WATER, lod > 1 ? 1 : 9), { m: 'pool' }, { uv: ground2, hint: up, fx: still }); K.sweep(c0, c1, 4, flat(poolIn, front, WATER, lod > 1 ? 1 : 6), { m: 'pool' }, { uv: ground2, hint: up, fx: still });
   if (lod < 3) { wall(p0, p1, poolOut, WATER - .1, T, WALL, 1, ps); wall(p0, c0, poolIn, WATER - .1, T, WALL, -1, ps); wall(c1, p1, poolIn, WATER - .1, T, WALL, -1, ps); for (const [a, b, f, g] of [[p0, p1, s => poolOut(s) - .42, s => poolOut(s) + .03], [p0, c0, s => poolIn(s) - .03, s => poolIn(s) + .42], [c1, p1, s => poolIn(s) - .03, s => poolIn(s) + .42]]) K.sweep(a, b, ps, flat(f, g, T + .012), COPE, { hint: up });
-    for (const [s, d] of [[c0, 1], [c1, -1]]) K.in(s).surf([[[s, WATER - .1, 17], [s, T, 17]], [[s, WATER - .1, contour(0, s)], [s, T, contour(0, s)]]], WALL, { hint: [d, 0, 0] }).in(null); }
+    for (const [s, d] of [[c0, 1], [c1, -1]]) K.surf([[[s, WATER - .1, 17], [s, T, 17]], [[s, WATER - .1, contour(0, s)], [s, T, contour(0, s)]]], WALL, { hint: [d, 0, 0] }); }
   /* terraces: tread, riser and a pale coping that draws the contour; or a basin that spills over its whole front */
   if (lod === 3) { K.sweep(-210, 210, st, s => [[T, contour(0, s)], [T + 6, contour(11, s)], [T + 6, 97]], land([.2, 0, .3, .5]), { uv: ground2, hint: up }); }
   else for (let k = 1; k <= TIERS; k++) {
     const y = T + RISE * k, f = c(k - 1), g = k < TIERS ? c(k) : s => Math.min(97.2, gallery(0, s) + 4), cuts = new Set([-210, 210, THEATRE]); for (const a of AISLES) { cuts.add(a - 1.6); cuts.add(a + 1.6); } const B = k <= WET ? basin(k) : null; if (B) for (const b of B) { cuts.add(b); for (const q of [...cuts]) if (q > B[0] && q < B[1]) cuts.delete(q); }
     const L = [...cuts].sort((a, b) => a - b);
     for (let i = 1; i < L.length; i++) { const a = L[i - 1], b = L[i], kind = kindAt(k, (a + b) / 2);
-      if (kind === 'water') { const w = lod ? 3 : 1.3; K.sweep(a, b, w, flat(f, g, y - .05, lod ? 1 : 3), { m: 'water' }, { uv: ground2, hint: up, fx: (s, yy, z) => [1, Math.max(splash(s, z), .22 * smooth(.5, .1, g(s) - z)), .45, .34] });
+      if (kind === 'water') { const w = lod ? 3 : 1.3; K.sweep(a, b, w, flat(f, g, y - .05, lod ? 1 : 3), { m: 'water' }, { uv: (s, yy, z) => [z - f(s), g(s) - z], hint: up, fx: (s, yy, z) => [1, splash(s, z), .45, .34] });   // uv = metres from the lip, metres from the foot of the next step: the shader draws both in foam
         // the thin sheet over the front: uv = metres along, seconds travelled
-        const y1 = (k > 1 ? y - RISE : WATER) - .05, d = y - .05 - y1; K.sweep(a, b, w, s => [[y - .05, f(s) + .10], [y - .08, f(s)], [y - .05 - d * .4, f(s) - .06], [y1, f(s) - .10]], { m: 'water' }, { uv: (s, yy) => [s, .25 + .5 * Math.sqrt(Math.max(0, y - .05 - yy))], hint: [0, .4, -1], fx: (s, yy) => [0, .20 + .24 * smooth(y - .1, y1, yy) + .4 * splash(s, f(s)), .8, .25] });
-        if (!lod) for (const s of [a, b]) { const L = z => [[s - .16, y - .5, z], [s - .16, y + .1, z], [s + .16, y + .1, z], [s + .16, y - .5, z]]; K.in(s).loft(L(f(s) - .16), L(g(s)), COPE, COPE, COPE).in(null); }
-        if (k === PATH && lod < 2) for (let s = a + 1; s < b - 1; s += 1.5) { const m = (f(s) + g(s)) / 2; K.in(s).box(s - .5, s + .5, y - .4, y + .03, m - .55, m + .55, { side: WALL, top: COPE }).in(null); }
+        const y1 = (k > 1 ? y - RISE : WATER) - .05, d = y - .05 - y1; K.sweep(a, b, w, s => [[y - .05, f(s) + .10], [y - .08, f(s)], [y - .05 - d * .4, f(s) - .06], [y1, f(s) - .10]], { m: 'water' }, { uv: (s, yy) => [s, .25 + .5 * Math.sqrt(Math.max(0, y - .05 - yy))], hint: [0, .4, -1], fx: (s, yy) => [0, .42 + .30 * smooth(y - .1, y1, yy) + .4 * splash(s, f(s)), .8, .25] });
+        if (!lod) for (const s of [a, b]) { const L = z => [[s - .16, y - .5, z], [s - .16, y + .1, z], [s + .16, y + .1, z], [s + .16, y - .5, z]]; K.loft(L(f(s) - .16), L(g(s)), COPE, COPE, COPE); }
+        if (k === PATH && lod < 2) for (let s = a + 1; s < b - 1; s += 1.5) { const m = (f(s) + g(s)) / 2; K.box(s - .5, s + .5, y - .4, y + .03, m - .55, m + .55, { side: WALL, top: COPE }); }
         continue; }
       floor(a, b, f, g, y, kind === 'paved' ? land([1, 0, 0, .6]) : land([0, 0, .16 + .3 * hash2(k, i), .42 + .03 * k]), kind === 'paved' && b - a < 9 ? 4 : st); wall(a, b, f, y - RISE - .02, y + .03, RISER, -1); if (lod < 2) K.sweep(a, b, st, s => [[y + .03, f(s) - .05], [y + .035, f(s) + .30]], a >= THEATRE && k % 2 ? BOARD : COPE, { hint: up });
     }
@@ -135,27 +118,26 @@ export function landMeshes(K, lod) {
   { const q = [4, 8, 20, 70][lod], nv = Math.max(2, Math.round(66 / q)); K.sweep(-210, 210, q, () => Array.from({ length: nv + 1 }, (_, j) => [0, -33 + 66 * j / nv]), { m: 'land' }, { uv: ground2, hint: up,
       y: (s, z) => { const e = Math.abs(z) > 32.5 ? 0 : 1, w = 1 - smooth(.9, 1.25, Math.hypot((s - FP.s) / FP.rs, (z - FP.z) / FP.rz)), p = (1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s)))) * (1 - w); return .02 + e * .25 * (1 - p) * (1 - w) * noise(s * .2 + 90, z * .2 + 90) - w * .02; },
       fx: (s, y, z) => { const w = 1 - smooth(.9, 1.25, Math.hypot((s - FP.s) / FP.rs, (z - FP.z) / FP.rz)), p = (1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s)))) * (1 - w); return [p, w * .9, .35 * noise(s * .1 + 60, z * .1 + 60) + .1, -.15]; } });
-    if (lod < 3) K.in(FP.s).surf(Array.from({ length: 4 }, (_, q) => Array.from({ length: 25 }, (_, i) => { const a = i / 24 * 6.2832, k = q / 3 + 1e-3; return [FP.s + Math.cos(a) * FP.rs * k, .2, FP.z + Math.sin(a) * FP.rz * k]; })), { m: 'water' }, { hint: up, fx: (s, y, z) => [1, .75 * Math.exp(-(((z + 14.5) / 3) ** 2)) * (s < 87 && s > 64 ? 1 : 0), .5, .7] }).in(null); }
+    if (lod < 3) K.surf(Array.from({ length: 4 }, (_, q) => Array.from({ length: 25 }, (_, i) => { const a = i / 24 * 6.2832, k = q / 3 + 1e-3; return [FP.s + Math.cos(a) * FP.rs * k, .2, FP.z + Math.sin(a) * FP.rz * k]; })), { m: 'water' }, { hint: up, fx: (s, y, z) => [1, .75 * Math.exp(-(((z + 14.5) / 3) ** 2)) * (s < 87 && s > 64 ? 1 : 0), .5, .7] }); }
 }
 const hash2 = (a, b) => h2(a * 7 + 3, b * 13 + 5);
 
 /** One falling sheet. at(q) for q in -.5...5 gives [s, z, outward s, outward z]; w = its width. Attributes: uv = across, metres fallen */
-function sheet(out, bay, at, y, drop, w, v, seed, density, seg, soft = 1, n = w > 5 ? 8 : 3) {
-  const c = (bay - BAY0) * 140, p = [], u = [], f = [], idx = [];
+function sheet(out, at, y, drop, w, v, seed, density, seg, soft = 1, n = w > 5 ? 8 : 3) {
+  const p = [], u = [], f = [], idx = [];
   for (let j = 0; j <= seg; j++) { const d = drop * (j / seg) ** 1.5, off = v * Math.min(Math.sqrt(d / 4.9), 1.8);
-    for (let i = 0; i <= n; i++) { const [s, z, ox, oz] = at(i / n - .5), o = off + .25 * (noise(i * .9 + seed, seed) - .5) * Math.min(w, 9) * .2; p.push(s - c + ox * o, y - d, z + oz * o); u.push(i / n, d); f.push(w, seed, density, drop * soft); } }
+    for (let i = 0; i <= n; i++) { const [s, z, ox, oz] = at(i / n - .5), o = off + .25 * (noise(i * .9 + seed, seed) - .5) * Math.min(w, 9) * .2; p.push(s + ox * o, y - d, z + oz * o); u.push(i / n, d); f.push(w, seed, density, drop * soft); } }
   for (let j = 0; j < seg; j++) for (let i = 0; i < n; i++) { const k = j * (n + 1) + i; idx.push(k, k + 1, k + n + 2, k, k + n + 2, k + n + 1); }
-  (out[bay] ??= []).push({ p, u, f, idx });
+  out.push({ p, u, f, idx });
 }
 export function fallMeshes(lod, layers = 1) {
-  const by = {}, L = lod ? 1 : layers;
-  POURS.forEach(({ d: [s, z, y, R], a, w, y: to }, i) => { for (let k = 0; k < L; k++) sheet(by, bayOf(s), q => { const t = a + q * 2 * w, r = R + .04; return [s + Math.cos(t) * r, z + Math.sin(t) * r, Math.cos(t), Math.sin(t)]; }, y - .12, y - .12 - to, 2 * w * R, 1.25 + k * .5, i * 7 + k * 3 + 1, [.95, .6][k], lod ? 9 : 16); });
-  { const [s, z, y] = DA; sheet(by, 42, q => [s + Math.cos(q * 6.2832) * 2.5, z + Math.sin(q * 6.2832) * 2.5, Math.cos(q * 6.2832), Math.sin(q * 6.2832)], 384, 384 - y + .3, 15.7, .15, 91, .85, 8, 1, 14); }   // the source: a ring of water from the oculus
+  const all = [], L = lod ? 1 : layers;
+  POURS.forEach(({ d: [s, z, y, R], a, w, y: to }, i) => { for (let k = 0; k < L; k++) sheet(all, q => { const t = a + q * 2 * w, r = R + .04; return [s + Math.cos(t) * r, z + Math.sin(t) * r, Math.cos(t), Math.sin(t)]; }, y - .12, y - .12 - to, 2 * w * R, 1.25 + k * .5, i * 7 + k * 3 + 1, [.95, .6][k], lod ? 9 : 16); });
+  { const [s, z, y] = DA; sheet(all, q => [s + Math.cos(q * 6.2832) * 2.5, z + Math.sin(q * 6.2832) * 2.5, Math.cos(q * 6.2832), Math.sin(q * 6.2832)], 384, 384 - y + .3, 15.7, .15, 91, .85, 8, 1, 14); }   // the source: a ring of water from the oculus
   // over the weir and three hundred metres down, thinning to rain
-  WEIRS.forEach(([a, b], i) => { for (let k = 0; k < L; k++) sheet(by, bayOf(a), q => [mix(a, b, q + .5), lipZ(mix(a, b, q + .5)) - .1, 0, -1], WATER + .03, WATER - 1, b - a, .9 + k * .7, i * 5 + k * 3 + 40, [.95, .6][k], 26); });
-  const out = {}; for (const b in by) { const g = new THREE.BufferGeometry(), P = [], U = [], F = [], I = []; for (const q of by[b]) { const k = P.length / 3; for (const v of q.p) P.push(v); for (const v of q.u) U.push(v); for (const v of q.f) F.push(v); for (const i of q.idx) I.push(i + k); }
-    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setAttribute('aFx', new THREE.Float32BufferAttribute(F, 4)); g.setIndex(I); out[b] = g; }
-  return out;
+  WEIRS.forEach(([a, b], i) => { for (let k = 0; k < L; k++) sheet(all, q => [mix(a, b, q + .5), lipZ(mix(a, b, q + .5)) - .1, 0, -1], WATER + .03, WATER - 1, b - a, .9 + k * .7, i * 5 + k * 3 + 40, [.95, .6][k], 26); });
+  const g = new THREE.BufferGeometry(), P = [], U = [], F = [], I = []; for (const q of all) { const k = P.length / 3; for (const v of q.p) P.push(v); for (const v of q.u) U.push(v); for (const v of q.f) F.push(v); for (const i of q.idx) I.push(i + k); }
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setAttribute('aFx', new THREE.Float32BufferAttribute(F, 4)); g.setIndex(I); g.name = 'falls'; return g;
 }
 
 /* ---------- things that stand on it ---------- */
@@ -203,12 +185,12 @@ export function savannaTree(plants, CELL, seed, H, o = {}) {
   return b.build();
 }
 
-/** A clump of dry grass: thin curved blades, unit height, for the shader that spreads it round the visitor. */
+/** A loose patch of grass, wider than it is tall so that patches close up into a sward: thin curved blades, unit height, for the shader that spreads it round the visitor. */
 export function grassClump(seed, blades, seg, width) {
   const r = rng(seed, 19), P = [], N = [], U = [], I = [];
-  for (let i = 0; i < blades; i++) { const a = r() * 6.283, d = Math.sqrt(r()) * .24, x = Math.cos(a) * d, z = Math.sin(a) * d, h = r.range(.45, 1), lean = r.range(.1, .5) * h, la = a + r.range(-.9, .9), fa = r() * 6.283, w = width * r.range(.6, 1.2), k = P.length / 3, tone = r();
+  for (let i = 0; i < blades; i++) { const a = r() * 6.283, d = Math.sqrt(r()) * .95, x = Math.cos(a) * d, z = Math.sin(a) * d, h = r.range(.45, 1), lean = r.range(.1, .5) * h, la = a + r.range(-.9, .9), fa = r() * 6.283, w = width * r.range(.6, 1.2), k = P.length / 3, tone = r();
     for (let j = 0; j <= seg; j++) { const t = j / seg, cx = x + Math.cos(la) * lean * t * t, cz = z + Math.sin(la) * lean * t * t, y = h * t * (1 - .15 * t), ww = w * (1 - t * .92); for (const e of [-1, 1]) { P.push(cx + Math.cos(fa) * ww * e, y, cz + Math.sin(fa) * ww * e); N.push(Math.cos(la) * .3, 1, Math.sin(la) * .3); U.push(tone, t); } }
-    for (let j = 0; j < seg; j++) { const q = k + j * 2; I.push(q, q + 1, q + 3, q, q + 3, q + 2); } }
+    for (let j = 0; j < seg; j++) { const q = k + j * 2; I.push(q, q + 1, q + 3); if (j < seg - 1) I.push(q, q + 3, q + 2); } }   // the tip is one triangle
   return { P, N, U, I };
 }
 
@@ -216,7 +198,7 @@ export function grassClump(seed, blades, seg, width) {
 export function figure(kind) {
   const P = [], N = [], C = [], I = [], skin = [.30, .17, .10], hair = [.02, .015, .012];
   const limb = (a, b, r0, r1, col, n = 6, sq = 1) => { const d = new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).normalize(), u = new THREE.Vector3(1, 0, 0).addScaledVector(d, -d.x).normalize(), w = d.clone().cross(u), k = P.length / 3; for (let i = 0; i <= n; i++) { const t = i / n * 6.2832, c = Math.cos(t), s = Math.sin(t); for (const [e, r] of [[a, r0], [b, r1]]) { P.push(e[0] + (u.x * c + w.x * s * sq) * r, e[1] + (u.y * c + w.y * s * sq) * r, e[2] + (u.z * c + w.z * s * sq) * r); N.push(u.x * c + w.x * s, u.y * c + w.y * s, u.z * c + w.z * s); C.push(...col); } } for (let i = 0; i < n; i++) { const q = k + i * 2; I.push(q, q + 1, q + 3, q, q + 3, q + 2); } };
-  const ball = (x, y, z, r, col, sy = 1) => { const g = new THREE.SphereGeometry(r, 7, 5), k = P.length / 3, p = g.attributes.position, n = g.attributes.normal; for (let i = 0; i < p.count; i++) { P.push(p.getX(i) + x, p.getY(i) * sy + y, p.getZ(i) + z); N.push(n.getX(i), n.getY(i), n.getZ(i)); C.push(...col); } for (const i of g.index.array) I.push(i + k); };
+  const ball = (x, y, z, r, col, sy = 1) => { const g = new THREE.SphereGeometry(r, r > .06 ? 6 : 4, r > .06 ? 4 : 2), k = P.length / 3, p = g.attributes.position, n = g.attributes.normal; for (let i = 0; i < p.count; i++) { P.push(p.getX(i) + x, p.getY(i) * sy + y, p.getZ(i) + z); N.push(n.getX(i), n.getY(i), n.getZ(i)); C.push(...col); } for (const i of g.index.array) I.push(i + k); };
   const looks = [ // top, trousers, robe?, stride
     [[.62, .62, .60], [.62, .62, .60], 1, 0], [[.02, .02, .025], [.02, .02, .025], 1, 0], [[.03, .17, .17], [.03, .035, .05], 0, .16], [[.35, .33, .30], [.05, .05, .07], 0, 0], [[.07, .08, .11], [.12, .10, .08], 0, .2], [[.26, .06, .07], [.03, .03, .04], 0, 0], [[.10, .22, .30], [.20, .18, .15], 0, .12]];
   const [top, low, robe, st] = looks[kind % looks.length], female = kind % 2;
@@ -226,4 +208,4 @@ export function figure(kind) {
   for (const e of [-1, 1]) ball(e * .25, .87, (kind % 3 - 1) * .1 * e, .04, skin);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setIndex(I); g.userData.shared = true; return g;
 }
-export { bayOf };
+

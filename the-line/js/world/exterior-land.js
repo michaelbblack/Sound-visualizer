@@ -117,7 +117,11 @@ export function createLand(ctx) {
           #else
             v.xz=rot*v.xz; v*=k; v.y*=.8+.5*r.w; vec3 n=normal; n.xz=rot*n.xz; vN=n; vQ=vec2(0.);
           #endif
-          vT=aTone; vR=r.z; vP=vec3(p.x,g.x,p.y)+v; if(k<.01) gl_Position=vec4(2.,2.,2.,1.); else gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`,
+          vT=aTone; vR=r.z; float sink=0.;
+          #ifndef SHADOW
+            sink=k*(.06+.22*smoothstep(40.,320.,length(p-cameraPosition.xz)));
+          #endif
+          vP=vec3(p.x,g.x-sink,p.y)+v; if(k<.01) gl_Position=vec4(2.,2.,2.,1.); else gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`,
       fragmentShader: /* glsl */`varying vec3 vP,vN; varying float vT,vR; varying vec2 vQ;
         void main(){ ${tint} }`,
     }));
@@ -142,7 +146,7 @@ export function createLand(ctx) {
   const leafy = k => `float lk=${k.toFixed(1)}, le=gNoise((vP.xz+vP.y*vec2(.7,1.3))*lk)*.6+gNoise((vP.zx-vP.y*vec2(1.1,.6))*lk*2.3)*.4; float fw=length(fwidth(vP))*lk; le=mix(le,.5,smoothstep(.7,2.4,fw)); if(fw<.14) le=mix(le,gNoise((vP.xz*1.3-vP.y*vec2(.9,1.7))*lk*7.),.5*smoothstep(.14,.05,fw));
     if(abs(dot(normalize(vN),normalize(cameraPosition-vP)))<.75*le-.12) discard; alb*=.35+1.3*le;`;
   // scrub follows the water: thick along the banks of the braids, sparse between them
-  const bushK = 'k*=mix(1.,.45,g.w);', bush = scatter(bushGeometry(), 26, 9, 11, 400, (r, w, x, z, az) => { const base = noise(x / 70, z / 70) * .75 + r * .5; if (base < .52 || az < 150) return 0; const c = channels(x, z); return base + .27 * c[2] - .12 * c[0] > .79 ? (.28 + 1.25 * w * w * w) * (1 + .35 * c[2]) : 0; }, bushK,
+  const bushK = 'k*=mix(1.,.45,g.w);', bush = scatter(bushGeometry(), 26, 9, 11, 400, (r, w, x, z, az) => { const base = noise(x / 70, z / 70) * .75 + r * .5; if (base < .52 || az < 150) return 0; const c = channels(x, z); return base + .30 * c[2] * (1 - c[0]) - .20 * c[0] > .80 ? (.28 + 1.25 * w * w * w) * (1 + .35 * c[2]) : 0; }, bushK,
     'vec3 alb=mix(vec3(.21,.18,.11),vec3(.13,.14,.075),vR)*(.8+.5*vT);' + lit); bush.m.material.side = THREE.DoubleSide;
   const shade = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2); shade.setAttribute('aTone', new THREE.Float32BufferAttribute([1, 1, 1, 1], 1));
   const bushShade = scatter(shade, 26, 9, 11, 0, null, bushK, 'float a=smoothstep(1.,.25,length(vQ)); a*=.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a);', { defines: { SHADOW: 1 }, transparent: true, depthWrite: false }, bush);
@@ -154,7 +158,7 @@ export function createLand(ctx) {
   scatter(stoneGeometry(1), 40, 7, 977, 420, (r, w, x, z, az) => { if (r < .3) return 0; const c = channels(x, z), f = cragFoot(x, z); return r > .95 - .40 * wash(c) - .35 * smooth(-120, 20, f) ? .10 + .62 * w ** 4 : 0; }, '', stony + chip(9) + rough);
   // farther out: shrubs as dark dots with a hash shared with the painted ones (shadeGround), and boulders in trains below the crags, thinning away from them
   const D = { low: 80, medium: 112 }[ctx.q.name] || 128;
-  scatter(tuftGeometry(), D, 14, 37, 6500, (r, w, x, z, az) => { const base = noise(x / 90, z / 90) * .9 + r * .35; return az > 170 && base > .49 && sand(x) < .9 && base + .17 * channels(x, z)[2] > .66 ? .40 + 1.7 * w * w * w : 0; }, 'k*=(1.-g.w*.6)*smoothstep(70.,110.,length(p-cameraPosition.xz));', 'vec3 alb=mix(vec3(.135,.112,.066),vec3(.078,.084,.042),vR);' + leafy(5) + lit);
+  scatter(tuftGeometry(), D, 14, 37, 6500, (r, w, x, z, az) => { const base = noise(x / 90, z / 90) * .9 + r * .35; return az > 170 && base > .49 && sand(x) < .9 && base + .24 * (c => c[2] * (1 - c[0]) - .5 * c[0])(channels(x, z)) > .66 ? .40 + 1.7 * w * w * w : 0; }, 'k*=(1.-g.w*.6)*smoothstep(70.,110.,length(p-cameraPosition.xz));', 'vec3 alb=mix(vec3(.135,.112,.066),vec3(.078,.084,.042),vR);' + leafy(5) + lit);
   const boulder = (r, w, x, z, az) => { const f = cragFoot(x, z); if (f < -170 || az < 150) return 0;
     const near = smooth(-170, 5, f) * mix(1, .45, smooth(60, 160, f)), train = smooth(.40, .68, noise(x / 38 + 4, 7)) ; return r < near * near * (.25 + .75 * train) * .95 ? (.32 + 2.9 * w ** 5) * mix(.55, 1, near) : 0; };
   const granite1 = 'vec3 alb=mix(vec3(.150,.105,.080),vec3(.31,.225,.165),vR);', rocks = scatter(stoneGeometry(0), D * .75 & ~1, 11, 4401, 2600, boulder, 'k*=step(75.,length(p-cameraPosition.xz));', granite1 + chip(3) + rough);
@@ -166,7 +170,8 @@ export function createLand(ctx) {
 
   // Forest crowns on the canal banks, thickest near the water, and the salt-tolerant belts round the lagoon, which stand
   // into the shallows. shadeGround paints the litter under them with the same noise.
-  const grove = instanced(crownGeometry(), 9400, (put, r) => {
+  const grove = instanced(crownGeometry(), 9400, (add, r) => {
+    const put = (X, z, ...rest) => { if (noise(X / 58 + 7, z / 58) * .65 + noise(X / 19, z / 19) * .35 > .455) add(X, z, ...rest); };
     const C = 36, NX = 120, NZ = 62, x0 = -2300, z0 = -2670, sh = new Float32Array((NX + 1) * (NZ + 1)); for (let j = 0; j <= NZ; j++) for (let i = 0; i <= NX; i++) sh[j * (NX + 1) + i] = shoreDistance(x0 + i * C, z0 + j * C);
     for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) { const o = j * (NX + 1) + i, a = sh[o], b = sh[o + 1], c = sh[o + NX + 1], d = sh[o + NX + 2]; if (Math.max(a, b, c, d) < -6 || Math.min(a, b, c, d) > 330) continue;
       for (let n = 0; n < 16; n++) { const u = ((n & 3) + r()) / 4, v = ((n >> 2) + r()) / 4, X = x0 + (i + u) * C, z = z0 + (j + v) * C, s = (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v; if (s < -5 || s > 330 || z > -440) continue;
@@ -185,10 +190,29 @@ export function createLand(ctx) {
     for (let g = 0; g < 6; g++) { const d = (g + 1) * r.range(16, 26) * (g & 1 ? 1 : -1), n = 1 + Math.floor(r() * 4); for (let k = 0; k < n; k++) { const q = d + r.range(-2, 2), t = bend(q) + r.range(-1, 1), x = X + Math.cos(b) * q - Math.sin(b) * t, y = z + Math.sin(b) * q + Math.cos(b) * t; if (Math.hypot(x - 4718.5, y - 699) > 7) put(x, y, r.range(.9, 1.05), -b + r.range(-.4, .4) + (g & 2 ? 3.14 : 0), r(), 0); } } }),
     cloth + 'vec3 alb=vT<.35?vec3(.16,.085,.05):vR<.35?vec3(.72,.69,.63):vR<.55?vec3(.33,.20,.12):vR<.72?vec3(.09,.12,.17):vR<.86?vec3(.45,.13,.06):vec3(.05,.05,.055);' + lit.replace('mix(.45,1.,vT)*E', 'E'), solid);
   const lamplit = lit.replace('mix(.45,1.,vT)*E', 'E'), roofs = instanced(shelterGeometry(), 24, put => each((X, z, a) => put(X, z, 1, -a, .5, 0)), cloth + `if(vT>1.1){ gl_FragColor=vec4(outdoorHaze(mix(vec3(.30,.27,.22)*(uSkyAmb+uSunColor*.05),vec3(1.,.60,.27)*2.2,uNight),vP),1.); return; }
-      float rib=.86+.14*smoothstep(.06,.10,abs(fract(vQ.x*1.111)-.5)); vec3 alb=vT>.8?vec3(.47,.40,.31)*rib:vT>.65?vec3(.33,.275,.21)*(.9+.2*gNoise(vP.xz*3.)):vT>.4?vec3(.36,.235,.15)*(.75+.5*gNoise(vec2(vP.y*9.,3.))):vec3(.15,.105,.072);` + lamplit.replace('*.8*(.7-.3*N.y)', '*(vT>.8?1.1*step(N.y,0.):.85)'), solid);
+      float rib=.86+.14*smoothstep(.06,.10,abs(fract(vQ.x*1.111)-.5)), fq=max(fwidth(vQ.y),1e-4);
+      float board=.8+.4*gHash(ivec2(int(floor(vQ.y/.28)),int(floor(vQ.x/3.2+40.))));
+      vec3 alb=vT>.4&&vT<.5?vec3(.17,.12,.085)*(.75+.5*gNoise(vec2(vP.y*7.,(vQ.x+vQ.y)*.35))):vT>.65&&vT<=.8?vec3(.32,.22,.14)*(vN.y>.5?board*(.55+.45*smoothstep(.02,.09+fq*4.,abs(fract(vQ.y/.28+.5)-.5))):.62):vT>.8?vec3(.47,.40,.31)*rib:vT>.4?vec3(.36,.235,.15)*(.75+.5*gNoise(vec2(vP.y*9.,3.))):vec3(.15,.105,.072);` + lamplit.replace('*.8*(.7-.3*N.y)', '*(vT>.8?1.1*step(N.y,0.):.85)'), solid);
   // low marker lamps along the paths: a post, and a head that glows
   const posts = instanced(postGeometry(), 240, put => each((X, z, a, b) => { for (let i = -11; i <= 11; i++) { if (Math.abs(i) < 2) continue; const l = i * 9, t = bend(l) + ((i & 1) * 2 - 1) * 1.7; put(X + Math.cos(b) * l - Math.sin(b) * t, z + Math.sin(b) * l + Math.cos(b) * t, 1, -b, .5, 0); } }),
     'if(vT>.9){ gl_FragColor=vec4(outdoorHaze(mix(vec3(.42,.38,.32)*(uSkyAmb+uSunColor*.1),vec3(1.,.62,.29)*3.,uNight),vP),1.); return; } vec3 alb=vec3(.15,.12,.095);' + lamplit, { defines: { STAND: 1 } });
+  // Along the foot of the glass, near the visitor: marker lamps, service cabinets, cradles on their rails, rubble in the drain.
+  const steelPaint = lit.replace('mix(.45,1.,vT)*E', 'E'), verge = [];
+  const along = (geo, step, reach, max, place, tint, extra) => { const m = instanced(geo, max, put => { for (let i = 0; i < max; i++) put(0, 0, 0, 0, 0, 0); }, tint, extra); m.geometry.attributes.aAt.setUsage(THREE.DynamicDrawUsage); verge.push({ m, step, reach, max, place, key: '' }); return m; };
+  const fixture = 'if(vT>.93){ gl_FragColor=vec4(outdoorHaze(mix(vec3(.55,.52,.46)*(uSkyAmb+uSunColor*.1),vec3(1.,.66,.34)*3.2,uNight),vP),1.); return; } vec3 alb=vT<.3?vec3(.055,.050,.045):vT<.55?vec3(.36,.33,.28):vT<.75?vec3(.52,.29,.07):vec3(.60,.58,.53);' + steelPaint;
+  const hash1 = (i, k) => (h2(i, k, 733) >>> 7 & 1023) / 1023;
+  along(lampGeometry(), 14, 24, 100, (i, r, put) => put(i * 14, 112.6, 1, 0), cloth + fixture, solid);
+  along(cabinetGeometry(), 49, 9, 40, (i, r, put) => { if (hash1(i, 1) < .75) put(i * 49 + 6, 104.9, .85 + .3 * hash1(i, 2), 0); }, cloth + fixture, solid);
+  along(cradleGeometry(), 310, 3, 6, (i, r, put) => put(i * 310 + 60 + 120 * hash1(i, 3), 103, 1, 0), cloth + fixture, solid);
+  along(stoneGeometry(0), 2, 50, 620, (i, r, put) => { for (let k = 0; k < 6; k++) { const a = hash1(i * 6 + k, 4), b = hash1(i * 6 + k, 5), c = hash1(i * 6 + k, 6); put(i * 2 + a * 2, 107.2 + 4.2 * b, .09 + .27 * c * c * c, a * 40); } },
+    'vec3 alb=mix(vec3(.17,.135,.105),vec3(.40,.33,.24),vR*vR);' + lit, { defines: { STAND: 1 } });
+  function fillVerge(X, z, on) {
+    for (const V of verge) { V.m.visible = on; if (!on) continue;
+      const c = Math.floor(X / (V.step * 4)) * 4, side = z < 0 ? -1 : 1, key = c + ':' + side; if (key === V.key) continue; V.key = key;
+      const g = V.m.geometry, A = g.attributes.aAt, B = g.attributes.aVar; let n = 0;
+      for (let i = c - V.reach; i <= c + V.reach; i++) V.place(i, null, (x, az, k, an) => { if (n < V.max && x > 40 && x < 170000) { A.setXYZW(n, x, side * az, k, side < 0 ? Math.PI - an : an); B.setXY(n, hash1(Math.round(x * 7), 9), 0); n++; } });
+      g.instanceCount = n; A.needsUpdate = B.needsUpdate = true; }
+  }
   function instanced(geo, max, place, tint, extra = {}) {
     const a = [], b = [], r = rng(8086); place((X, z, k, an, tone, sea) => { if (a.length < max * 4) { a.push(X, z, k, an); b.push(tone, sea); } }, r);
     const g = new THREE.InstancedBufferGeometry(); g.index = geo.index; for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]);
@@ -202,6 +226,7 @@ export function createLand(ctx) {
 
           vQ=position.xz; v.xz=mat2(c,s,-s,c)*v.xz; vN=aTone>1.5?n:vec3(mat2(c,s,-s,c)*n.xz,n.y).xzy; vT=aTone; vR=aVar.x;
           #ifdef STAND
+            if(aTone>2.5) y=ground(p+v.xz).x;
             if(aTone>1.5&&aTone<2.5){ v.xz-=uSunDir.xz/max(uSunDir.y,.10)*v.y; v.y=.05; y=ground(p+v.xz).x; }      // its shadow, laid out on the ground
           #endif
           vP=vec3(p.x,y,p.y)+v; gl_Position=projectionMatrix*viewMatrix*vec4(vP-vec3(0.,gDrop(p),0.),1.); }`,
@@ -224,6 +249,7 @@ export function createLand(ctx) {
       px = rx; pz = cz;
     }
     sea.visible = X < 150000;
+    fillVerge(X, z, !inside && y < 120 && Math.abs(z) < 320);
     const near = !inside && y < 260 || y < 60 && X < -60, mid = !inside && y < 700;
     for (const S of scatters) if ((S.m.visible = S.cell > 10 ? mid : near)) fill(S, X, z);
     grove.visible = X < 3600 && X > -5000; boats.visible = X < 5000; 
@@ -281,10 +307,30 @@ function shelterGeometry() {
   const F = [[-9, 3.3], [-4.5, 4.2], [0, 3.5], [4.5, 4.6], [9, 3.7]];
   for (let i = 0; i < 4; i++) { const [a, ya] = F[i], [b, yb] = F[i + 1], k = (ya - yb) / 4.5; quad(1, [k, 1, 0], [a, ya, -4.5], [a, ya, 4.5], [b, yb, 4.5], [b, yb, -4.5]); quad(.2, [0, 0, 1], [a, ya - .18, 4.5], [b, yb - .18, 4.5], [b, yb, 4.5], [a, ya, 4.5]); quad(.2, [0, 0, -1], [a, ya - .18, -4.5], [a, ya, -4.5], [b, yb, -4.5], [b, yb - .18, -4.5]); quad(2, [0, 1, 0], [a, ya, -4.5], [a, ya, 4.5], [b, yb, 4.5], [b, yb, -4.5]); }
   for (const x of [-8, 0, 8]) for (const z of [-3.9, 3.9]) box(.2, x, -.4, z, .24, x ? 4 : 3.8, .24);
-  box(.7, 0, -1.9, 0, 19.4, 2.02, 10.2); box(1.3, -4.5, 3.86, 0, .10, .08, 8); box(1.3, 4.5, 4.22, 0, .10, .08, 8);      // floor slab, and two lines of light under the ridges
+  box(.7, 0, -.1, 0, 19.4, .22, 10.2); box(.45, 0, -1.9, 0, 18.5, 1.8, 9.3);
+  { const c = (i, j) => [i * 3.3, .04, j * 3.0], tri = [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]];      // contact shade, in small cells so that it follows the ground
+    for (let i = -4; i < 4; i++) for (let j = -3; j < 3; j++) for (const [a, b] of tri) { const q = c(i + a, j + b); p.push(...q); n.push(q[0] / 13, .3, q[2] / 8.4); t.push(3); } } box(1.3, -4.5, 3.86, 0, .10, .08, 8); box(1.3, 4.5, 4.22, 0, .10, .08, 8);      // floor slab, and two lines of light under the ridges
   box(.6, -2, -.6, -3.1, 13, 2.9, .55); box(.6, 3, -.4, 1.6, 6, .85, .6);
   return geometry(p, n, t);
 }
+
+// fittings beside the glass, built of boxes; aTone 0.2 dark steel, 0.45 concrete, 0.65 ochre paint, 0.85 pale, 1 lamp, 2 shadow
+function boxes(list, shadows) {
+  const p = [], n = [], t = [], quad = (tone, nn, ...q) => { for (const i of [0, 1, 2, 0, 2, 3]) { p.push(...q[i]); n.push(...nn); t.push(tone); } };
+  for (const [tone, x, y, z, w, h, d] of list) { const [a, b] = [x - w / 2, x + w / 2], [c, e] = [y, y + h], [f, g] = [z - d / 2, z + d / 2];
+    quad(tone, [0, 0, 1], [a, c, g], [b, c, g], [b, e, g], [a, e, g]); quad(tone, [0, 0, -1], [a, c, f], [a, e, f], [b, e, f], [b, c, f]); quad(tone, [1, 0, 0], [b, c, f], [b, e, f], [b, e, g], [b, c, g]);
+    quad(tone, [-1, 0, 0], [a, c, f], [a, c, g], [a, e, g], [a, e, f]); quad(tone, [0, 1, 0], [a, e, f], [a, e, g], [b, e, g], [b, e, f]); }
+  for (const [w, h, d] of shadows) { quad(2, [0, 1, 0], [-w / 2, 0, 0], [w / 2, 0, 0], [w / 2, h, 0], [-w / 2, h, 0]); quad(2, [0, 1, 0], [0, 0, -d / 2], [0, 0, d / 2], [0, h, d / 2], [0, h, -d / 2]); }
+  return geometry(p, n, t);
+}
+const lampGeometry = () => boxes([[.45, 0, -.3, 0, .34, .42, .34], [.2, 0, .1, 0, .09, 1.0, .09], [1, 0, 1.1, 0, .13, .12, .13], [.2, 0, 1.22, 0, .22, .05, .22]], [[.11, 1.25, .11]]);
+const cabinetGeometry = () => boxes([[.45, 0, -.3, 0, 2.3, .42, 1.1], [.85, -.45, .12, 0, 1.1, 1.35, .7], [.45, .6, .12, 0, .7, .95, .65], [.2, -.45, 1.47, 0, 1.2, .07, .8], [.2, -.45, .25, .36, .03, 1.1, .02], [.65, .6, .75, .34, .4, .2, .02]], [[2, 1.35, .7]]);
+// a cradle that cleans the glass: a bogie on the two rails, a mast, and a basket held just off the pane
+const cradleGeometry = () => boxes([
+  ...[-2.2, 2.2].flatMap(x => [-.8, .8].map(z => [.2, x, .02, z, .7, .42, .18])), [.65, 0, .42, 0, 5.8, .55, 2.0], [.85, -1.7, .97, .1, 1.6, 1.25, 1.5], [.2, -1.7, 1.5, .87, 1.3, .5, .04],
+  [.2, .9, .97, .3, .28, 14, .28], [.2, 2.1, .97, .3, .28, 14, .28], ...[3, 6, 9, 12, 14.9].map(y => [.2, 1.5, y, .3, 1.2, .12, .12]),
+  [.65, 1.5, 14.9, -.8, .3, .3, 2.4], [.45, 1.5, 11.2, -2.0, 3.6, .15, .8], [.65, 1.5, 12.2, -1.62, 3.6, .08, .06], [.65, 1.5, 12.2, -2.38, 3.6, .08, .06],
+  ...[-.3, .9, 2.1, 3.3].map(x => [.2, x, 11.3, -1.62, .06, .9, .06]), [.2, .2, 11.3, -2.0, .03, 3.7, .03], [.2, 2.8, 11.3, -2.0, .03, 3.7, .03]], [[5.8, 2.2, 2], [1.5, 15, 1]]);
 
 // a marker lamp 0.8 m high
 function postGeometry() {

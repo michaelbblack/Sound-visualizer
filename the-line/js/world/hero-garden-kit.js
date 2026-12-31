@@ -170,7 +170,7 @@ vec3 hgRoom(vec2 u, vec2 size, vec3 v, float seed, out float lit){
   return col; }
 `;
 const COLOR = /* glsl */`{
-  int id=int(vM.x+.5); vec2 u=vU; float e=min(min(vE.x,vE.y),min(vE.z,vE.w)), sd=vM.y; hgFw=max(fwidth(u.x),fwidth(u.y));
+  int id=int(vM.x+.5); vec2 u=vU; float e=min(min(vE.x,vE.y),min(vE.z,vE.w)), sd=floor(vM.y*64.+.5)/64.; hgFw=max(max(fwidth(u.x),fwidth(u.y)),1e-4);
   hgE=vec3(0.); hgMetal=0.; hgRough=.8; hgH=0.; vec3 c=vec3(.5);
   { vec3 px=dFdx(vWP),py=dFdy(vWP); vec2 ux=dFdx(u),uy=dFdy(u); float dt=ux.x*uy.y-ux.y*uy.x; float s=dt<0.?-1.:1.; hgT=(px*uy.y-py*ux.y)*s; hgB=(py*ux.x-px*uy.x)*s; hgT/=max(length(hgT),1e-12); hgB/=max(length(hgB),1e-12); }
   float day=1.-uNight, fine=smoothstep(.006,.002,hgFw), near=smoothstep(.12,.02,hgFw), mid=smoothstep(.7,.12,hgFw), vis=hgVis(vWP);
@@ -203,13 +203,23 @@ const COLOR = /* glsl */`{
   else if(id==5){ vec3 v=normalize(vWP-cameraPosition); float lit, st=step(mod(vWP.y+.5,100.),15.); vec2 rs=mix(vec2(5.2,3.45),vec2(7.8,4.9),st), ru=st>.5?vec2(u.x,mod(vWP.y,100.)):u; vec3 n=inverseTransformDirection(normalize(vNormal),viewMatrix); if(dot(n,v)>0.) n=-n;
     vec3 rm=hgRoom(ru,rs,vec3(dot(v,hgT),dot(v,hgB),dot(v,n)),sd,lit); float mull=max(hgLine(ru.x,1.3*(1.+st*.5),.06),hgLine(ru.y,rs.y,.24)); float art=max(lnArt(vWP)*mix(.36,.42,day),.22*day);
     hgE=rm*(max(lit,st*.42)*art*3.0+.05)*(1.-mull); c=mix(vec3(.018,.02,.02),vec3(.10,.085,.07),mull); hgRough=mix(.07,.5,mull); hgMetal=.0; hgH=mull*.03; }
-  else if(id==6){ vec2 ps=vec2(1.8,.6); vec2 q=u; q.x+=.6*mod(floor(q.y/ps.y),3.); float jn=max(hgLine(q.x,ps.x,.018),hgLine(q.y,ps.y,.018)); float ph=lnHash(floor(q/ps)+sd);
-    c=vec3(.205,.190,.170)*(.72+.46*ph*mid)*(.85+.3*texture2D(tConc,u*.3).r)*(1.-jn*.45*mid)*(.86+.28*g1); hgRough=.72; hgH=-jn*.008*fine; }
+  else if(id==6){                                          // sawn stone. Streets (seed 90): long slabs, a strip of dark setts under the trees, dark bands with a bronze line every 14 m
+    float az=abs(u.y), road=step(89.5,sd), bx=abs(fract(u.x/14.+.5)-.5)*14.; float band=road*(1.-smoothstep(.45,.45+hgFw,bx)), sett=road*max(smoothstep(32.55-hgFw,32.55,az)*(1.-smoothstep(35.85,35.85+hgFw,az)),1.-smoothstep(27.3,27.3+hgFw,az));
+    float dk=max(band,sett); vec2 ps=dk>.5?vec2(.45,.30):vec2(1.8,.6), q=u; q.x+=dk>.5?.225*mod(floor(q.y/ps.y),2.):.6*mod(floor(q.y/ps.y),3.);
+    vec2 id2=floor(q/ps), fq=min(fract(q/ps),1.-fract(q/ps))*ps; float ph=lnHash(id2+sd), pk=lnHash(id2.yx*1.3+sd+17.), ed=min(fq.x,fq.y), jn=max(hgLine(q.x,ps.x,.022),hgLine(q.y,ps.y,.022)), tx=texture2D(tConc,u*.3+ph).r, tx2=texture2D(tConc,u*.043).r;
+    vec3 a=mix(vec3(.130,.119,.104),vec3(.110,.109,.105),step(.70,pk)); a=mix(a,vec3(.146,.124,.099),step(.90,pk)*(1.-dk)); a=mix(a,vec3(.060,.057,.053),dk);
+    float worn=smoothstep(.40,.70,lnNoise(vec2(u.x*.09,u.y*.45)+5.)*.6+lnNoise(u*.7)*.4), damp=smoothstep(.62,.80,lnNoise(u*.19+21.)*.7+lnNoise(u*1.1)*.3);
+    c=a*(1.+(ph-.5)*.62*mid)*(.62+.62*tx)*(.74+.44*tx2)*(.86+.22*worn)*(1.-.30*damp); c*=mix(1.32,1.,smoothstep(.10,.45,uSunDir.y)); c*=1.-.72*jn*mid; c*=1.-.22*smoothstep(.07,.0,ed)*near; c*=1.-.20*smoothstep(.55,.85,lnNoise(u*2.9+3.))*mid;   // joints with dirt along them, stains
+    float br=road*(1.-smoothstep(.022,.022+hgFw,abs(bx-.50)))*mid; c=mix(c,vec3(.19,.130,.075),br*.8); hgMetal=br*.7; hgRough=mix(.78-.22*worn-.20*damp,.38,br)+.10*(ph-.5); hgH=(-.016*smoothstep(.022,.0,ed)+(ph-.5)*.003+tx*.004)*fine; }
   else if(id==7){ vec3 t=texture2D(tGrass,vWP.xz*.25).rgb, t2=texture2D(tGrass,vWP.xz*.0371+.3).rgb; float p=lnNoise(vWP.xz*.11+4.); float mow=smoothstep(-.3,.3,sin(vWP.x*2.24+sin(vWP.z*.1)*2.)), wear=smoothstep(.55,.86,lnNoise(vWP.xz*.23+11.)*.7+lnNoise(vWP.xz*1.3)*.3); c=t*mix(vec3(1.),t2*3.,.5)*mix(vec3(.50,.60,.38),vec3(.74,.76,.50),smoothstep(.25,.8,p))*.70; c*=.72+.5*lnNoise(vWP.xz*3.1)*mid+.12*lnNoise(vWP.xz*13.)*near; c=mix(vec3(dot(c,vec3(.3,.6,.1))),c,.56)*.84*(.94+.12*mow); c=mix(c,vec3(.16,.125,.075)*(.6+t.g*2.),wear*.38); hgRough=.95; hgH=t.g*.06; }
   else if(id==8){ c=vec3(.05,.045,.04); hgRough=.5; }
-  else if(id==10){                                         // celadon glaze on narrow upright tiles
-    vec2 ps=vec2(.16,.62), q=u; q.y+=.31*mod(floor(q.x/ps.x),2.); vec2 k=floor(q/ps); float h=lnHash(k+sd), jn=max(hgLine(q.x,ps.x,.010),hgLine(q.y,ps.y,.010)); float far=smoothstep(.02,.10,hgFw); float t=mix(h,.5,far)*.55+g1*.45;
-    c=mix(vec3(.120,.168,.138),vec3(.37,.42,.345),t*t*1.3); c=mix(c,vec3(.30,.33,.24),smoothstep(.6,.9,g2)*.4); c*=1.-jn*.5*(1.-far); hgRough=mix(.16+.12*h,.34,far); hgH=(-jn*.006+(h-.5)*.002)*near; }
+  else if(id==10){                                         // celadon glaze on narrow upright tiles; rims of basins (seed 40 and up) have h = -1.2 at the foot and .6 at the lip
+    vec2 ps=vec2(.16,.62), q=u; q.y+=.31*mod(floor(q.x/ps.x),2.); vec2 k=floor(q/ps); float h=lnHash(k+sd), jn=max(hgLine(q.x,ps.x,.010),hgLine(q.y,ps.y,.010)), far=smoothstep(.03,.14,hgFw), rim=step(39.5,sd);
+    float lot=floor(u.x/1.92), lh=lnHash(vec2(lot,sd+3.)), seam=hgLine(u.x,1.92,.03), pool=lnNoise(vec2(u.x*3.1+sd,u.y*1.6)), t=mix(h,.5,far)*.42+g1*.26+lh*.34;   // tiles were fired in lots, 1.9 m of rim to a lot
+    c=mix(vec3(.058,.098,.080),vec3(.235,.290,.225),t*t*1.35); c=mix(c,vec3(.215,.225,.135),smoothstep(.66,.92,lnHash(vec2(lot+9.,sd)))*.55); c*=.78+.44*pool;
+    float run=lnNoise(vec2(u.x*1.7+sd,u.y*.22))*.55+lnNoise(vec2(u.x*5.3,u.y*.35+sd))*.45, lime=smoothstep(.60,.76,run), rust=1.-smoothstep(.26,.40,run);
+    c=mix(c,vec3(.30,.30,.25),lime*.42*mid); c=mix(c,c*vec3(.50,.44,.34),rust*.75*mid); float wet=rim*max(smoothstep(-.10,.42,u.y+(run-.5)*1.5),(1.-smoothstep(-1.12,-.72,u.y+(run-.5)*.5))*.8); c*=1.-.58*wet;   // damp from the trough above, and a drip line
+    c*=1.-jn*.55*(1.-far)-seam*.45*mid; hgRough=mix(mix(.20+.18*h,.36,far)+.22*lime,.10,wet*.8); hgH=(-jn*.006+(h-.5)*.002)*near+pool*.004*mid; }
   else if(id==11){ c=vec3(.8,.7,.55); hgE=vec3(1.,.72,.42)*(.25+lnArt(vWP)*7.); }
   else if(id==12){                                         // clipped body of a hedge: the dark leafy mass that finer sprays stand on
     vec3 l=texture2D(tLeaf,u/.92).rgb, l2=texture2D(tLeaf,u/3.7+.37).rgb; float lump=lnNoise(u*1.1)*.6+lnNoise(u*2.7)*.4, hue=lnNoise(vec2(u.x*.045+sd*3.1,sd));

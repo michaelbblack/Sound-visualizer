@@ -29,21 +29,22 @@ void main(){ float s=abs(vK.x), t=uTime; vec3 v=normalize(vWP-cameraPosition); f
     vec2 q=(vUv-.5)*2.; float r=length(q*vec2(1.,1.15)), m=r*vK.z*.5, n=lnNoise(vec2(atan(q.y,q.x)*2.5+s,m*1.4-t*1.3))*.6+lnNoise(vWP.xz*3.1+vec2(t*.7,-t*.5))*.4;
     float ring=pow(.5+.5*sin(m*5.2-t*5.+n*2.6),4.)*smoothstep(1.,.35,r); al=max(smoothstep(.62,.12,r+(n-.5)*.7),ring*.42)*(1.-smoothstep(.75,1.,r)); body=.35+.5*n; }
   else { float dn=(1.-vUv.y)*vK.y, x=(vUv.x-.5)*vK.z, px=max(fwidth(x),1e-4), hw=vK.z*.5, film=step(vK.y,.0);
-    float age=sqrt(max(dn,0.)*.204+.02), id=age-t*(.92+.05*fract(s*.37)), loose=smoothstep(2.,46.,dn);       // features stay with the water, so they stretch as it speeds up
+    float age=sqrt(max(dn,0.)*.204+.02), id=age-t*(.92+.05*fract(s*.37)), loose=smoothstep(1.,30.,dn);       // features stay with the water, so they stretch as it speeds up
     x+=(lnNoise(vec2(dn*.03+s,t*.22))-.5)*min(1.6,dn*.03);
     x+=(lnNoise(vec2(x*1.7+s,id*7.))-.5)*.42*loose+(lnNoise(vec2(x*.8,id*2.6+s))-.5)*.5*loose;
     float a1=strands(x,dn,id,1.5,s,loose,px), a2=strands(x,dn,id,3.9,s+5.,loose,px), a3=strands(x,dn,id,9.,s+11.,loose,px)*smoothstep(.10,.03,px);
     // ragged sides: the outline follows noise that falls with the water, and pulls in at first
     float rag=(lnNoise(vec2(id*3.1+s*5.,sign(x)*3.+s))-.5)*.55+(lnNoise(vec2(id*11.+s,sign(x)*9.))-.5)*.30, e=abs(x)/hw+rag*(.25+.9*loose), edge=1.-smoothstep(mix(.80,.30,loose),mix(.93,1.0,loose),e+.16*smoothstep(0.,9.,dn));
-    body=a1*.62+a2*.40+a3*.14; al=(mix(.30+.45*body,body*1.15,smoothstep(0.,.30,loose))+.05*loose)*edge*smoothstep(0.,.02,vUv.y+.004); 
+    float lane=smoothstep(.34,.56,lnNoise(vec2(x*1.9+s*3.7,dn*.035-t*.10))*.7+lnNoise(vec2(x*4.6+s,id*1.3))*.3);        // the curtain parts into ropes of water with clear air between them
+    body=(a1*.66+a2*.44+a3*.16)*mix(1.,.10+1.1*lane,smoothstep(.5,9.,dn)); al=(mix(.20+.55*body,body*1.25,smoothstep(0.,.22,loose))+.02*loose)*edge*smoothstep(0.,.02,vUv.y+.004); 
     if(film>.5){ al=.55*(1.-smoothstep(.86,1.,abs(x)/hw)); body=.25+.5*lnNoise(vec2(x*5.,vUv.y*3.-t*1.5)); } }
   al*=vK.w; float mu=max(dot(v,uSunDir),0.);
-  vec3 col=hgAir(vWP,v)*(.62+2.5*body*body)*mix(1.45,1.,smoothstep(330.,460.,vWP.y)); col=mix(vec3(dot(col,vec3(.33))),col,.18)*vec3(.98,1.,.98)+hgHelio(vWP,vec3(0.,1.,0.),.9)*.07*body; gl_FragColor=vec4(lnHaze(col,vWP,dist),clamp(al,0.,.92)); }` });
+  vec3 col=hgAir(vWP,v)*(.50+3.3*body*body)*mix(1.45,1.,smoothstep(330.,460.,vWP.y)); col=mix(vec3(dot(col,vec3(.33))),col,.18)*vec3(.98,1.,.98)+hgHelio(vWP,vec3(0.,1.,0.),.9)*.07*body; col+=lnArt(vWP)*vec3(.20,.165,.12)*body*body; gl_FragColor=vec4(lnHaze(col,vWP,dist),clamp(al,0.,.92)); }` });
 
 export const mistMat = shaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: VSF, fragmentShader: /* glsl */`${AIR}
 varying vec2 vUv; varying vec3 vWP; varying vec4 vK; varying vec3 vNw;
 void main(){ vec3 v=vWP-cameraPosition; float dist=length(v); v/=dist; vec2 p=vUv*2.-1.; float r=1.-smoothstep(.25,1.,length(p*vec2(1.,1.)));
-  vec2 q=vUv*vK.yz*.055+vK.x*7.; float n=lnFbm(q+vec2(uTime*.02,-uTime*.012))*1.35-.2; float hi=smoothstep(300.,380.,vWP.y); float a=r*smoothstep(.05,.75,n)*vK.w; a*=smoothstep(4.,26.,dist)*(1.-.8*smoothstep(26.,60.,vWP.y)*step(9.,vK.z))*smoothstep(.02,.35,abs(dot(v,vNw)))*smoothstep(502.,480.,cameraPosition.y);
+  vec2 q=vUv*vK.yz*.055+vK.x*7.; float n=lnFbm(q+vec2(uTime*.02,-uTime*.012))*1.35-.2; float hi=smoothstep(300.,380.,vWP.y); float a=r*smoothstep(.05,.75,n)*vK.w; a*=smoothstep(4.,26.,dist)*(1.-.8*smoothstep(26.,60.,vWP.y)*step(30.,vK.z))*smoothstep(.02,.35,abs(dot(v,vNw)))*smoothstep(502.,480.,cameraPosition.y);
   vec3 air=hgAir(vWP,v); air=mix(vec3(dot(air,vec3(.33))),air,.4); gl_FragColor=vec4(lnHaze(air*mix(2.5,2.3,hi),vWP,dist),clamp(a,0.,1.)); }` });
 
 /** a veil of lit haze across the canyon: soft at the edges, streaked along the sun's slope */

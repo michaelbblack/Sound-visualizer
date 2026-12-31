@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 const base = new URL('../../assets/', import.meta.url).href, tl = new THREE.TextureLoader(), gl = new GLTFLoader(), pending = new Set();
+// Pictures inside a .glb are read through <img>: where the page's host forbids fetching blob: addresses, the default loader gets nothing.
+gl.register(p => { p.textureLoader = new THREE.TextureLoader(p.options.manager); return { name: 'line-img' }; });
 const track = p => { pending.add(p); const f = () => pending.delete(p); p.then(f, f); return p; };
 const textures = new Map(), models = new Map();
 /** Returns a texture at once; the image arrives later. The same file is shared by every caller, so never change the result. */
