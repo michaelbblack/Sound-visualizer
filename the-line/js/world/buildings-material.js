@@ -1,0 +1,208 @@
+// The one material that clads, glazes and furnishes the buildings. Each vertex carries a
+// surface id, a seed, a parameter and baked occlusion (aMat) plus the size and kind of
+// room behind glass (aRoom). Rooms are ray traced in the fragment shader (interior
+// mapping), and every hash includes the bay number, so repeated bays differ inside.
+import * as THREE from 'three';
+import { patch, U } from '../core/shared.js';
+import { tex } from '../core/assets.js';
+
+const vPars = /* glsl */`
+attribute vec4 aTan, aMat, aRoom;
+varying vec4 vMat; varying vec2 vST; varying vec3 vWN, vWT; flat varying vec4 vRoom; flat varying float vBay;
+uniform float uOriginX;`;
+const vertex = /* glsl */`
+vMat = aMat; vST = uv; vWN = normal; vWT = aTan.xyz; vRoom = aRoom; vBay = floor((modelMatrix[3].x + uOriginX) / 140. + .5);`;
+
+const fPars = /* glsl */`
+varying vec4 vMat; varying vec2 vST; varying vec3 vWN, vWT; flat varying vec4 vRoom; flat varying float vBay;
+uniform sampler2D tTimber, tConcrete, tStone, tMetal, tGrass;
+float bRough, bMetal; vec3 bEmit, bBump; float bGlass;
+float bH(vec2 p, float s){ return lnHash(p + vec2(s * 1.37 + 3.1, s * 2.71 + mod(vBay, 97.) * 5.3)); }
+// anti-aliased line: d distance to its centre, w half width, f pixel footprint
+float bLine(float d, float w, float f){ return (1. - smoothstep(w - f * .5, w + f, d)) * min(1., (2. * w + f * .2) / (f + 1e-4)); }
+float bSeam(float x, float p, float w, float f){ return bLine(abs(fract(x / p + .5) - .5) * p, w, f); }
+vec3 bPalette(float id, float sd){
+  float t = fract(sd * .6180339), u = fract(sd * .7548777);
+  vec3 c = vec3(.50, .54, .59);                                              // pale steel
+  if (id < .5) c = mix(vec3(.50, .55, .61), vec3(.72, .745, .77), t);
+  else if (id < 1.5) c = mix(vec3(.13, .165, .21), vec3(.26, .31, .37), t);  // blued steel
+  else if (id < 2.5) c = mix(vec3(.15, .105, .074), vec3(.30, .21, .145), t); // weathered bronze
+  else if (id < 3.5) c = mix(vec3(.74, .70, .63), vec3(.86, .84, .80), t);   // pale stone
+  else if (id < 4.5) c = mix(vec3(.45, .36, .26), vec3(.60, .51, .39), t);   // warm concrete
+  else if (id < 5.5) c = mix(vec3(.34, .185, .105), vec3(.46, .30, .18), t);   // terracotta boards
+  return c * (.88 + .24 * u); }
+// orthogonal maze of incised joints; returns coverage, and the slope towards the joint
+float bMaze(vec2 m, float p, float s, float f, out vec2 g){
+  vec2 q = m / p, c = floor(q), e = (q - c) * p; g = vec2(0.); float d = 9.;
+  if (bH(c, s) > .52) { if (p - e.x < d) { d = p - e.x; g = vec2(1., 0.); } } else if (p - e.y < d) { d = p - e.y; g = vec2(0., 1.); }
+  if (bH(c - vec2(1., 0.), s) > .52 && e.x < d) { d = e.x; g = vec2(-1., 0.); }
+  if (bH(c - vec2(0., 1.), s) <= .52 && e.y < d) { d = e.y; g = vec2(0., -1.); }
+  g *= smoothstep(.09, .03, d) * smoothstep(.06, .02, f);
+  return bLine(d, .022, f); }
+void bClad(float id, float sd, vec2 m, float f, vec2 dx, vec2 dy, out vec3 col){
+  col = bPalette(id, sd); bBump = vec3(0.); vec2 g = vec2(0.); float X = mod(vBay * 140., 1400.);
+  float streak = lnNoise(vec2(m.x * 1.7 + sd, m.y * .10)) * .6 + lnNoise(vec2(m.x * 6.1, m.y * .3 + sd)) * .4;
+  float blot = lnFbm(m * .21 + sd * 3.7 + X);
+  if (id < 2.5 || id > 5.5) {
+    // brushed or weathered sheet: large plates, some engraved with a maze of joints
+    vec2 pl = id > 1.5 && id < 2.5 ? vec2(3.2, 7.) : vec2(2.4, 7.); vec2 pc = floor(m / pl);
+    float ph = bH(pc, sd), seam = max(bSeam(m.x, pl.x, .018, f), bSeam(m.y, pl.y, .018, f));
+    float mz = 0.; if (bH(floor(m / vec2(4.8, 7.)), sd + 5.) > (id < .5 ? .42 : id < 1.5 ? .5 : .74)) mz = bMaze(m, bH(pc, sd + 8.) > .5 ? .62 : 1.05, sd, f, g);
+    bBump.xy = g * .55 + (vec2(ph, fract(ph * 7.3)) - .5) * .05;
+    vec3 t = textureGrad(tMetal, m * .37, dx * .37, dy * .37).rgb;
+    col *= .90 + .17 * ph; col *= .72 + .5 * streak; col *= .75 + .5 * t.g / .5 * .5;
+    bRough = .22 + .24 * blot + .10 * streak; bMetal = .82;
+    if (id > 1.5 && id < 2.5) { float ox = smoothstep(.42, .72, blot + .25 * streak); col = mix(col, vec3(.30, .20, .125), ox * .6); col = mix(col, vec3(.155, .20, .185), smoothstep(.62, .9, blot * .8 + ph * .35) * .5); bRough = .42 + .3 * ox; bMetal = .62 - .3 * ox; }
+    col *= 1. - .72 * max(seam, mz);
+  } else if (id < 3.5) {
+    vec2 pl = vec2(1.75, 3.5); float ph = bH(floor(m / pl), sd), seam = max(bSeam(m.x, pl.x, .012, f), bSeam(m.y, pl.y, .012, f));
+    col *= .55 + .45 * textureGrad(tStone, m * .23 + ph, dx * .23, dy * .23).rgb / vec3(.62, .55, .47); col *= .90 + .16 * ph; col *= .84 + .24 * streak; col *= 1. - .5 * seam; bRough = .62; bMetal = 0.;
+  } else if (id < 4.5) {
+    float seam = max(bSeam(m.x, 4., .014, f), bSeam(m.y, 3.5, .014, f)); vec2 q = abs(fract(m / vec2(2., 1.75)) - .5) * vec2(2., 1.75);
+    col *= .5 + .5 * textureGrad(tConcrete, m * .25, dx * .25, dy * .25).rgb / .55; col *= .74 + .36 * streak; col *= 1. - .5 * seam; col *= 1. - .5 * bLine(length(q), .035, f); bRough = .84; bMetal = 0.;
+  } else {
+    // upright terracotta and timber boards
+    float b = floor(m.x / .24), ph = bH(vec2(b, floor(m.y / 3.5 + fract(b * .37))), sd);
+    col *= mix(.72 + .5 * ph, .96, smoothstep(.1, .3, f)); col *= .8 + .4 * textureGrad(tTimber, m.yx * vec2(.2, .5) + ph, dx.yx * .3, dy.yx * .3).g / .4 * .7; col *= 1. - .6 * bSeam(m.x, .24, .018, f); bRough = .62; bMetal = 0.;
+  }
+}
+float bPerson(vec2 p){ return max(step(length((p - vec2(0., 1.02)) / vec2(.22, .56)), 1.), max(step(length(p - vec2(0., 1.62)), .115), step(abs(p.x), .15) * step(p.y, .9))); }
+/* Radiance of the room seen through the window at uv (one unit per room). r points into the room. */
+vec3 bRoom(vec2 uv, vec3 r, vec3 dim, float kind, float sd, float f, float day, float art, float vary){
+  vec2 c = floor(uv), q = uv - c; float h = bH(c, sd), h2 = fract(h * 17.13), h3 = fract(h * 91.7), h4 = fract(h * 293.3);
+  float grand = step(3.5, abs(kind - 3.5) < .6 ? 9. : kind);                 // halls, shops, libraries: always lit
+  float occ = grand > .5 ? 1. : smoothstep(0., .08, mix(.13, .60, clamp(art * 1.25, 0., 1.)) - h2);
+  if (kind > .5 && kind < 1.5) occ = max(occ * .8, step(h2, .55) * .75);
+  vec3 lampC = kind > .5 && kind < 1.5 ? vec3(1., .86, .70) : mix(vec3(1., .72, .45), vec3(1., .81, .60), h3);
+  float on = occ * mix(.55, 1., h4) * (grand > .5 ? mix(.62, .85, art) : .62);
+  vec3 wall = mix(vec3(.62, .56, .48), vec3(.72, .70, .66), h3);
+  if (h4 > .72) wall = mix(vec3(.42, .22, .12), vec3(.22, .29, .26), step(.86, h4));
+  if (kind > 4.5 && kind < 5.5) wall = mix(vec3(.50, .38, .26), vec3(.62, .58, .52), step(.5, h3));
+  vec3 avg = wall * (lampC * on * .52 + day * vec3(.42, .46, .5)); 
+  float far = smoothstep(.22, .7, f); if (far > .995) return avg * mix(1., .9, vary);
+  vec3 p = vec3(q * dim.xy, 0.), inv = 1. / max(abs(r), vec3(1e-3));
+  vec3 e = vec3(r.x > 0. ? dim.x - p.x : p.x, r.y > 0. ? dim.y - p.y : p.y, dim.z) * inv;
+  float t = min(e.x, min(e.y, e.z)); vec3 s = p + r * t; vec3 col = wall; float glow = 0.;
+  float fall = 1. - .55 * abs(s.x / dim.x - .5);
+  if (t == e.y) {
+    if (r.y < 0.) { col = kind > 6.5 && kind < 7.5 ? vec3(.62, .40, .20) : mix(vec3(.30, .19, .11), vec3(.45, .40, .33), step(.55, h3)); col *= .8 + .3 * step(.5, fract(s.x * 2.)); fall *= .9;
+      if (kind > 6.5 && kind < 7.5) col = mix(col, vec3(.9), step(abs(abs(s.x - dim.x * .5) - 3.), .05)); }
+    else { col = kind > 4.5 && kind < 5.5 ? vec3(.40, .28, .18) : vec3(.66, .63, .58);
+      vec2 l = kind > .5 && kind < 1.5 ? vec2(1.6, 2.4) : vec2(2.6, dim.z); vec2 k = abs(fract(vec2(s.x, s.z) / l + vec2(.5, .5)) - .5) * l;
+      glow = step(k.x, .09) * step(s.z, dim.z - .4) * (kind > .5 && kind < 1.5 ? step(k.y, .7) : 1.) * step(kind < .5 ? 2. : .0, 1.); }
+  } else if (t == e.z || kind == 3.) {
+    vec2 b = t == e.z ? s.xy : s.zy; float shelf = 0.;
+    if ((kind > 2.5 && kind < 3.5) || (kind > 5.5 && kind < 6.5 && h3 > .7) || (kind < .5 && h3 > .86)) shelf = 1.;
+    if (shelf > .5) { float sh = floor(b.y / .42), bk = floor(b.x / .055 + sh * 7.), hh = bH(vec2(bk, sh), sd); float hk = fract(hh * 7.7); vec3 book = (hk < .25 ? vec3(.56, .52, .45) : hk < .45 ? vec3(.07, .12, .18) : hk < .62 ? vec3(.28, .07, .05) : hk < .8 ? vec3(.12, .15, .10) : vec3(.36, .22, .10)) * (.6 + .6 * fract(hh * 23.)); book = mix(book, vec3(.20, .165, .13), smoothstep(.02, .07, f));
+      float fy = fract(b.y / .42) * .42; col = mix(vec3(.035), book, step(fy, .22 + .13 * fract(hh * 3.3)) * step(.14, bH(vec2(floor(b.x / .7), sh), sd + 4.))); col = mix(col, vec3(.42, .29, .18), max(step(.385, fy), step(fract(b.x / 1.1), .05))); fall = 1.05; glow = .05 * step(.385, fy); }
+    else if (kind > 3.5 && kind < 4.5) { col = mix(col, vec3(.08, .16, .13), step(abs(b.x - dim.x * .5), dim.x * .32) * step(abs(b.y - 1.6), .65)); }
+    else { float dx = dim.x * (.2 + .6 * h2); if (abs(b.x - dx) < .45 && b.y < 2.1) col *= .35;                          // door
+      vec2 a = abs(b - vec2(dim.x * (.75 - .5 * h2), 1.75)); if (a.x < .3 + h4 * .5 && a.y < .4) col = mix(vec3(.75, .5, .25), vec3(.15, .28, .35), h3) * 1.1; }  // picture
+    if (kind > 4.5 && kind < 5.5) {                                                            // hall: gallery, panelling, a tall artwork
+      float gal = dim.y * .42; vec2 pq = abs(b - vec2(dim.x * (.3 + .4 * h2), dim.y * .68)); col *= .80 + .24 * step(.05, fract(b.x / .9)); if (b.y < gal) col = mix(col * .55, vec3(.09, .07, .055), step(fract(b.x / 2.2 + h2), .55) * step(b.y, gal - .9));
+      if (abs(b.y - gal) < .16) col = vec3(.75, .70, .62); else if (b.y > gal && b.y < gal + 1.1) col = mix(col, vec3(.06), step(fract(b.x / .14), .16)); if (pq.x < dim.x * .13 && pq.y < dim.y * .17) col = mix(vec3(.62, .30, .12), vec3(.10, .22, .26), lnNoise(b * .9 + sd)) * (.6 + .7 * lnNoise(b * 2.7)); }
+  } else if (kind > 5.5) col *= .8 + .3 * step(.5, fract(s.y * .5));
+  // furniture and people on two planes parallel to the window
+  for (int i = 0; i < 2; i++) {
+    float z = dim.z * (i == 0 ? .62 : .26), tt = z * inv.z; if (tt > t) continue; vec3 a = p + r * tt; float n = bH(c + float(i) * 13., sd + 9.);
+    float seat = kind > .5 && kind < 1.5 ? .74 : kind > 5.5 ? .95 : .72, cell = floor(a.x / 1.15 + n * 3.), ch = bH(vec2(cell, c.y + float(i) * 5.), sd + c.x);
+    float lx = (fract(a.x / 1.15 + n * 3.) - .5) * 1.15; float occd = 0.;
+    if (kind < 6.5 || kind > 7.5) if (ch > .42 && a.y < seat * (.6 + .6 * fract(ch * 7.)) && abs(lx) < .5) { col = mix(vec3(.32, .20, .12), ch > .75 ? vec3(.42, .36, .28) : vec3(.10, .13, .15), fract(ch * 13.)); occd = 1.; }
+    float busy = kind > 4.5 ? .45 : .13; if (fract(ch * 31.) < busy * step(.2, occ) && bPerson(vec2(lx * 1. , a.y - .02) / (.93 + .12 * h3)) > .5) { col = a.y > 1.48 ? vec3(.24, .13, .08) : mix(vec3(.70, .68, .63), fract(ch * 57.) > .5 ? vec3(.07, .08, .10) : vec3(.23, .13, .095), step(.35, fract(ch * 43.))); occd = 1.; }
+    if (occd > .5) { s = a; t = tt; fall = .95; glow = 0.; }
+  }
+  float dl = day * exp(-s.z * .34) * (1.15 - .3 * s.y / dim.y);
+  vec3 o = col * (lampC * on * fall * 1.02 + dl * vec3(.92, 1., 1.1)) + glow * lampC * on * 3.6;
+  // pendants
+  if (kind < .5 || kind > 7.5) { float z = dim.z * .5, tt = z * inv.z; if (tt < t) { vec3 a = p + r * tt; float lx = kind < .5 ? a.x - dim.x * (.3 + .4 * h2) : (fract(a.x / 1.9) - .5) * 1.9; if (length(vec2(lx, (a.y - dim.y + .95) * 1.3)) < .17) o = lampC * on * 5.; else if (abs(lx) < .012 && a.y > dim.y - .95) o = vec3(.02); } }
+  // curtains and blinds just behind the glass
+  if (kind < 2.5) {
+    float w = kind > .5 && kind < 1.5 ? 0. : (h3 < .25 ? 1. : .16 + .22 * h4), side = min(q.x, 1. - q.x); float k = step(side, w * .5) * step(.18, h2);
+    float bl = kind > .5 && kind < 1.5 ? step(1. - q.y, h4 * .75 - .12) : 0.;
+    vec3 cl = mix(vec3(.74, .70, .62), h4 > .6 ? vec3(.48, .30, .18) : vec3(.42, .46, .46), step(.45, h4));
+    if (k > .5) o = cl * (.72 + .28 * sin(uv.x * dim.x * 26.)) * (lampC * on * .42 + day * .55);
+    if (bl > .5) o = mix(o, vec3(.62, .60, .56) * (lampC * on * .4 + day * .6), .35 + .6 * smoothstep(.2, .5, abs(fract(q.y * dim.y * 9.) - .5) + f * 2.)); }
+  return mix(o, avg, far); }
+void bWindow(vec3 V, vec3 N, vec3 T, float sd, float paint, float ao, float f1, vec2 dx, vec2 dy, out vec3 col){
+  vec3 B = cross(N, T), dim = vRoom.xyz * .1; float kind = floor(vRoom.w + .5); vec2 uv = vST, q = fract(uv), m = uv * dim.xy; float f = f1;
+  vec2 c = floor(uv); float h = bH(c, sd + 2.);
+  vec3 r = vec3(dot(V, T), dot(V, B), max(-dot(V, N), .02));
+  float art = lnArt(vWP), vis = lnSkyVis(vWP) * mix(.45, 1., ao), day = dot(uSkyAmb * .62 + uSunColor * .03, vec3(.3, .5, .2)) * vis;
+  vec3 rm = bRoom(uv, r, dim, kind, sd, f, day, art, h);
+  // frames: jambs, a transom, and mullions whose rhythm depends on the use
+  vec2 a = min(q, 1. - q) * dim.xy; float fw = kind > 3.5 ? .05 : .04;
+  float bays = kind > .5 && kind < 1.5 ? 3. : kind > 3.5 && kind < 4.5 ? 4. : kind > 4.5 ? max(1., floor(dim.x / 2.6)) : 2.;
+  float fr = max(bLine(a.x, fw * 1.6, f), bLine(a.y, fw * 1.6, f)); fr = max(fr, bLine(abs(fract(q.x * bays + .5) - .5) * dim.x / bays, fw * .7, f));
+  float tr = kind > 2.5 && kind < 3.5 ? .5 : kind < .5 ? .0 : dim.y > 4.5 ? .62 : .24; if (tr > 0.) fr = max(fr, bLine(abs(q.y - tr) * dim.y, fw * .7, f));
+  col = vec3(.075, .088, .095); bRough = .045 + .02 * h; bMetal = 1.; bGlass = 1.; bBump.xy = (vec2(h, fract(h * 9.1)) - .5) * .012;
+  bEmit = rm * vec3(.86, .92, .90) * (1. - .75 * pow(1. - clamp(r.z, 0., 1.), 4.));
+  if (paint > .5) {
+    // facade drawn on one flat face: slab edges, piers and shadowed reveals
+    float sl = kind > 5.5 && kind < 6.5 ? .10 : mix(.15, .30, fract(sd * .37)), pr = fract(sd * .731) > .45 ? .13 : .03; float ff = f / max(dim.y, .1);
+    float band = clamp(smoothstep(sl + ff, sl - ff, q.y) + smoothstep(1. - .05 - ff, 1. - .05 + ff, q.y), 0., 1.), pier = smoothstep(pr + ff, pr - ff, min(q.x, 1. - q.x));
+    float blank = step(.86, bH(c + 31., sd)); float s = max(max(band, pier), blank); s = mix(s, sl + .05 + pr * 1.5, smoothstep(.35, 1.2, ff));
+    vec3 cc; float gR = bRough; vec3 bb = bBump; bClad(paint - 1., sd, m, f, dx * dim.xy, dy * dim.xy, cc); bBump = mix(bb, bBump, step(.5, s));
+    float shade = 1. - .55 * smoothstep(.65, .95, q.y) * (1. - s); bEmit *= (1. - s) * shade; bGlass = 1. - s;
+    col = mix(col * shade, cc, s); bRough = mix(gR, bRough, s); bMetal = mix(1., bMetal, s); fr *= 1. - s;
+  }
+  col = mix(col, vec3(.055, .052, .05), fr); bEmit *= 1. - fr; bRough = mix(bRough, .42, fr); }
+`;
+const color = /* glsl */`
+{
+  float id = floor(vMat.x + .5), sd = floor(vMat.y + .5), pa = floor(vMat.z + .5), ao = vMat.w / 255.;
+  bRough = .7; bMetal = 0.; bEmit = vec3(0.); bBump = vec3(0.); bGlass = 0.; vec3 col = vec3(.5);
+  vec2 dx = dFdx(vST), dy = dFdy(vST); vec3 V = normalize(vWP - cameraPosition), N = normalize(vWN), T = normalize(vWT);
+  vec2 sc = id > 9.5 && id < 10.5 ? vRoom.xy * .1 : vec2(1.); float f = sqrt(max(dot(dx * sc, dx * sc), dot(dy * sc, dy * sc))) * .8;
+  if (id < 5.5) bClad(id, sd, vST, f, dx, dy, col);
+  else if (id < 6.5) { col = vec3(.052, .050, .050); bRough = .42; bMetal = .6; }
+  else if (id < 7.5) {
+    // timber soffits, battens running away from the canyon, with long light slots
+    float b = floor(vST.x / .20), ph = lnHash(vec2(b, sd));
+    col = mix(vec3(.38, .265, .17), vec3(.54, .40, .27), ph * smoothstep(.3, .1, f) + .5 * smoothstep(.1, .3, f)); col *= .55 + .9 * textureGrad(tTimber, vST.yx * vec2(.22, .6) + ph, dx.yx * .4, dy.yx * .4).g; col *= 1. - .75 * bSeam(vST.x, .20, .02, f); bRough = .55;
+    float slot = bSeam(vST.x + sd * .1, 6.4, .055, f) * step(.5, pa); bEmit = vec3(1., .70, .40) * slot * (.12 + lnArt(vWP) * 5.); }
+  else if (id < 8.5) { vec3 g = textureGrad(tGrass, vST * .31, dx * .31, dy * .31).rgb; col = g * (.55 + .7 * lnFbm(vST * .33 + sd)) * vec3(.82, .95, .6); bRough = .95; }
+  else if (id < 9.5) { vec2 c = floor(vST / vec2(1.2, .6)); col = vec3(.44, .40, .34) * (.82 + .3 * lnHash(c + sd)); col *= 1. - .4 * max(bSeam(vST.x, 1.2, .01, f), bSeam(vST.y, .6, .01, f)); bRough = .62; }
+  else if (id < 10.5) bWindow(V, N, T, sd, pa, ao, f, dx, dy, col);
+  else if (id < 11.5) { col = vec3(.7); bEmit = vec3(1., .70, .40) * (.2 + lnArt(vWP) * 6.); }
+  else if (id < 12.5) { float n = lnNoise(vST * 5.3 + sd), k = lnNoise(vST * 17. + sd); col = mix(vec3(.030, .055, .014), vec3(.16, .24, .06), n * k * 1.8); col = mix(col, vec3(.42, .05, .16), step(.80, n) * step(fract(sd * .413), .22)); bRough = .9; bBump = vec3((vec2(n, k) - .5) * 1.2, 0.); }
+  else if (id < 13.5) {
+    // very distant bays: the relief itself becomes a pattern
+    vec2 c = floor(vST / vec2(9., 10.5) + vec2(0., .5 * step(.5, lnHash(floor(vST.xx / 9.) + sd)))); float h = bH(c, sd), h2 = fract(h * 13.7);
+    col = bPalette(floor(h * 5.99), floor(h2 * 255.)) * (.55 + .5 * h2); bMetal = .3; bRough = .5;
+    float win = step(.42, h2); vec2 q = fract(vST / vec2(4.5, 3.5)); float on = step(lnHash(floor(vST / vec2(4.5, 3.5)) + sd), .45);
+    float g = win * mix(step(.25, q.y), .75, smoothstep(.4, 1.5, f)); col = mix(col, vec3(.09, .10, .11), g * .8); bEmit = g * mix(on, .45, smoothstep(.8, 3., f)) * vec3(1., .7, .42) * (.03 + .42 * lnArt(vWP)); }
+  else { col = vec3(.70, .67, .61) * (.92 + .1 * lnNoise(vST * .8)); bRough = .7; }
+  float oc = mix(1., ao, id > 9.5 && id < 10.5 ? .6 : 1.);
+  diffuseColor.rgb = col * oc;
+}`;
+const rough = `roughnessFactor = clamp(bRough, .03, 1.); metalnessFactor = bMetal;`;
+const normal = /* glsl */`{
+  vec3 bT = normalize((viewMatrix * vec4(vWT, 0.)).xyz), bB = cross(normal, bT);
+  normal = normalize(normal + bT * bBump.x + bB * bBump.y); }`;
+
+let mat = null;
+export function facadeMaterial() {
+  if (mat) return mat;
+  const T = (n, o) => ({ value: tex('textures/' + n + '.webp', { aniso: 4, ...o }) }), S = { srgb: true };
+  mat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .6, metalness: 1 }), 'buildings', {
+    uniforms: { tTimber: T('timber_deck_albedo', S), tConcrete: T('concrete_light_albedo', S), tStone: T('travertine_banded_albedo', S), tMetal: T('metal_brushed_albedo', S), tGrass: T('grass_albedo', S) },
+    vPars, vertex, fPars, color, rough, normal, emissive: 'totalEmissiveRadiance = bEmit;',
+  });
+  mat.shadowSide = THREE.DoubleSide; return mat;
+}
+
+// Shop and institution names, English and Arabic, on one small atlas
+const NAMES = [['Bakery', 'مخبز'], ['Library', 'مكتبة'], ['Coffee', 'قهوة'], ['Clinic', 'عيادة'], ['School', 'مدرسة'], ['Gallery', 'معرض'], ['Workshop', 'ورشة'], ['Flowers', 'زهور'],
+  ['Grocer', 'بقالة'], ['Books', 'كتب'], ['Tailor', 'خياط'], ['Studio', 'استوديو'], ['Pharmacy', 'صيدلية'], ['Kitchen', 'مطبخ'], ['Museum', 'متحف'], ['Lobby', 'ردهة']];
+export const SIGNS = NAMES.length;
+let sign = null;
+export function signMaterial() {
+  if (sign) return sign;
+  const c = document.createElement('canvas'); c.width = 512; c.height = 1024; const g = c.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, 512, 1024); g.fillStyle = '#fff'; g.textBaseline = 'middle';
+  NAMES.forEach(([en, ar], i) => { const y = i * 64 + 34; g.font = '500 38px "Helvetica Neue", Arial, sans-serif'; g.textAlign = 'left'; g.direction = 'ltr'; g.fillText(en, 10, y, 260); g.font = '500 38px "Noto Naskh Arabic", "Geeza Pro", Arial, sans-serif'; g.textAlign = 'right'; g.direction = 'rtl'; g.fillText(ar, 502, y, 210); });
+  const t = new THREE.CanvasTexture(c); t.anisotropy = 8;
+  sign = patch(new THREE.MeshStandardMaterial({ color: 0x0b0b0c, roughness: .5, metalness: .4 }), 'buildings-sign', { uniforms: { tSign: { value: t } }, vPars: 'varying vec2 vSg;', vertex: 'vSg = uv;', fPars: 'varying vec2 vSg; uniform sampler2D tSign;',
+    emissive: 'totalEmissiveRadiance = vec3(1., .84, .62) * texture2D(tSign, vSg).r * (.35 + lnArt(vWP) * 2.2);' });
+  return sign;
+}
