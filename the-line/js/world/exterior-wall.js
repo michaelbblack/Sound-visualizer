@@ -1,10 +1,11 @@
 // The mirrored walls: two planes of glass 2.5 m apart. The outer one is a
-// near-perfect mirror from the desert, the inner one a tinted, fritted window
+// coated mirror from the desert (it returns about 70% square on, and a little
+// grey-green daylight of its own), the inner one a tinted, fritted window
 // from the rooms, with mullions and wind bracing in the cavity between them.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { M } from '../materials.js';
-import { shaderMaterial } from '../core/shared.js';
+import { shaderMaterial, patch } from '../core/shared.js';
 import { outdoor } from './exterior-ground.js';
 import { X_WEST, X_EAST, HALF, HEIGHT, GLASS_IN, BAY } from '../config.js';
 
@@ -34,11 +35,11 @@ const PANEL = /* glsl */`
 export function createWall(ctx) {
   const root = new THREE.Group(), outer = [], inner = [], { q } = ctx;
   const pull = ctx.renderer.capabilities.reversedDepthBuffer ? { defines: { PULL: 1 } } : {};
-  const uOpen = { value: 0 }, uFlex = { value: 0 }, uPix = { value: .0015 }, uReal = { value: 8000 };
+  const uOpen = { value: 0 }, uFlex = { value: 0 }, uPix = { value: .0015 };
   const blend = { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor };
   const outerM = (face, extra) => outdoor({ ...extra,
-    uniforms: { uFace: { value: face }, uOpen, uFlex, uPix, uReal }, vertexShader: VS,
-    fragmentShader: PANEL + /* glsl */`uniform vec3 uFace; uniform float uOpen,uFlex,uPix,uReal; varying vec3 vP,vC;
+    uniforms: { uFace: { value: face }, uOpen, uFlex, uPix }, vertexShader: VS,
+    fragmentShader: PANEL + /* glsl */`uniform vec3 uFace; uniform float uOpen,uFlex,uPix; varying vec3 vP,vC;
       void main(){ vec3 d=vC-cameraPosition; float dist=length(d); vec3 V=d/dist; bool side=uFace.z!=0.;
         vec2 u=side?vec2(vP.x,vP.y):vec2(vP.z,vP.y); vec2 px=vec2(length(vec2(dFdx(u.x),dFdy(u.x))),length(vec2(dFdx(u.y),dFdy(u.y))))+1e-5;
         vec2 cs=u/vec2(5.,4.); ivec2 id=ivec2(floor(cs)); if(side) id.x+=int(uOriginX/5.+.5); vec2 f=fract(cs)-.5;
@@ -51,24 +52,32 @@ export function createWall(ctx) {
         float X=vP.x+uOriginX; tilt+=uFlex*vec2(sin(X/61.-uTime*.9)*cos(u.y/90.),.7*sin(u.y/75.+X/140.-uTime*.7));
         vec3 T1=side?vec3(1.,0.,0.):vec3(0.,0.,1.); vec3 N=normalize(uFace+T1*tilt.x+vec3(0.,tilt.y,0.));
         vec3 R=reflect(V,N); if(dot(R,uFace)<.0005) R=normalize(R+uFace*(.0005-dot(R,uFace)));
-        float c0=clamp(-dot(V,uFace),0.,1.), F=mix(.87,1.,pow(1.-c0,5.));
-        vec3 refl=mirrorWorld(vP,R,dist,uPix)*F*mix(vec3(.93,.965,.985),vec3(1.),pow(1.-c0,3.));
+        float c0=clamp(-dot(V,uFace),0.,1.), F=mix(.68,.97,pow(1.-c0,5.)), graze=pow(1.-c0,3.);
+        float sun=max(dot(uFace,uSunDir),0.)*groundVis(vP.xz+uFace.xz*3.);
+        // the glass has a body: coating and dust scatter a little daylight, which is why the sheet reads pale against the sky
+        vec3 veil=(uSkyAmb*.075+uSunColor*sun*.030+uSunColor*.003*step(0.,uSunDir.y))*vec3(.90,.97,.88);
+        vec3 refl=mirrorWorld(vP,R,dist,uPix)*F*vec3(.90,.97,.93)+veil*(1.+.8*graze);
         // desert dust: a thin film, heavier in the first metres
-        float film=.05+.05*exp(-vP.y/7.)+.010*lnFbm(vec2(X/9.,vP.y/60.))*exp(-vP.y/160.);
-        float sun=max(dot(uFace,uSunDir),0.)*groundVis(vP.xz+uFace.xz*3.); vec3 dirt=vec3(.62,.54,.44)*(uSunColor*sun*PI1+uSkyAmb*.6);
+        float film=.02+.06*exp(-vP.y/7.)+.010*lnFbm(vec2(X/9.,vP.y/60.))*exp(-vP.y/160.);
+        vec3 dirt=vec3(.62,.54,.44)*(uSunColor*sun*PI1+uSkyAmb*.6);
         vec3 c=mix(refl,dirt,film);
-        // open joints with a dark gasket; every fifth level carries a cleaning-rail shadow line
-        float jv=gline(u.x,5.,.035,px.x), jh=max(gline(u.y,4.,.035,px.y),gline(u.y,20.,.09,px.y)); float j=max(jv,jh)*mix(1.,.35,smoothstep(300.,3000.,dist));
-        vec3 jc=refl*.22+vec3(.06,.065,.07)*(uSunColor*sun*PI1+uSkyAmb); c=mix(c,jc,j*.85);
-        // after dark: lamps inside win over the reflection of a dark sky
-        float bays=smoothstep(uReal*.45,uReal,dist); float deck=mod(vP.y+16.,100.); float slab=smoothstep(15.,17.,deck)*smoothstep(99.,97.,deck);
-        vec2 rc=vec2(X/5.,vP.y/4.); float cell=gHash(id+ivec2(5,8)); float grp=lnNoise(vec2(X/47.,vP.y/19.)); float lit=step(cell,.12+.75*smoothstep(.3,.8,grp)); 
-        float avg=.12+.75*smoothstep(.3,.8,grp); lit=mix(avg,lit,smoothstep(4.,1.5,max(px.x,px.y)));
-        vec3 warm=mix(vec3(1.,.66,.36),vec3(1.,.82,.62),h2); vec3 glow=warm*lit*slab*(.35+.9*h1)*uNight*(1.-j);
-        c+=glow*mix(.018,.16,bays)*mix(.35,1.,c0);
+        // joints between panes near by; from afar only the floors every 20 m and an expansion joint every 70 m remain
+        float jv=gline(u.x,5.,.035,px.x)*smoothstep(2.4,.8,px.x), jh=gline(u.y,4.,.035,px.y)*smoothstep(2.,.7,px.y);
+        float fl=min(gline(u.y,20.,max(.30,px.y*.42),px.y*.55),1.)*smoothstep(7.,3.,px.y), vj=side?min(gline(u.x+70.,140.,max(.25,px.x*.40),px.x*.55),1.)*smoothstep(24.,9.,px.x):0.;
+        float j=max(max(jv,jh)*.75,max(fl*.52,vj*.42));
+        vec3 jc=refl*.30+veil*.55; c=mix(c,jc,j);
+        // rooms behind the glass: loose clusters of lamplight that show where the reflection is dark
+        float dusk=max(uNight,smoothstep(.27,.05,uSunDir.y)*step(0.,uSunDir.y)); 
+        if(dusk>.001){ float deck=mod(vP.y+16.,100.), slab=smoothstep(15.,17.,deck)*smoothstep(99.,97.,deck); vec2 cw=vec2(1.,1.); ivec2 w=ivec2(floor(cs/cw)); if(side) w.x+=int(uOriginX/5.+.5);
+          float grp=gNoise(vec2(w)*vec2(5.,4.)/vec2(74.,31.)+40.), g2=gNoise(vec2(w)*vec2(5.,4.)/vec2(410.,170.)+11.), dens=smoothstep(.62,.92,grp*.62+g2*.46)*mix(.26,.42,uNight)+.003;
+          float hc=gHash(w+ivec2(5,8)), hd=gHash(w+ivec2(77,31)); vec2 fw=fract(cs/cw); float fine=smoothstep(7.,3.,max(px.x*.5,px.y));
+          float pane=smoothstep(.0,.06+px.x*.05,fw.x-.08)*smoothstep(.0,.06+px.x*.05,.92-fw.x)*smoothstep(.0,.1+px.y*.1,fw.y-.12)*smoothstep(.0,.1+px.y*.1,.86-fw.y);
+          float lit=mix(dens*.5,step(hc,dens)*mix(pane,.62,smoothstep(1.,4.,px.y)),fine)*slab*(.45+1.1*hd*hd); vec3 warm=mix(vec3(1.,.40,.085),vec3(1.,.56,.20),hd);
+          c+=warm*lit*dusk*mix(.32,.26,uNight)*(1.-j)*mix(.5,1.,c0)*smoothstep(60.,420.,dist); }
         gl_FragColor=vec4(airOut(c,cameraPosition.y,V,dist),1.);
         #ifdef NIGHT
-          float o=uOpen*(.25+.75*c0)*(1.-j)*(1.-bays*.8); gl_FragColor.a=1.-o;
+          // the real rooms are seen through the coating only from near by; farther off they would shimmer
+          float o=uOpen*(.25+.75*c0)*(1.-j)*smoothstep(600.,160.,dist); gl_FragColor.a=1.-o;
         #endif
       }`,
   });
@@ -82,14 +91,17 @@ export function createWall(ctx) {
         vec3 room=lnCanyonEnv(vP,R,uSkyAmb*.4)*mix(.5,.3,uNight);
         float a=.34; vec3 c=vec3(0.);                                             // tint
         // ceramic frit: 6 mm dots every 50 mm, denser towards the sill and head of each pane
-        vec2 g=u/.05; float fy=abs(fract(u.y/4.)-.5)*2.; float dens=mix(.012,.10,smoothstep(.55,1.,fy));
+        vec2 g=u/.05; float fy=abs(fract(u.y/4.)-.5)*2.; float dens=mix(.012,.10,smoothstep(.55,1.,fy)), dk=mod(u.y,100.); dens=max(dens,.42*smoothstep(.95,.25,dk));   // denser still at knee height
+        
         float fpx=max(px.x,px.y)/.05; float dotv=mix(smoothstep(.02,-.02,length(fract(g)-.5)-sqrt(dens*.318)),dens,smoothstep(.04,.13,fpx));
         vec3 light=lineSky(-uFace)*.22+uSunColor*max(dot(-uFace,uSunDir),0.)*.05;  // daylight glowing in the frit and frames
         c+=dotv*(light*.6+room*.12); a=mix(a,1.,dotv);
         float jv=gline(u.x,5.,.012,px.x), jh=gline(u.y,4.,.012,px.y), j=max(jv,jh); c=mix(c,room*.06,j); a=mix(a,1.,j);
         // beyond the modelled mullions, draw them as lines
         float far=smoothstep(480.,620.,dist); float mv=max(gline(u.x,5.,.16,px.x),gline(u.y,4.,.12,px.y))*far; c=mix(c,room*.12+light*.12,mv); a=mix(a,1.,mv);
-        c+=room*F*(1.-a*.5); a=max(a,F*.9);
+        c+=room*(F+.05)*1.5*(1.-a*.5); a=max(a,F*.9);
+        // dust and wash streaks, seen when looking towards the sun
+        float st=lnFbm(vec2(u.x*1.9,u.y*.16))*.7+lnFbm(u*vec2(.6,.45)+9.)*.5; float fw=pow(max(dot(V,uSunDir),0.),3.); c+=uSunColor*(.004+.022*fw)*smoothstep(.42,.85,st)*step(0.,dot(-uFace,uSunDir)); c+=lineSky(-uFace)*.03*smoothstep(.4,.9,st);
         vec3 hz=lnHaze(vec3(0.),vC,dist), h1=lnHaze(vec3(1.),vC,dist); float tr=clamp(h1.g-hz.g,0.,1.);
         gl_FragColor=vec4(c*tr+hz*a,a); }`,
   });
@@ -120,18 +132,26 @@ export function createWall(ctx) {
 
   // Cavity steel, repeated in every bay: mullions, transoms and wind bracing, plus the roof coping
   const box = (x, y, z, w, h, d, rot = 0) => { const b = new THREE.BoxGeometry(w, h, d); if (rot) b.rotateZ(rot); b.translate(x, y, z); return b; };
-  const frame = [], brace = [], cope = [];
+  const frame = [], brace = [], cope = [], sill = [];
   for (const s of [-1, 1]) {
     for (let x = -67.5; x < 70; x += 5) frame.push(box(x + 2.5, 249.5, s * 98.2,   .075, 499, .55));
     for (let y = 4; y < 498; y += 4) frame.push(box(0, y, s * 98.05, BAY, .06, .4));
+    // every deck is closed against the glass: a metal sill plate with a kerb and an air grille, and a soffit closer below
+    for (let k = 0; k < 5; k++) { sill.push(box(0, k * 100 + .03, s * 97.98, BAY, .06, 1.24), box(0, k * 100 + .15, s * 97.72, BAY, .25, .08)); if (k) sill.push(box(0, k * 100 - 15.97, s * 97.98, BAY, .08, 1.24)); }
     // 70 x 100 m diagonals: what it takes to hand a desert gale to the cores
     const L = Math.hypot(70, 100), a = Math.atan2(100, 70);
     for (let k = 0; k < 5; k++) for (const [x, r] of [[-35, a], [35, -a]]) brace.push(box(x, k * 100 + 50, s * 99.15, L, .75, .5, k & 1 ? -r : r));
     cope.push(box(0, 500.15, s * 98.6, BAY, 1.5, 2.6), box(0, 501.0, s * 98.55, BAY, .22, 2.8));
   }
-  const G = { frame: mergeGeometries(frame), brace: mergeGeometries(brace), cope: mergeGeometries(cope) };
+  const G = { frame: mergeGeometries([...frame, ...sill]), brace: mergeGeometries(brace), cope: mergeGeometries(cope) };
   for (const k in G) G[k].userData.shared = true;
-  const steel = new THREE.MeshStandardMaterial({ color: 0xc9c6bd, roughness: .5, metalness: .1 }), mullion = new THREE.MeshStandardMaterial({ color: 0x55575a, roughness: .45, metalness: .6 });
+  const steel = new THREE.MeshStandardMaterial({ color: 0xc9c6bd, roughness: .5, metalness: .1 }), mullion = patch(new THREE.MeshStandardMaterial({ color: 0x5b5148, roughness: .42, metalness: .7 }), 'ext-mullion', {
+    // satin bronze: a groove down the middle of each fin, a splice every 4 m, a slotted grille in the sill
+    vPars: 'varying vec3 vMn;', vertex: 'vMn=normal;', fPars: 'varying vec3 vMn;',
+    color: `{ float px=max(fwidth(vWP.z),1e-4), ax=abs(vWP.z), py=max(fwidth(vWP.y),1e-4), fin=step(.5,abs(vMn.x));
+      float gr=smoothstep(.012+px,.004,abs(ax-98.2))*min(1.,.016/px)*fin, sp=smoothstep(.010+py,.003,abs(fract(vWP.y/4.+.5)-.5)*4.)*min(1.,.012/py)*fin;
+      float up=step(.5,vMn.y)*step(97.8,ax)*step(ax,98.35), pg=max(fwidth(vWP.x),1e-4), sl=mix(step(.55,fract(vWP.x*25.)),.45,smoothstep(.01,.03,pg))*up*step(mod(vWP.y+1.,100.),1.2);
+      diffuseColor.rgb*=(1.-.75*max(gr,sp))*(1.-.85*sl)*(.90+.2*lnNoise(vec2(vWP.x*3.+vWP.z*9.,vWP.y*.35))); }` });
   function buildVariant(v, lod) {
     const m = [{ geometry: G.cope, material: M.metalLight, cast: false }];
     if (lod < 3) m.push({ geometry: G.brace, material: steel, cast: false, receive: false });
@@ -144,7 +164,7 @@ export function createWall(ctx) {
     steel.visible = mullion.visible = clear > .002 || Math.abs(p.z) < HALF && p.X < X_EAST;      // hidden behind an opaque mirror
     const w = ctx.U.uWind.value, sp = Math.hypot(w.x, w.z); uFlex.value = Math.min(.0016, 1.6e-6 * sp * sp);
     const cam = ctx.camera; uPix.value = 2 * Math.tan(cam.fov * Math.PI / 360) / (ctx.pipeline.main?.height || 720);
-    const R = q.lod[3]; uReal.value = R * BAY; const c = Math.max(0, Math.round(p.X / BAY)); lid.material.uniforms.uCut.value.set((c - R) * BAY - 70 - ctx.originX, (c + R) * BAY + 70 - ctx.originX);
+    const R = q.lod[3], c = Math.max(0, Math.round(p.X / BAY)); lid.material.uniforms.uCut.value.set((c - R) * BAY - 70 - ctx.originX, (c + R) * BAY + 70 - ctx.originX);
     lid.visible = p.y > 430;
   }
   return { root, update, buildVariant, outer, inner };

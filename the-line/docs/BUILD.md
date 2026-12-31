@@ -83,3 +83,20 @@ to `/tmp/claude-0/s/450599321351/scratchpad/shots/<module>/`, LOOK at them with 
 iterate until you would show it to an architect. Check from eye level first: what a person standing there would see. Check
 day, dusk (t=17.8) and night (t=21), several bays, and frame edges. The machine has 4 cores shared by several people:
 render only what you need, at 960x540 or less. Each command must finish within about a minute.
+
+## Performance pass: height-aware detail
+A bay is 500 m tall but a visitor sees fine detail on one or two levels. Split lod 0-1 geometry by level and give fine parts
+`{ y0, y1, reach }` (see chunks.js): e.g. furniture, plants under 3 m, balcony rails, interior frames `reach: 60-110`;
+tree crowns `reach: 200` with a cheap stand-in outside it. When a mesh hides, something simple must remain if it would be seen from another level.
+Targets for the WHOLE scene at 1280x720, shadow passes included (`renderer.info.render.triangles`, printed by shot.mjs):
+high 3.5 M triangles and 900 calls; medium 2.0 M and 600; low 0.8 M and 350, measured at places boulevard, floor, roof and quay.
+Shares at high, all passes: buildings 1.0 M, public 0.6 M, greenery 1.0 M, marina 0.5 M (only near it), people 0.3 M, lifts and shuttles 0.2 M, exterior 0.2 M.
+Shadow casters: only what matters. Small items cast no shadow beyond the first cascade's reach.
+
+## THE TARGET MACHINE (from the client): 15-inch MacBook Air, M4, 10-core GPU, 16 GB shared memory, no fan
+This replaces any "mid-range laptop" wording above. Screen 2880x1864 at 60 Hz. It runs MEDIUM by default (main.js detects it), about
+1800x1165 drawn, with dynamic resolution (js/core/pace.js) down to 60 percent. Aim: 16 ms per frame at medium when cool, never above 22 ms
+after ten minutes, because a fanless machine slows down. So MEDIUM is the tier that has to look good: judge fidelity at q=medium, and treat high as a photo mode.
+Budgets for the WHOLE scene, all passes: medium 2.0 M triangles and 600 calls; page memory under about 2.5 GB, textures under 600 MB.
+Spend on lighting, colour and silhouette before geometry. Avoid heavy per-pixel ray marching over large areas, stacked transparent foliage and extra full-screen passes.
+Real timings come from `?bench=1` (js/bench.js), run by the client on that Mac. Until then no one may claim a frame rate.

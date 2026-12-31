@@ -20,7 +20,7 @@ const nameOf = (k, i) => k < 0 ? 'Railway station' : k === 0 ? kindOf(i) === 'ha
 const yawOf = side => side > 0 ? 0 : Math.PI;
 
 export async function create(ctx) {
-  const car = createCar(ctx.scene), fleet = createFleet(ctx.scene, 420, 900), hall = stationLobbies(ctx), riders = createRiders(ctx, 900);
+  const car = createCar(ctx.scene), fleet = createFleet(ctx.scene, ctx.camera, 420, 500), hall = stationLobbies(ctx), riders = createRiders(ctx, 900);
   // the cabin that answers the player
   const cab = { i: 0, side: 1, level: 0, X: 0, y: 0, z: 0, yaw: 0, state: 'parked', open: 0, t: 0, v: 0, trip: null, aboard: false, asked: false };
   let time = 1000, readout = 0;
@@ -89,18 +89,29 @@ export async function create(ctx) {
   /** Get in and go. The cabin must be standing open. dest: { i, side, level } */
   function board(dest) {
     if (cab.state !== 'open' || !has(dest.i)) return false;
-    const p = ctx.player, from = { X: p.X, z: p.z }, tx = Math.max(-.95, Math.min(.95, p.X - cab.X)), inside = Math.abs(p.z) > 44.7, w = { dx0: -1.0, dx1: 1.0, dz0: -.85, dz1: .8 };
-    cab.trip = plan(dest); cab.state = 'boarding'; cab.t = 0; cab.aboard = true;
-    p.mount(vehicle, 'ride'); p.off = { x: tx, z: inside ? Math.max(-.85, Math.min(.8, p.z - cab.z)) : cab.side * -.1 }; vehicle.walk = null; vehicle.w = w; vehicle.from = from; vehicle.dur = inside ? .3 : 1.7;
+    const p = ctx.player, from = { X: p.X, z: p.z }, tx = Math.max(-.35, Math.min(.35, p.X - cab.X)), inside = Math.abs(p.z) > 44.7, w = { dx0: -1.0, dx1: 1.0, dz0: -.85, dz1: .8 };
+    cab.trip = plan(dest); cab.greet = false; cab.state = 'boarding'; cab.t = 0; cab.aboard = true;
+    p.mount(vehicle, 'ride'); p.off = { x: tx, z: inside ? Math.max(-.85, Math.min(.8, p.z - cab.z)) : cab.side * -.1 }; vehicle.walk = null; vehicle.w = w; vehicle.from = from; vehicle.dur = inside ? .3 : 1.9; cab.turned = false;
     ctx.emit('lift', 'boarding', dest); return true;
+  }
+  /** Turn towards a heading and level the eyes, then leave the view to the visitor. */
+  function face(p, yaw, dt) {
+    if (cab.turned) return; const d = Math.atan2(Math.sin(yaw - p.yaw), Math.cos(yaw - p.yaw)), f = 1 - Math.exp(-dt * 3.2);
+    if (Math.abs(d) < .02) { cab.turned = true; return; } p.yaw += Math.sign(d) * Math.max(Math.abs(d) * f, Math.min(Math.abs(d), .15 * dt)); p.pitch += (.02 - p.pitch) * f;
+  }
+  /** Whoever called is brought in front of the open doors, unless they start walking themselves. */
+  function greet(p, dt) {
+    if (p.vehicle || p.mode !== 'walk' || !same(at(p), cab) || p.input.f || p.input.s || p.input.u) { cab.greet = false; return; }
+    const dx = cab.X - p.X, z = cab.side * Math.min(42.8, Math.abs(p.z)), v = 1.7 * dt, X = p.X + Math.sign(dx) * Math.min(Math.abs(dx), v, Math.abs(dx) * dt * 2.5 + .004);
+    if (Math.abs(dx) > .02 && !ctx.chunks.blocked(X, p.y, z)) { p.X = X; p.z = z; } face(p, cab.side * Math.PI / 2, dt); if (Math.abs(dx) <= .02 && cab.turned) cab.greet = false;
   }
   const vehicle = {
     name: 'lift', walk: null,
     pose: () => cab,
     step(dt, p) {
       cab.t += dt; cab.turn = 0;
-      if (cab.state === 'boarding') { const f = smooth(0, vehicle.dur, cab.t), a = vehicle.from; p.X = a.X + (cab.X + p.off.x - a.X) * f; p.z = a.z + (cab.z + p.off.z - a.z) * f; p.y = cab.y; if (f >= 1) { vehicle.walk = vehicle.w; cab.state = 'closing'; cab.t = 0; } }
-      else if (cab.state === 'closing') { cab.open = 1 - smooth(.2, .2 + DOOR, cab.t); if (cab.t > DOOR + .5) { cab.state = 'riding'; ctx.emit('lift', 'moving', cab.trip.to); } }
+      if (cab.state === 'boarding') { const f = smooth(0, vehicle.dur, cab.t), a = vehicle.from; p.X = a.X + (cab.X + p.off.x - a.X) * Math.min(1, f * 1.8); p.z = a.z + (cab.z + p.off.z - a.z) * Math.max(0, (f - .3) / .7); p.y = cab.y; if (f >= .6) face(p, -cab.side * Math.PI / 2, dt); if (f >= 1) { vehicle.walk = vehicle.w; cab.state = 'closing'; cab.t = 0; } }
+      else if (cab.state === 'closing') { face(p, -cab.side * Math.PI / 2, dt); cab.open = 1 - smooth(.2, .2 + DOOR, cab.t); if (cab.t > DOOR + .5) { cab.state = 'riding'; ctx.emit('lift', 'moving', cab.trip.to); } }
       else if (cab.state === 'riding') {
         const done = advance(dt);
         if (cab.turn) { const c = Math.cos(cab.turn), s = Math.sin(cab.turn), o = p.off; [o.x, o.z] = [o.x * c + o.z * s, o.z * c - o.x * s]; p.yaw -= cab.turn; }
@@ -109,9 +120,9 @@ export async function create(ctx) {
       } else if (cab.state === 'opening') { cab.open = smooth(0, DOOR, cab.t); if (cab.t > DOOR + .2) { cab.state = 'leaving'; cab.t = 0; vehicle.walk = null; vehicle.from = { X: p.X, z: p.z }; ctx.ui.trip(null); } }
       else if (cab.state === 'leaving') {
         const f = smooth(0, 1.9, cab.t), a = vehicle.from, z = cab.side * (cab.level < 0 ? STATION_Z : LOBBY_Z); p.X = a.X + (cab.X - a.X) * Math.min(1, f * 1.6); p.z = a.z + (z - a.z) * f; p.y = cab.y;
-        if (f >= 1) { cab.aboard = false; cab.state = 'open'; cab.asked = true; cab.t = 0; p.dismount(cab.X, cab.y, z); ctx.ui.toast?.(nameOf(cab.level, cab.i) + ', core ' + cab.i); }
+        if (f >= 1) { cab.aboard = false; cab.state = 'open'; cab.asked = true; cab.t = 0; ctx.ui.trip(null); p.dismount(cab.X, cab.y, z); ctx.ui.toast?.(nameOf(cab.level, cab.i) + ', core ' + cab.i); }
       }
-      if (cab.aboard) report(dt);
+      if (cab.aboard && cab.state !== 'leaving') report(dt);
     },
     eject() { cab.aboard = false; vehicle.walk = null; cab.state = 'gone'; cab.trip = null; cab.open = 0; cab.t = 0; ctx.ui.trip(null); },
   };
@@ -139,7 +150,7 @@ export async function create(ctx) {
     const k = Math.min(5, Math.floor(ymax / 100)); return k || a > 39.5 ? k * 100 : null;
   });
   ctx.chunks.extraSolid.push((X, y, z, r, h) => {
-    const a = Math.abs(z); if (a < 44 - r || a > 47.2 + r || y < RAIL_Y - 2) return false; const i = bayAt(X); if (!has(i) || Math.abs(X - i * BAY) > 9 + r || (y < -4 && !isStation(i))) return false;
+    const a = Math.abs(z); if (a < 43.75 - r || a > 47.2 + r || y < RAIL_Y - 2) return false; const i = bayAt(X); if (!has(i) || Math.abs(X - i * BAY) > 9 + r || (y < -4 && !isStation(i))) return false;
     if (docked() && Math.sign(z) === cab.side && Math.abs(y - cab.y) < 1) { const x = Math.abs(X - cab.X); if (a < 46.7 - r && x < (a < 44.75 ? .5 : 1.28 - r)) return false; }
     return true;
   });
@@ -161,24 +172,24 @@ export async function create(ctx) {
           for (let half = 0; half < 2; half++) {
             const id = i * 16 + h * 4 + half * 2 + (side > 0 ? 1 : 0), T = time + hash(id, 5) % 4000 / 100, n = Math.floor(T / SLOT), t = T - n * SLOT, wide = h === 3;
             const a = stopAt(n, id, 1, wide), b = stopAt(n + 1, id, 1, wide), L = legs[Math.abs(a - b)], y = half * 300 + a * 100 + Math.sign(b - a) * L.at(t - 9);
-            fleet.car(x + SHAFTS[h], y, side * CAR_Z, yawOf(side)); crowd(x + SHAFTS[h], y, side * CAR_Z, yawOf(side), hash(id, t < 9 ? n - 1 : n));
-            const o = t < 9 ? 1 - smooth(6.4, 8, t) : smooth(9 + L.T, 10.6 + L.T, t); fleet.leaf(x + SHAFTS[h], y, side * (CAR_Z - 1.13), yawOf(side), o);
+            const o = t < 9 ? 1 - smooth(6.4, 8, t) : smooth(9 + L.T, 10.6 + L.T, t);
+            fleet.car(x + SHAFTS[h], y, side * CAR_Z, yawOf(side)) && fleet.leaf(x + SHAFTS[h], y, side * (CAR_Z - 1.13), yawOf(side), o); crowd(x + SHAFTS[h], y, side * CAR_Z, yawOf(side), hash(id, t < 9 ? n - 1 : n));
             if (nearCore) open[((i - c + 1) * 2 + (side > 0 ? 1 : 0)) * 24 + (half * 3 + (t < 9 ? a : b)) * 4 + h] = o;
           } }
       }
       // cabins that cross the canyon
       const L = crossAt(i); if (L) { const T = time + hash(i, 9) % 5000 / 100, P = 2 * (cross.T + 14), t = T % P, back = t > P / 2, s = cross.at((t % (P / 2)) - 14), z = back ? 35 - s : s - 35, y = levelY(L) + LANE_FLOOR;
         const X = i * BAY + SHAFTS[CALL], x = ctx.rx(X), w = back ? Math.PI * smooth(11, -11, z) : Math.PI * (1 + smooth(-11, 11, z));
-        if (!clash(X, y, z)) { fleet.car(x, y, z, w); fleet.leaf(x - Math.sin(w) * 1.13, y, z - Math.cos(w) * 1.13, w); crowd(x, y, z, w, hash(i, Math.floor(T / P * 2))); } }
+        if (!clash(X, y, z)) { fleet.car(x, y, z, w) && fleet.leaf(x - Math.sin(w) * 1.13, y, z - Math.cos(w) * 1.13, w); crowd(x, y, z, w, hash(i, Math.floor(T / P * 2))); } }
     }
     // cabins gliding along the lanes
     const lo = FIRST * BAY - 60, hi = LAST * BAY + 60, reach = count > .8 ? 1300 : 800;
     for (const side of [-1, 1]) for (let k = 1; k <= 5; k++) {
       const dir = k % 2 ? -side : side, off = dir * 6.5 * time + k * 57 + (side > 0 ? 101 : 0), y = levelY(k) + LANE_FLOOR;
-      for (let n = Math.ceil((p.X - reach - off) / STEP); n <= (p.X + reach - off) / STEP; n++) { const X = n * STEP + off + hash(n, k, side) % 90; if (X < lo || X > hi || clash(X, y, side * LANE_Z)) continue; fleet.car(ctx.rx(X), y, side * LANE_Z, yawOf(side)); crowd(ctx.rx(X), y, side * LANE_Z, yawOf(side), hash(n, k, side, 2)); fleet.leaf(ctx.rx(X), y, side * (LANE_Z - 1.13), yawOf(side)); }
+      for (let n = Math.ceil((p.X - reach - off) / STEP); n <= (p.X + reach - off) / STEP; n++) { const X = n * STEP + off + hash(n, k, side) % 90; if (X < lo || X > hi || clash(X, y, side * LANE_Z)) continue; fleet.car(ctx.rx(X), y, side * LANE_Z, yawOf(side)) && fleet.leaf(ctx.rx(X), y, side * (LANE_Z - 1.13), yawOf(side)); crowd(ctx.rx(X), y, side * LANE_Z, yawOf(side), hash(n, k, side, 2)); }
     }
     // landing doors at the nearest cores
-    for (let d = -1; d <= 1; d++) if (has(c + d)) for (const side of [-1, 1]) for (let k = 0; k < 6; k++) for (let h = 0; h < 4; h++) {
+    for (let d = -1; d <= 1; d++) if (has(c + d)) for (const side of [-1, 1]) for (let k = 0; k < 6; k++) if (Math.abs(k * 100 - p.y) < 115) for (let h = 0; h < 4; h++) {
       const mine = h === CALL && cab.i === c + d && cab.side === side && cab.level === k && cab.state !== 'riding'; fleet.leaf(ctx.rx((c + d) * BAY) + SHAFTS[h], level(k), side * LANDING_Z, yawOf(side), mine ? cab.open : open[((d + 1) * 2 + (side > 0 ? 1 : 0)) * 24 + k * 4 + h]);
     }
   }
@@ -191,9 +202,9 @@ export async function create(ctx) {
       cab.t += dt; const here = at(p);
       if (cab.state === 'arriving') {
         if (!cab.trip.landed) { if (advance(dt)) { cab.trip.landed = true; cab.t = 0; ctx.emit('lift', 'here', { i: cab.i, side: cab.side, level: cab.level }); } }
-        else { cab.open = smooth(.2, .2 + DOOR, cab.t); if (cab.open >= 1) { cab.state = 'open'; cab.trip = null; cab.t = 0; for (const r of cab.waiting || []) r(true); cab.waiting = null; } }
+        else { if (cab.greet) greet(p, dt); cab.open = smooth(.2, .2 + DOOR, cab.t); if (cab.open >= 1) { cab.state = 'open'; cab.trip = null; cab.t = 0; for (const r of cab.waiting || []) r(true); cab.waiting = null; } }
       } else if (cab.state === 'open') {
-        cab.open = 1; const inCar = Math.abs(p.X - cab.X) < 1.25 && Math.abs(p.y - cab.y) < .6 && Math.abs(p.z) > 44.6 && Math.sign(p.z) === cab.side && p.mode === 'walk';
+        cab.open = 1; if (cab.greet) greet(p, dt); const inCar = Math.abs(p.X - cab.X) < 1.25 && Math.abs(p.y - cab.y) < .6 && Math.abs(p.z) > 44.6 && Math.sign(p.z) === cab.side && p.mode === 'walk';
         if (!inCar) cab.asked = false; else if (!cab.asked) ask();
         if (!cab.busy && !inCar && (!same(here, cab) || cab.t > 45)) { cab.state = 'gone'; cab.t = 0; }
       } else if (cab.state === 'gone') { cab.open = Math.min(cab.open, 1 - smooth(0, DOOR, cab.t)); if (cab.t > DOOR + 1) cab.state = 'parked'; }
@@ -211,10 +222,10 @@ export async function create(ctx) {
     const X = s.i * BAY, y = level(s.level), z = s.side * 42.5;
     if (same(cab, s) && cab.state === 'open') return [{ X: cab.X, y, z: s.side * 44, r: 6, label: 'Choose a destination', act: ask }];
     if (same(cab, s) && cab.state === 'arriving') return [];
-    return [{ X: X + Math.max(-7, Math.min(7, p.X - X)), y, z, r: 5, label: 'Call lift', act: () => { call(s); } }];
+    return [{ X: X + Math.max(-7, Math.min(7, p.X - X)), y, z, r: 5, label: 'Call lift', act: () => { call(s); cab.greet = true; cab.turned = false; } }];
   }
   return {
-    name: 'lifts', buildVariant: buildCore, update, interactables,
+    name: 'lifts', buildVariant: (v, lod, kind) => buildCore(v, lod, kind, ctx.q.density), update, interactables,
     call, options, skip, board,
     /** Call a cabin to where the player stands, get in and ride to { i?, side?, level? }. Resolves once the ride has begun. */
     async goTo(dest) { if (!at(ctx.player) || !await call()) return false; return board({ i: cab.i, side: cab.side, level: cab.level, ...dest }); },

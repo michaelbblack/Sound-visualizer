@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { rng } from '../core/rng.js';
 
 /** Surface kinds understood by the 'pix' material (hero-park-mat.js). */
-export const K = { PALE: 0, DARK: 1, RUST: 2, STONE: 3, TIMBER: 4, GLOW: 5, BOOKS: 6, CONCRETE: 7, PLAZA: 8, PAVE: 9, SOFFIT: 10, GLASS: 11, GOLD: 12, PLAIN: 13, BLUE: 14, DECK: 15, ROOM: 16 };
+export const K = { PALE: 0, DARK: 1, RUST: 2, STONE: 3, TIMBER: 4, GLOW: 5, BOOKS: 6, CONCRETE: 7, PLAZA: 8, PAVE: 9, SOFFIT: 10, GLASS: 11, GOLD: 12, PLAIN: 13, BLUE: 14, DECK: 15, ROOM: 16, COURSE: 17 };
 
 const FACES = [   // normal, u axis, v axis
   { n: [1, 0, 0], u: 2, v: 1, su: -1 }, { n: [-1, 0, 0], u: 2, v: 1, su: 1 },
@@ -65,17 +65,21 @@ export class Writer {
   }
 }
 
+const TONE = { 0: 0, 3: .5, 14: 1, 2: 2, 11: 3, 1: 4 };
 /**
  * A wall of cuboids. face: { ax: 'x'|'z', dir: 1|-1, at } is the plane; u runs along the other
  * horizontal axis, v is y. o: { u0, u1, v0, v1, holes: [[u0,u1,v0,v1]], cw: [min,max], ch: [min,max],
  * d: [min,max] protrusion, ids: [[id, weight]...], rag: (u)=>lowest y, detail: 0..1, pick?: (u,v,r)=>id }
  */
 export function facade(W, face, o, seed) {
+  const Main = W, Fine = W.fine || W;          // small parts go to the writer that is only drawn from near by
   const r = rng(seed, 733), holes = o.holes || [], [cw0, cw1] = o.cw || [2.2, 4.8], [ch0, ch1] = o.ch || [5, 17], [d0, d1] = o.d || [0, 4], det = o.detail ?? 1;
   const back = o.back ?? 1.6, sum = o.ids.reduce((s, q) => s + q[1], 0);
-  const id = (u, v) => { const p = o.pick?.(u, v, r); if (p != null) return p; let t = r() * sum; for (const q of o.ids) if ((t -= q[1]) <= 0) return q[0]; return o.ids[0][0]; };
+  // cladding comes in drifts 15-30 m across, ordered by tone, so neighbours are close in value
+  const ids = [...o.ids].sort((a, b) => TONE[a[0]] - TONE[b[0]]);
+  const id = (u, v) => { const p = o.pick?.(u, v, r); if (p != null) return p; const n = .5 + (.7 * nz(u / 19 + seed * .37, v / 26, seed * 1.7) + .3 * nz(u / 7, v / 9, seed + 5) - .5) * 2.5 + (r() - .5) * .2; let t = Math.max(0, Math.min(.999, n)) * sum; for (const q of ids) if ((t -= q[1]) <= 0) return q[0]; return ids[0][0]; };
   const isX = face.ax === 'x', D = face.dir, behind = isX ? (D > 0 ? XN : XP) : (D > 0 ? ZN : ZP);
-  const put = (k, u0, u1, v0, v1, n0, n1, sd, mask = ALL & ~behind, ex = o.ex ?? 0) => {
+  const put = (k, u0, u1, v0, v1, n0, n1, sd, mask = ALL & ~behind, ex = o.ex ?? 0, W = Main) => {
     const a = face.at + D * n0, b = face.at + D * n1, lo = Math.min(a, b), hi = Math.max(a, b);
     if (isX) W.box(k, lo, hi, v0, v1, u0, u1, mask, sd, ex); else W.box(k, u0, u1, v0, v1, lo, hi, mask, sd, ex);
   };
@@ -83,18 +87,19 @@ export function facade(W, face, o, seed) {
     if (o.rag) { const b = o.rag((u0 + u1) / 2, r); if (v1 < b + 1.2) return; v0 = Math.max(v0, b + r.range(0, 2.5)); if (v1 - v0 < 1) return; }
     const sd = r.int(0, 255), k = id((u0 + u1) / 2, (v0 + v1) / 2), g = .05, w = u1 - u0, h = v1 - v0;
     let d = r.chance(.16) ? d0 - r.range(.6, 1.4) : d0 + (d1 - d0) * Math.pow(r(), 1.25); d = Math.round(d / .3) * .3; if (o.lean) d += o.lean((u0 + u1) / 2, (v0 + v1) / 2);
-    const lo = o.rag ? r.range(0, 1.2) : 0, op = W.open; W.open = Math.round(op * (.42 + .58 * Math.max(0, Math.min(1, (d - d0 + 1.4) / (d1 - d0 + 1.4)))));   // blocks set back see less of the light
+    const lo = o.rag ? r.range(0, 1.2) : 0, op = W.open; Fine.open = W.open = Math.round(op * (.42 + .58 * Math.max(0, Math.min(1, (d - d0 + 1.4) / (d1 - d0 + 1.4)))));   // blocks set back see less of the light
     put(k, u0 + g, u1 - g, v0 + g + lo * .3, v1 - g, -back, d, sd);
-    if (det <= 0 || w < 1) { W.open = op; return; }
+    if (det <= 0 || w < 1) { Fine.open = W.open = op; return; }
     // raised plates and small blocks riding on the big one
+    if (v0 > (Main.fineTop ?? 1e9)) { Fine.open = W.open = op; return; }        // too high above any visitor to be made out
     const n = r.int(1, 3) * (r() < det ? 1 : 0);
     for (let i = 0; i < n; i++) {
       const pw = Math.min(w * .96, r.pick([.35, .5, .6, .85, 1]) * w), ph = Math.min(h * .96, r.pick([.12, .2, .35, .5]) * h + .4), pu = r.chance(.5) ? u0 + .1 : u1 - pw - .1, pv = v0 + r() * (h - ph) + .05;
-      put(r.chance(.75) ? k : id(pu, pv), Math.max(u0 + .1, pu), Math.min(u1 - .1, pu + pw), pv, pv + ph, d - .1, d + r.pick([.12, .2, .35, .7]), r.int(0, 255));
+      put(r.chance(.75) ? k : id(pu, pv), Math.max(u0 + .1, pu), Math.min(u1 - .1, pu + pw), pv, pv + ph, d - .1, d + r.pick([.12, .2, .35, .7]), sd, ALL & ~behind, 0, Fine);
     }
-    if (r() < .5 * det) { const s = r.range(.5, 1.3), pu = r.range(u0 + .1, Math.max(u0 + .15, u1 - s)), pv = r.chance(.6) ? v0 - r.range(.2, .9) : v0 + r() * h; put(k, pu, pu + s, pv, pv + r.range(.8, 2.6), d - 1.2, d + r.range(.1, .6), r.int(0, 255)); }
-    if (r() < .3 * det) for (let i = 0, m = r.int(3, 9), y = v0 + r() * h * .6; i < m; i++) if (y + i * .34 < v1 - .4) put(K.DARK, u0 + w * .12, u1 - w * .12, y + i * .34, y + i * .34 + .1, d - .1, d + .16, 3);   // vent fins
-    W.open = op;
+    if (r() < .5 * det) { const s = r.range(.5, 1.3), pu = r.range(u0 + .1, Math.max(u0 + .15, u1 - s)), pv = r.chance(.6) ? v0 - r.range(.2, .9) : v0 + r() * h; put(k, pu, pu + s, pv, pv + r.range(.8, 2.6), d - .3, d + r.range(.1, .6), sd, ALL & ~behind, 0, Fine); }
+    if (r() < .3 * det) for (let i = 0, m = r.int(3, 9), y = v0 + r() * h * .6; i < m; i++) if (y + i * .34 < v1 - .4) put(K.DARK, u0 + w * .12, u1 - w * .12, y + i * .34, y + i * .34 + .1, d - .1, d + .16, 3, ALL & ~behind, 0, Fine);   // vent fins
+    Fine.open = W.open = op;
   };
   const split = (u0, u1, v0, v1, dep) => {
     for (const q of holes) if (q[0] < u1 - .01 && q[1] > u0 + .01 && q[2] < v1 - .01 && q[3] > v0 + .01) {
@@ -115,24 +120,25 @@ export function facade(W, face, o, seed) {
 }
 /** Ragged underside: blocks of many lengths hanging from y over a rectangle. */
 export function underside(W, x0, x1, z0, z1, y, len, ids, seed, cell = 3.2, keep) {
-  const r = rng(seed, 97);
+  const r = rng(seed, 97), byTone = [...ids].sort((a, b) => TONE[a] - TONE[b]), pick = (x, z) => byTone[Math.floor(Math.max(0, Math.min(.999, .5 + (nz(x / 13 + seed, z / 13, seed * .7) - .5) * 2.4 + (r() - .5) * .2)) * ids.length)];
   for (let x = x0; x < x1 - .3;) { let w = Math.min(x1 - x, r.range(.55, 1.4) * cell);
     for (let z = z0; z < z1 - .3;) { const d = Math.min(z1 - z, r.range(.5, 1.6) * cell), L = len[0] + (len[1] - len[0]) * Math.pow(r(), 1.8);
-      if (!keep || keep(x + w / 2, z + d / 2)) { W.box(r.pick(ids), x + .05, x + w - .05, y - L, y + .5, z + .05, z + d - .05, ALL & ~YP, r.int(0, 255));
-        if (r.chance(.35)) W.box(K.DARK, x + w * .2, x + w * .7, y - L - r.range(.2, 1.4), y - L, z + d * .2, z + d * .8, ALL & ~YP, r.int(0, 255)); }
+      if (!keep || keep(x + w / 2, z + d / 2)) { W.box(pick(x, z), x + .05, x + w - .05, y - L, y + .5, z + .05, z + d - .05, ALL & ~YP, r.int(0, 255));
+        if (r.chance(.35)) (W.fine || W).box(K.DARK, x + w * .2, x + w * .7, y - L - r.range(.2, 1.4), y - L, z + d * .2, z + d * .8, ALL & ~YP, r.int(0, 255)); }
       z += d; } x += w; }
 }
 /** Room cut into a wall: five warm inner faces, light lines, a balustrade and a few pieces of furniture. */
 export function room(W, face, u0, u1, v0, v1, depth, seed, o = {}) {
+  const Main = W, fo = W.fine?.open; if (W.fine) W.fine.open = 0;
   const r = rng(seed, 19), D = face.dir, isX = face.ax === 'x', n0 = face.at + D * .3, n1 = face.at - D * depth, open = W.open; W.open = 0;
-  const B = (id, a0, a1, y0, y1, d0, d1, mask = ALL, sd = seed & 255, ex = 0) => { const p = face.at - D * d0, q = face.at - D * d1, lo = Math.min(p, q), hi = Math.max(p, q); if (isX) W.box(id, lo, hi, y0, y1, a0, a1, mask, sd, ex); else W.box(id, a0, a1, y0, y1, lo, hi, mask, sd, ex); };
+  const Fine = W.fine || W, B = (id, a0, a1, y0, y1, d0, d1, mask = ALL, sd = seed & 255, ex = 0) => { const W = id === K.PLAIN ? Fine : Main; const p = face.at - D * d0, q = face.at - D * d1, lo = Math.min(p, q), hi = Math.max(p, q); if (isX) W.box(id, lo, hi, y0, y1, a0, a1, mask, sd, ex); else W.box(id, a0, a1, y0, y1, lo, hi, mask, sd, ex); };
   const wall = o.wall ?? K.TIMBER, t = .25;
   B(o.backWall ?? wall, u0, u1, v0, v1, depth, depth + t); B(wall, u0 - t, u0, v0, v1, -.3, depth); B(o.side ?? wall, u1, u1 + t, v0, v1, -.3, depth);
   B(K.ROOM, u0, u1, v0 - t, v0, -.5, depth); B(K.ROOM, u0, u1, v1, v1 + t, -.4, depth);
   const nl = Math.max(2, Math.round((u1 - u0) / 1.6)); for (let i = 0; i < nl; i++) { const c = u0 + (i + .5) / nl * (u1 - u0); B(K.GLOW, c - .09, c + .09, v1 - .1, v1, .4, depth - .4); }
   if (v1 - v0 > 6) { const m = v0 + (v1 - v0) * .48; B(K.ROOM, u0, u1, m - .22, m, depth * .55, depth); for (let i = 0; i < 2; i++) B(K.GLOW, u0 + .3, u1 - .3, m - .3 - i * .01, m - .24, depth * (.6 + i * .2), depth * (.6 + i * .2) + .1); }
   for (let i = 0, n = Math.max(1, (u1 - u0) / 2.4 | 0); i < n; i++) { const c = u0 + 1 + r() * Math.max(.1, u1 - u0 - 2), d = r.range(1, depth * .6); B(K.PLAIN, c - .7, c + .7, v0 + .68, v0 + .74, d, d + .8, ALL, 1); B(K.PLAIN, c - .08, c + .08, v0, v0 + .68, d + .3, d + .46, ALL, 0); for (const s of [-1, 1]) { B(K.PLAIN, c + s * 1.05 - .22, c + s * 1.05 + .22, v0 + .42, v0 + .47, d + .15, d + .6, ALL, 2); B(K.PLAIN, c + s * 1.27 - .03, c + s * 1.27 + .03, v0, v0 + .85, d + .15, d + .6, ALL, 2); } }
-  W.open = open;
+  W.open = open; if (W.fine) W.fine.open = fo;
 }
 
 /** Boulder: a sphere cut by random planes, then weathered. Returns non-indexed-smooth geometry of radius about 1. */
@@ -155,7 +161,7 @@ export function boulder(seed, detail, rough = 1) {
     }
     idx.push(k);
   }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); g.userData.shared = true; return g;
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); g.setAttribute('aEx', new THREE.BufferAttribute(new Float32Array(pos.length / 3 * 4), 4)); g.userData.shared = true; return g;
 }
 /** Height-field over a rectangle. f(x,z) -> y; ex(x,z) -> [4 numbers] stored in aEx. cut(x,z): true removes the cell. */
 export function sheet(x0, x1, z0, z1, step, f, ex, cut) {

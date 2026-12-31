@@ -23,31 +23,40 @@ export function stopSpot(v, k) {
   const head = foot + s * PLAT.run, end = head + s * PLAT.len, r = { s, foot, head, end, x0: Math.min(head, end), x1: Math.max(head, end), x: (head + end) / 2 }; spots.set(key, r); return r;
 }
 
+/** lod 0 = plain beam and piers at every level + round piers, collars and ribs on the levels near the visitor. */
 export function buildGuideway(v, lod, kind) {
   if (kind === 'gate' || lod > 2) return null;
-  const K = new Geo(), solid = [];
-  for (const s of [-1, 1]) { K.side = s; for (let k = 1; k <= 4; k++) {
-    const y = k * 100 + RUN, sec = [[-(Z - .5), y - .95], [-(Z + .5), y - .95], [-(Z + 1.05), y - .42], [-(Z + 1.05), y - .06], [-(Z - 1.05), y - .06], [-(Z - 1.05), y - .42]].reverse();
-    if (lod === 2) { K.box(-70, 70, y - .9, y, Z - 1, Z + 1, WHITE, 'xX'); continue; }
-    K.prism(sec, 'x', -70, 70, WHITE, false);
-    for (const e of [-1, 1]) { K.box(-70, 70, y - .06, y, Z + e * .72 - .26, Z + e * .72 + .26, F.steelDark, 'xXy'); K.box(-70, 70, y - .3, y - .24, Z + e * 1.06 - .015, Z + e * 1.06 + .015, F.soft, 'xX'); }
+  const K = new Geo(), solid = [], { kit } = materials(), detail = [];
+  for (let k = 1; k <= 4; k++) { const D = new Geo(), y = k * 100 + RUN, near = plan(v).bridges.filter(b => b.level === k); for (const s of [-1, 1]) { K.side = D.side = s;
+    if (lod === 2) { K.box(-70, 70, y - .9, y, Z - 1, Z + 1, F.steelPanel, 'xXy'); K.quad([-70, y - .9, Z - 1], [70, y - .9, Z - 1], [70, y - .9, Z + 1], [-70, y - .9, Z + 1], F.copper); continue; }
+    // steel box beam with a weathered copper belly
+    const P = (z, h) => [z, y + h], sec = [P(Z + 1.05, -.42), P(Z + .5, -.95), P(Z - .5, -.95), P(Z - 1.05, -.42)], strip = (p, q, f) => K.quad([-70, p[1], p[0]], [70, p[1], p[0]], [70, q[1], q[0]], [-70, q[1], q[0]], f);
+    strip(P(Z - 1.05, -.06), P(Z - 1.05, -.42), F.steelPanel); strip(sec[3], sec[2], F.copper); strip(sec[2], sec[1], F.copper); strip(sec[1], sec[0], F.copper); strip(sec[0], P(Z + 1.05, -.06), F.steelPanel); strip(P(Z + 1.05, -.06), P(Z - 1.05, -.06), F.steel);
+    for (const e of [-1, 1]) { K.box(-70, 70, y - .06, y, Z + e * .72 - .26, Z + e * .72 + .26, F.steelDark, 'xXy'); K.box(-70, 70, y - .3, y - .24, Z + e * 1.06 - .015, Z + e * 1.06 + .015, F.soft, 'xX' + (e > 0 ? 'z' : 'Z')); }
     K.box(-70, 70, y - .06, y + .05, Z - .11, Z + .11, F.bronzeDark, 'xXy');
-    if (!lod) for (let x = -65; x < 70; x += 10) K.box(x - .03, x + .03, y - .97, y - .05, Z - 1.07, Z + 1.07, F.steelDark, 'y');
-    const near = plan(v).bridges.filter(b => b.level === k);
-    for (let x0 of [-60, -40, -20, 20, 40, 60]) {
+    if (!lod) for (let x = -65; x < 70; x += 10) D.box(x - .03, x + .03, y - .97, y - .05, Z - 1.07, Z + 1.07, F.steelDark, 'yY');
+    for (const x0 of [-60, -40, -20, 20, 40, 60]) {
       let x = x0; for (const b of near) { const h = b.w / 2 + 1.6; if (Math.abs(x - b.x) < h) x = b.x + (x > b.x ? h : -h); } if (Math.abs(x) < 12) continue;
-      if (lod) K.box(x - .22, x + .22, k * 100, y - .9, Z - .22, Z + .22, WHITE, 'yY');
-      else { K.rod('y', k * 100, y - 1.6, x, -Z, .24, WHITE, 12); K.rod('y', k * 100, k * 100 + .05, x, -Z, .42, F.steelDark, 12);
-        for (const e of [-1, 1]) K.quad(...(e > 0 ? [[x - .16, y - 1.75, Z + .2], [x + .16, y - 1.75, Z + .2], [x + .3, y - .94, Z + .52], [x - .3, y - .94, Z + .52]] : [[x + .16, y - 1.75, Z - .2], [x - .16, y - 1.75, Z - .2], [x - .3, y - .94, Z - .52], [x + .3, y - .94, Z - .52]]), WHITE);
-        K.quad([x + .16, y - 1.75, Z + .2], [x + .16, y - 1.75, Z - .2], [x + .3, y - .94, Z - .52], [x + .3, y - .94, Z + .52], WHITE); K.quad([x - .16, y - 1.75, Z - .2], [x - .16, y - 1.75, Z + .2], [x - .3, y - .94, Z + .52], [x - .3, y - .94, Z - .52], WHITE); }
+      K.box(x - .16, x + .16, k * 100, y - .9, Z - .16, Z + .16, F.steel, 'yY');
+      if (!lod) { D.rod('y', k * 100, y - 1.6, x, -Z, .25, F.steel, 12, false); D.rod('y', k * 100, k * 100 + .05, x, -Z, .42, F.bronzeDark, 12);
+        const c = (a, b) => D.quad([a[0], y - 1.75, a[1]], [b[0], y - 1.75, b[1]], [b[2], y - .94, b[3]], [a[2], y - .94, a[3]], F.copper), q = [[x - .17, Z - .21, x - .3, Z - .52], [x - .17, Z + .21, x - .3, Z + .52], [x + .17, Z + .21, x + .3, Z + .52], [x + .17, Z - .21, x + .3, Z - .52]]; for (let n = 0; n < 4; n++) c(q[n], q[(n + 1) % 4]); }
       solid.push({ x0: x - .24, x1: x + .24, y0: k * 100, y1: y - .9, z0: s * Z - .24, z1: s * Z + .24 });
     }
-  } }
-  return { meshes: [{ geometry: K.build(), material: materials().kit, cast: lod === 0 }], solid };
+  } if (!D.empty) detail.push({ geometry: D.build(), material: kit, cast: false, y0: k * 100, y1: k * 100 + 8, reach: 108 }); }
+  return { meshes: [{ geometry: K.build(), material: kit, cast: lod === 0 }, ...detail], solid };
+}
+
+/** A stop beyond about 600 m: platform, canopy and stair as plain slabs. */
+function farStop(v, depot) {
+  const K = new Geo(); if (depot !== 'east') for (const s of [-1, 1]) { K.side = s; for (let k = 1; k <= 4; k++) { const y = k * 100 + FLOOR, p = stopSpot(v, k), { x0, x1 } = p, { z0, z1, r0, r1 } = PLAT;
+    K.box(x0, x1, y - .36, y, z0, z1, F.steelDark); K.box(x0 - .3, x1 + .3, y + 3.2, y + 3.3, 24.1, 28.7, WHITE, 'y'); K.quad([x0, y + 3.2, 24.1], [x1, y + 3.2, 24.1], [x1, y + 3.2, 28.7], [x0, y + 3.2, 28.7], lit(F.timber, .5));
+    const a = [p.foot, k * 100], b = [p.head, y]; for (const [z, f] of [[r0, 1], [r1, -1]]) { const q = [[a[0], a[1], z], [b[0], b[1], z], [b[0], b[1] + .9, z], [a[0], a[1] + .9, z]]; K.quad(...((b[0] < a[0]) === (f > 0) ? q : q.reverse()), F.steel); } } }
+  return { meshes: K.empty ? [] : [{ geometry: K.build(), material: materials().kit, cast: false }] };
 }
 
 /** Platforms, canopies and escalators of the stops in one bay. ends: 'west' | 'east' adds the depot at the end of the line. */
 export function buildStop(v, lod, depot) {
+  if (lod > 1) return farStop(v, depot);
   const K = new Geo(), G = new Geo(), T = new Geo(), S = new Geo(), { kit, sign, signs } = materials(), solid = [];
   for (const s of [-1, 1]) { for (const g of [K, G, T, S]) g.side = s;
     for (let k = 1; k <= 4; k++) {
@@ -97,28 +106,32 @@ function soften(g) {
 /** One moving step of the escalator, 1.6 m wide, going up along local +x. */
 export function stepGeometry() { const K = new Geo(); K.box(-.2, .22, -.24, 0, -.79, .79, F.rubber); K.box(-.2, -.188, -.012, .002, -.79, .79, [.5, .33, .05, .6, 0, 0, 0]); return K.build(); }
 
-/** Pod: x along the track (front at -x), doors on local -z, y = 0 at the running surface. */
-export function podParts() {
+/** Pod: x along the track (front at -x), doors on local -z, y = 0 at the running surface. detail 2 near, 1 middle distance, 0 far. */
+export function podParts(detail = 2) {
   const K = new Geo(), G = new Geo(), leafK = new Geo(), leafG = new Geo(), H0 = .2, H1 = POD.top, yc = (H0 + H1) / 2;
   // half section [|z|, y] from keel to crown; the glazing runs from the belt line (.80) to the cant rail (2.32)
-  const half = [[0, .2], [.78, .2], [.96, .27], [1.05, .42], [1.09, .80], [1.115, 1.3], [1.12, 1.8], [1.08, 2.32], [1.0, 2.52], [.86, 2.65], [.62, 2.73], [.3, 2.775], [0, 2.78]];
+  const half = detail === 0 ? [[0, .2], [1.02, .42], [1.09, .80], [1.08, 2.32], [.86, 2.65], [0, 2.78]] : detail === 1 ? [[0, .2], [.96, .27], [1.09, .80], [1.12, 1.8], [1.08, 2.32], [.86, 2.65], [0, 2.78]] : [[0, .2], [.78, .2], [.96, .27], [1.05, .42], [1.09, .80], [1.115, 1.3], [1.12, 1.8], [1.08, 2.32], [1.0, 2.52], [.86, 2.65], [.62, 2.73], [.3, 2.775], [0, 2.78]];
   const ring = [...half, ...half.slice(1, -1).reverse().map(([z, y]) => [-z, y])], N = ring.length;
-  const xs = [-3.9, -3.84, -3.68, -3.4, -2.9, -2.82, -2.2, -1.5, -.86, -.76, .76, .86, 1.5, 2.2, 2.82, 2.9, 3.4, 3.68, 3.84, 3.9];
+  const xs = detail === 0 ? [-3.9, -3.3, 3.3, 3.9] : detail === 1 ? [-3.9, -3.68, -3.1, -.86, -.76, .76, .86, 3.1, 3.68, 3.9] : [-3.9, -3.84, -3.68, -3.4, -2.9, -2.82, -2.2, -1.5, -.86, -.76, .76, .86, 1.5, 2.2, 2.82, 2.9, 3.4, 3.68, 3.84, 3.9];
   const sc = x => { const t = Math.max(0, (Math.abs(x) - 2.0) / 1.9); return [1 - .26 * t ** 3.2, 1 - .34 * t ** 3]; };
   const pt = (x, k) => { const [z, y] = ring[k % N], [w, h] = sc(x); return [x, yc - .28 * (1 - h) * (H1 - H0) + (y - yc) * h, z * w]; };
   const ROOF = [.80, .81, .80, .24, .1, 0, 0], LOW = [.62, .64, .66, .26, .35, 0, 0], IN = [.60, .57, .52, .9, 0, .09, 7], GL = [1, 1, 1, .05, 0, 0, 0], FRIT = [.02, .022, .025, .12, .2, 0, 0], DARK = [.03, .032, .035, .9, 0, 0, 7];
-  const face = (g, q, f) => g.quad(q[0], q[1], q[2], q[3], f), DOOR = xs.indexOf(-.76);
+  const face = (g, q, f) => g.quad(q[0], q[1], q[2], q[3], f), DOOR = detail > 1 ? xs.indexOf(-.76) : -1;
   for (let i = 0; i < xs.length - 1; i++) for (let k = 0; k < N; k++) {
     const q = [pt(xs[i], k), pt(xs[i], k + 1), pt(xs[i + 1], k + 1), pt(xs[i + 1], k)], y0 = ring[k][1], y1 = ring[(k + 1) % N][1], lo = Math.min(y0, y1), hi = Math.max(y0, y1), sideZ = ring[k][0] + ring[(k + 1) % N][0];
     const door = i === DOOR && sideZ < -1.9 && lo > .4 && hi < 2.4, win = lo > .78 && hi < 2.33, slim = xs[i + 1] - xs[i] < .11 && Math.abs(xs[i]) < 3 || Math.abs(xs[i] + xs[i + 1]) > 7;
     const [a, b] = door ? [leafK, leafG] : [K, G], r = (door ? q.map(p => [p[0] / 2, p[1], p[2]]) : q).reverse();
-    if (win && !slim) face(b, r, GL); else { const f = win ? FRIT : lo > 1.5 ? ROOF : LOW; face(a, r, f); face(a, [...r].reverse().map(p => [p[0], p[1] - (p[1] - yc) * .012, p[2] * .985]), win ? DARK : IN); }
+    if (win && !slim && detail) face(b, r, GL); else { const f = win ? FRIT : lo > 1.5 ? ROOF : LOW; face(a, r, f); if (detail > 1 || detail && !win) face(a, [...r].reverse().map(p => [p[0], p[1] - (p[1] - yc) * .012, p[2] * .985]), win ? DARK : IN); }
   }
   // ends: windscreen and lamps
-  for (const e of [-1, 1]) { const x = e * 3.9; for (let k = 0; k < half.length - 1; k++) { const a = pt(x, k), b = pt(x, k + 1), c = [b[0], b[1], -b[2]], d = [a[0], a[1], -a[2]], g = half[k][1] > .78 && half[k + 1][1] < 2.33 ? G : K, f = g === G ? GL : half[k][1] < 1 ? FRIT : ROOF; g.quad(...(e > 0 ? [c, b, a, d] : [b, c, d, a]), f); if (g === K) g.quad(...(e > 0 ? [d, a, b, c] : [a, d, c, b]).map(p => [p[0] - e * .02, p[1], p[2]]), IN); }
-    for (const z of [-1, 1]) K.box(Math.min(x, x + e * .015), Math.max(x, x + e * .015), .7, 2.2, z * .76 - .06, z * .76 + .06, FRIT);
-    for (const z of [-1, 1]) leafK.box(-.38 + (z > 0 ? .73 : 0), -.35 + (z > 0 ? .73 : 0), .45, 2.3, -1.14, -1.09, F.black);
-    K.box(Math.min(x, x + e * .02), Math.max(x, x + e * .02), .62, .67, -.66, .66, e < 0 ? [1, .95, .88, .5, 0, 7, 0] : [1, .06, .03, .5, 0, 3, 0]); }
+  for (const e of [-1, 1]) { const x = e * 3.9; for (let k = 0; k < half.length - 1; k++) { const a = pt(x, k), b = pt(x, k + 1), c = [b[0], b[1], -b[2]], d = [a[0], a[1], -a[2]], glazed = half[k][1] > .78 && half[k + 1][1] < 2.33, g = glazed && detail ? G : K, f = glazed ? detail ? GL : FRIT : half[k][1] < 1 ? FRIT : ROOF; g.quad(...(e > 0 ? [c, b, a, d] : [b, c, d, a]), f); if (g === K && detail > 1) g.quad(...(e > 0 ? [d, a, b, c] : [a, d, c, b]).map(p => [p[0] - e * .02, p[1], p[2]]), IN); }
+    if (detail > 1) for (const z of [-1, 1]) K.box(Math.min(x, x + e * .015), Math.max(x, x + e * .015), .7, 2.2, z * .76 - .06, z * .76 + .06, FRIT);
+    if (detail > 1) for (const z of [-1, 1]) leafK.box(-.38 + (z > 0 ? .73 : 0), -.35 + (z > 0 ? .73 : 0), .45, 2.3, -1.14, -1.09, F.black);
+    K.box(Math.min(x, x + e * .02), Math.max(x, x + e * .02), .62, .67, -.66, .66, e < 0 ? [1, .95, .88, .5, 0, 7, 0] : [1, .06, .03, .5, 0, 3, 0], 'xXyY'.replace(e < 0 ? 'x' : 'X', '')); }
+  if (detail < 2) {      // enough of the cabin to see through the windows
+    if (detail) { const f = POD.floor; K.quad([-3.5, f, 1], [3.5, f, 1], [3.5, f, -1], [-3.5, f, -1], lit(F.stone, .2)); K.box(-2.9, 2.9, f, f + .9, .55, .98, lit(F.cushion, .15), 'yxXZ'); for (const [a, b] of [[-2.9, -1.2], [1.2, 2.9]]) K.box(a, b, f, f + .9, -.98, -.55, lit(F.cushion, .15), 'yxXz'); K.box(-3, 3, 2.5, 2.53, -.7, .7, F.soft, 'xXzZY'); K.box(-2.8, 2.8, .05, .3, -.8, .8, F.black, 'yY'); }
+    return { body: soften(K.build()), glass: detail ? soften(G.build()) : null };
+  }
   for (const e of [-1, 1]) for (const s of [-1, 1]) { K.box(e * 2.3 - .5, e * 2.3 + .5, .0, .3, s * .72 - .16, s * .72 + .16, F.black); }
   // interior: floor, benches, poles, light
   const fl = POD.floor; K.box(-3.5, 3.5, fl - .1, fl, -1.02, 1.02, lit(F.stone, .2)); K.box(-3, 3, 2.62, 2.65, -.09, .09, F.soft); for (const e of [-1, 1]) K.box(-2.9, 2.9, 2.5, 2.53, e * .72 - .03, e * .72 + .03, F.soft);

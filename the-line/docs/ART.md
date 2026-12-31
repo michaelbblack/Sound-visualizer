@@ -50,3 +50,16 @@ Tone measured on the originals (0-255 luminance at the 5/25/50/75/95 percentiles
 So: deep darks AND luminous highlights in one frame, a wide histogram, moderate saturation. Flat mid-grey is the failure mode.
 
 `python3 tools/match.py out.jpg <reference.jpg> <ours.png>` makes a side-by-side and prints both tone rows.
+
+## Client decision: the gateway stays at the west END of the building
+Do not turn it sideways through the long walls, and do not mark it down for lacking open sky behind the arch: looking in from
+the sea there really are 170 km of building behind it. Match the published view in everything else (frame, jambs, proportions,
+towers, water, ships). The opening must still not read as a black cave. Seen from the sea it should be a deep, luminous
+canyon: low western sun reaching far into the atrium in the afternoon, sunlit pale and planted walls stepping away on both sides, the
+sky slot overhead, and bright haze dissolving the distance, so the emerald towers stand out against light, not dark. From inside
+looking out to sea the open sky is real: that view should match the reference (img_13) closely.
+
+## Original work in the same design language
+The published images set the bar for mood, light, palette, materials, scale and density. Do not rebuild any one image object for object:
+massing, planting layouts, vessels, towers and set pieces are our own designs, shaped by the announced facts (dimensions, decks, cores,
+gateway, hanging tower). Reviewers score quality, atmosphere and believability beside the references, not a one-to-one match of shapes.

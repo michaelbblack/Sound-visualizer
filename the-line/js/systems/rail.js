@@ -13,7 +13,7 @@ import { stationSigns, stationName, cabinDisplay } from './rail-signs.js';
 import { STATIONS, journey, clockText, kmh, CRUISE, PROMISE } from './rail-journey.js';
 
 const LAST = STATIONS.length - 1, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), ease = x => x * x * (3 - 2 * x);
-const EXPOSURE = .80;
+const EXPOSURE = .60;
 const PERIOD = [140, 170, 170, 140], STAND = 45;          // ambient service: seconds between trains, seconds at the platform
 
 export async function create(ctx) {
@@ -121,9 +121,9 @@ export async function create(ctx) {
     if ((R.panel -= dt) > 0) return; R.panel = .25; const s = R.s, j = R.j, t = clamp(R.t, 0, j.total), v = kmh(s.v), end = s.phase === 'end';
     const done = Math.abs(R.X - STATIONS[j.stops[0]].X), next = stationName(s.next.n), here = s.here && s.phase !== 'run' ? stationName(s.here.n) : null, last = STATIONS[j.stops.at(-1)];
     const lead = R.t < 0 ? 'Doors closing' : end ? `Arrived in ${clockText(j.total)}` : here ? `At ${here.en}` : `${v} km/h`;
-    const promise = j.service === 'direct' ? `Promised for 170 km: 20:00. This run: ${clockText(j.total)}, with nobody getting on or off in between` : `Whole run ${clockText(j.total)}, against the promised 20:00`;
+    const promise = `Whole run ${clockText(j.total)}; promised 20:00`;
     const title = `${SERVICE[j.service]} to ${stationName(last.n).en}`;
-    const detail = `${lead}. ${end ? '' : `Next stop ${next.en} in ${clockText(R.t < 0 ? j.legs[0].h.T - R.t : s.phase === 'run' ? s.wait : s.wait + j.legs[s.leg + 1].h.T)}. `}${(done / 1000).toFixed(1)} of ${(j.distance / 1000).toFixed(1)} km, ${clockText(t)} elapsed. ${promise}.`;
+    const detail = `${lead}. ${end ? '' : `${next.en} in ${clockText(R.t < 0 ? j.legs[0].h.T - R.t : s.phase === 'run' ? s.wait : s.wait + j.legs[s.leg + 1].h.T)}. `}${(done / 1000).toFixed(1)} of ${(j.distance / 1000).toFixed(1)} km. ${promise}.`;
     const actions = []; if (R.open > .8 && R.t > 0) actions.push(R.exit); if (!end) { actions.push(...R.speeds); if (R.leave) actions.push(R.off ? (R.stay ??= { label: 'Stay on board', act: R.leave.act }) : R.leave); actions.push(R.skip); }
     ctx.ui.trip({ title, detail, progress: done / j.distance, speed: v, elapsed: t, rate: R.want, actions });
     const title2 = end ? stationName(last.n) : here && R.t > 0 ? here : next;
@@ -163,14 +163,14 @@ export async function create(ctx) {
     if (root.visible) {
       ambient(dt, X);
       if (ride) { pos[ride.k] = ride.X; gap[ride.k] = ride.open; trains[ride.k].visible = true; }
-      for (let k = 0; k < 4; k++) { const g = trains[k], mine = ride?.k === k; g.position.set(ctx.rx(pos[k]), 0, TRACKS[k]); if (!g.visible) continue; const o = gap[k]; g.doors(k === 2 ? 0 : o, k === 1 ? 0 : o); g.detail(mine ? 2 : Math.abs(pos[k] - X) < 260 && Math.abs(TRACKS[k] - P.z) < 26 ? 1 : 0); }
+      for (let k = 0; k < 4; k++) { const g = trains[k], mine = ride?.k === k; g.position.set(ctx.rx(pos[k]), 0, TRACKS[k]); if (!g.visible) continue; const o = gap[k]; g.doors(k === 2 ? 0 : o, k === 1 ? 0 : o); g.riders?.focus(X - pos[k], P.z - TRACKS[k]); g.detail(mine ? 2 : Math.abs(pos[k] - X) < 260 && Math.abs(TRACKS[k] - P.z) < 26 ? 1 : 0); }
       const u = RU.uTrk.value; u.set(pos[0] - S.X, pos[1] - S.X, pos[2] - S.X, pos[3] - S.X); all.forEach(k => { if (!trains[k].visible) u.setComponent(k, 1e6); });
       const v = ride ? ride.s?.v || 0 : 0; RU.uBlur.value = v * (ride ? ride.rate : 0) / 60; const inHall = ride ? 1 - ease(clamp((Math.abs(local) - HALL + 6) / 12, 0, 1)) : 0; RU.uHall.value = inHall * .55;
       const cars = station.hall.visible && Math.abs(local) < 420; if (ride && !cars) { single[0] = ride.k; tunnels.update(ctx.rx(X), isExpressTrack(ride.k) ? pair : single, 3, place.position.x); } else if (ride) { tunnels.update(ctx.rx(X), all, 4, place.position.x); } else tunnels.update(place.position.x, all, 4, place.position.x);
       if (ride) panel(ride, dt);
     }
     if (station.hall.visible || station.shaft.visible) {
-      station.update(time, gap); const slow = !ride || (ride.s?.v || 0) < 60 || ride.s.next === S; if (slow && Math.abs(local) < 900) signs.draw(sn);
+      station.update(time, gap); station.crowd?.focus(local, P.z); const slow = !ride || (ride.s?.v || 0) < 60 || ride.s.next === S; if (slow && Math.abs(local) < 900) signs.draw(sn);
       if (slow && (signClock -= dt) < 0) { signClock = 5; signs.departures(sn, all.map(k => { const d = heading(sn, k), ex = isExpressTrack(k), to = stationName(d > 0 ? LAST : 0), t = clock[k], stop = stopsHere(sn, k), w = t < 0 ? -t : t < STAND ? 0 : PERIOD[k] - t; return { label: `${k + 1}  ${ex ? 'Express' : 'Local'}: ${to.en}`, ar: to.ar, due: !stop ? 'does not stop' : w < 1 ? 'now' : w < 60 ? 'under 1 min' : `${Math.round(w / 60)} min` }; })); }
     }
     release(dt, down || inShaft);

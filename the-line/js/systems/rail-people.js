@@ -20,7 +20,7 @@ function sit(root, bones) {
   turn(root, bones, 'Bip01 Spine', X, -.08); turn(root, bones, 'Bip01 Neck', X, .10);
 }
 /** Freeze the posed meshes into one geometry, clustering vertices into cells of `cell` metres. */
-function freeze(meshes, cell) {
+function freeze(meshes, cell, bins = 12) {
   const pos = [], nor = [], uv = [], idx = [], v = new THREE.Vector3(), n = new THREE.Vector3(), w = new THREE.Vector3();
   meshes.forEach((m, q) => {
     const a = m.geometry.attributes, map = new Map(), re = new Uint32Array(a.position.count), wrap = x => x < 0 || x > 1 ? x - Math.floor(x) : x;
@@ -28,7 +28,7 @@ function freeze(meshes, cell) {
       v.fromBufferAttribute(a.position, i); m.applyBoneTransform(i, v); v.applyMatrix4(m.matrixWorld);
       n.fromBufferAttribute(a.position, i).addScaledVector(w.fromBufferAttribute(a.normal, i), .01 / Math.max(1e-4, m.matrixWorld.getMaxScaleOnAxis())); m.applyBoneTransform(i, n); n.applyMatrix4(m.matrixWorld).sub(v).normalize();
       const U = wrap(a.uv.getX(i)), V = wrap(a.uv.getY(i)), head = v.y > 1.5 ? .55 : 1, c = cell * head;
-      const key = `${Math.floor(v.x / c)},${Math.floor(v.y / c)},${Math.floor(v.z / c)},${Math.floor(U * 12)},${Math.floor(V * 12)},${n.z > 0 ? 1 : 0}`;
+      const key = `${Math.floor(v.x / c)},${Math.floor(v.y / c)},${Math.floor(v.z / c)},${Math.floor(U * bins)},${Math.floor(V * bins)},${n.z > 0 ? 1 : 0}`;
       let k = map.get(key); if (k === undefined) { k = pos.length / 3; map.set(key, k); pos.push(v.x, v.y, v.z); nor.push(n.x, n.y, n.z); uv.push((U * .996 + .002 + (q % 2)) / 2, (V * .996 + .002 + (q >> 1)) / 2); }
       re[i] = k;
     }
@@ -43,21 +43,31 @@ export async function loadPeople() {
   return CAST.map(([name, sex], i) => {
     const scene = files[i].scene, meshes = []; scene.traverse(o => { if (o.isSkinnedMesh) meshes.push(o); });
     const bones = meshes[0].skeleton.bones, mixer = new THREE.AnimationMixer(scene), clip = anims.animations.find(c => c.name === `${sex}_idle`); mixer.clipAction(clip).play();
-    const pose = (t, f) => { mixer.setTime(clip.duration * t); f?.(scene, bones); scene.updateMatrixWorld(true); for (const m of meshes) m.skeleton.update(); return freeze(meshes, .038); };
+    const pose = (t, f) => { mixer.setTime(clip.duration * t); f?.(scene, bones); scene.updateMatrixWorld(true); for (const m of meshes) m.skeleton.update(); return { fine: freeze(meshes, .038), plain: freeze(meshes, .11, 8) }; };
     const c = document.createElement('canvas'); c.width = c.height = 1024; const g = c.getContext('2d'); meshes.forEach((m, k) => { const im = m.material.map?.image; if (im) g.drawImage(im, (k % 2) * 512, (k >> 1) * 512, 512, 512); });
     const t = new THREE.CanvasTexture(c); t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
     const out = { name, map: t, stand: pose((i * .37) % 1), sit: pose(.2, sit) };
     for (const m of meshes) { m.geometry.dispose(); m.material.map?.dispose(); m.material.dispose(); } return out;
   });
 }
-/** spots: [{ x, y, z, yaw, sit }]; yaw 0 faces +x, 90 degrees faces +z. Returns a Group of instanced figures. */
+const CLOSE = 11;
+/**
+ * spots: [{ x, y, z, yaw, sit }]; yaw 0 faces +x, 90 degrees faces +z. Returns a Group of instanced figures.
+ * group.focus(x, z), in the group's own axes, gives the figures around the traveller their full detail.
+ */
 export function crowd(people, spots, zone, seed, copies = null) {
-  const g = new THREE.Group(), r = rng(seed, 5), m = new THREE.Matrix4(), q = new THREE.Quaternion(), S = new THREE.Vector3(), P = new THREE.Vector3(), lists = new Map();
+  const g = new THREE.Group(), r = rng(seed, 5), m = new THREE.Matrix4(), q = new THREE.Quaternion(), S = new THREE.Vector3(), P = new THREE.Vector3(), lists = new Map(), sets = [];
   spots.forEach((s, i) => { const k = (i * 5 + r.int(0, 2)) % people.length, key = k + (s.sit ? 's' : 't'); (lists.get(key) || lists.set(key, []).get(key)).push(s); });
   for (const [key, list] of lists) {
-    const who = people[parseInt(key)], n = copies ? copies.length : 1, o = new THREE.InstancedMesh(key.endsWith('s') ? who.sit : who.stand, mat('person', zone, who.map), list.length * n);
-    let i = 0; for (const c of copies || [null]) for (const s of list) { const k = r.range(.95, 1.05); m.compose(P.set(s.x, s.y || 0, s.z), q.setFromAxisAngle(Y, Math.PI / 2 - (s.yaw || 0)), S.set(k, k, k)); if (c) m.premultiply(c); o.setMatrixAt(i++, m); }
-    o.frustumCulled = false; o.castShadow = o.receiveShadow = false; o.raycast = () => {}; g.add(o);
+    const who = people[parseInt(key)], n = copies ? copies.length : 1, pose = key.endsWith('s') ? who.sit : who.stand, all = [], make = geo => { const o = new THREE.InstancedMesh(geo, mat('person', zone, who.map), list.length * n); o.frustumCulled = false; o.castShadow = o.receiveShadow = false; o.raycast = () => {}; g.add(o); return o; };
+    for (const c of copies || [null]) for (const s of list) { const k = r.range(.95, 1.05); m.compose(P.set(s.x, s.y || 0, s.z), q.setFromAxisAngle(Y, Math.PI / 2 - (s.yaw || 0)), S.set(k, k, k)); if (c) m.premultiply(c); all.push(m.clone()); }
+    sets.push({ all, fine: make(pose.fine), plain: make(pose.plain) });
   }
-  return g;
+  let fx = 1e9, fz = 1e9;
+  g.focus = (x, z) => {
+    if (Math.abs(x - fx) + Math.abs(z - fz) < 2) return; fx = x; fz = z;
+    for (const s of sets) { let a = 0, b = 0; for (const t of s.all) { const e = t.elements; Math.hypot(e[12] - x, e[14] - z) < CLOSE ? s.fine.setMatrixAt(a++, t) : s.plain.setMatrixAt(b++, t); }
+      s.fine.count = a; s.plain.count = b; s.fine.visible = a > 0; s.plain.visible = b > 0; s.fine.instanceMatrix.needsUpdate = s.plain.instanceMatrix.needsUpdate = true; }
+  };
+  g.focus(0, 0); return g;
 }

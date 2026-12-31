@@ -18,10 +18,10 @@ for (let m = 0; m < STOPS; m++) for (let k = 1; k <= 4; k++) spotX[m * 5 + k] = 
 const stopX = (m, k) => m < 0 ? 3 * BAY - HOP : m >= STOPS ? bayOf(STOPS) * BAY + 400 : spotX[m * 5 + k];
 
 export async function create(ctx) {
-  const { kit, tint: glass } = materials(), parts = podParts(), MAX = 240, NEAR = 64;
-  const body = pool(parts.body, kit, MAX, { cast: false }), pane = pool(parts.glass, glass, MAX, { order: 5 }), leaf = pool(parts.leaf, kit, NEAR * 4), leafG = pool(parts.leafGlass, glass, NEAR * 4, { order: 5 }), steps = pool(stepGeometry(), kit, 160);
-  pane.instanceMatrix = body.instanceMatrix; leafG.instanceMatrix = leaf.instanceMatrix; ctx.scene.add(body, pane, leaf, leafG, steps); const riders = createRiders(ctx, 700);
-  let time = 500, n = 0, d = 0, readout = 0, esc = 0, escDir = 1;
+  const { kit, tint: glass } = materials(), parts = podParts(2), midP = podParts(1), MAX = 240, NEAR = 24, MID = 80;
+  const body = pool(parts.body, kit, NEAR), pane = pool(parts.glass, glass, NEAR, { order: 5 }), bodyM = pool(midP.body, kit, MID), paneM = pool(midP.glass, glass, MID, { order: 5 }), bodyF = pool(podParts(0).body, kit, MAX), leaf = pool(parts.leaf, kit, NEAR * 4), leafG = pool(parts.leafGlass, glass, NEAR * 4, { order: 5 }), steps = pool(stepGeometry(), kit, 160);
+  pane.instanceMatrix = body.instanceMatrix; paneM.instanceMatrix = bodyM.instanceMatrix; leafG.instanceMatrix = leaf.instanceMatrix; const meshes = [body, pane, bodyM, paneM, bodyF, leaf, leafG, steps]; ctx.scene.add(...meshes); const riders = createRiders(ctx, 700);
+  let time = 500, n = 0, n1 = 0, n2 = 0, d = 0, readout = 0, esc = 0, escDir = 1;
   /** The pod carrying the player: a scheduled pod becomes this one when somebody steps in. */
   const pod = { on: false, side: 1, k: 1, m: 0, to: 0, X: 0, v: 0, a: 0, open: 0, state: 'none', t: 0, from: 0, cruise: SLOW, busy: false, asked: false };
 
@@ -41,9 +41,10 @@ export async function create(ctx) {
   // seats people sit on: along the back and at the ends (pod-local x, z and the way they face)
   const SEATS = [[-2.6, .74, -1], [-1.5, .74, -1], [-.3, .74, -1], [.85, .74, -1], [2.0, .74, -1], [2.6, .74, -1], [-2.05, -.74, 1], [1.5, -.74, 1], [2.05, -.74, 1]];
   const draw = (X, side, k, open, id = 0) => {
-    if (n >= MAX || X < WEST || X > EAST) return; const x = ctx.rx(X), y = k * 100 + RUN, w = yawOf(side); put(body.instanceMatrix.array, n++, x, y, side * Z, w);
-    if (id && Math.abs(X - ctx.player.X) < 900) for (let q = 0; q < SEATS.length; q++) { const h = hash(id, q); if (h % 100 < 48) { const [a, b, f] = SEATS[q]; riders.add(x + (side > 0 ? a : -a), y - .1, side * Z + side * b, f * side * Math.PI / 2 + (h >> 9) % 5 * .12, h >>> 4); } }
-    if (Math.abs(X - ctx.player.X) < 420) for (const e of [-1, 1]) if (d < NEAR * 4) put(leaf.instanceMatrix.array, d++, x + e * (.38 + open * .66), y, side * (Z - open * .07), w);
+    if (X < WEST || X > EAST) return; const x = ctx.rx(X), y = k * 100 + RUN, w = yawOf(side), c = ctx.camera.position, q = Math.hypot(x - c.x, y - c.y, side * Z - c.z), near = q < 65 && n < NEAR;
+    if (near) put(body.instanceMatrix.array, n++, x, y, side * Z, w); else if (q < 320 && n1 < MID) put(bodyM.instanceMatrix.array, n1++, x, y, side * Z, w); else if (n2 < MAX) put(bodyF.instanceMatrix.array, n2++, x, y, side * Z, w);
+    if (id && q < 320) for (let q = 0; q < SEATS.length; q++) { const h = hash(id, q); if (h % 100 < 48) { const [a, b, f] = SEATS[q]; riders.add(x + (side > 0 ? a : -a), y - .1, side * Z + side * b, f * side * Math.PI / 2 + (h >> 9) % 5 * .12, h >>> 4); } }
+    if (near) for (const e of [-1, 1]) if (d < NEAR * 4) put(leaf.instanceMatrix.array, d++, x + e * (.38 + open * .66), y, side * (Z - open * .07), w);
   };
 
   /* ---------- the player's trip ---------- */
@@ -123,17 +124,17 @@ export async function create(ctx) {
   });
 
   function update(dt) {
-    const p = ctx.player; time += dt; const on = p.y > -20 && Math.abs(p.z) < 700; body.visible = pane.visible = leaf.visible = leafG.visible = steps.visible = on;
+    const p = ctx.player; time += dt; const on = p.y > -20 && Math.abs(p.z) < 700; if (!on) for (const m of meshes) m.visible = false;
     if (pod.on && !p.vehicle) {
       pod.t += dt; const at = near(p), inside = at?.up && Math.abs(p.z) > 29 && at.k === pod.k && at.side === pod.side;
       if (pod.state === 'held') { if (!inside) pod.asked = false; else if (!pod.asked && !pod.busy) ask(); if (!pod.busy && !inside && pod.t > 6) { pod.state = 'released'; pod.t = 0; } }
       else if (pod.state === 'released') { if (pod.t > 4) pod.open = 1 - smooth(4, 5.6, pod.t); if (pod.t > 6) { const dir = dirOf(pod.side); if (pod.to === pod.m) { pod.to = pod.m + dir; pod.cruise = SLOW; } if (drive(dt) || Math.abs(pod.X - p.X) > 600 || pod.X < WEST || pod.X > EAST) { pod.on = false; pod.state = 'none'; } } }
     } else if (!pod.on) { const at = near(p); if (at?.up && Math.abs(p.z) > 29 && docked(at.side, at.k).left > 0) ask(); }
-    riders.begin(on); if (!on) return; n = d = 0; const c = Math.round((bayAt(p.X) - 3) / SHUTTLE_EVERY), R = ctx.q.density > .8 ? 4 : 2;
+    riders.begin(on); if (!on) return; n = n1 = n2 = d = 0; const c = Math.round((bayAt(p.X) - 3) / SHUTTLE_EVERY), R = ctx.q.density > .8 ? 4 : 2;
     for (const side of [-1, 1]) for (let k = 1; k <= 4; k++) for (let m = Math.max(-1, c - R); m <= Math.min(STOPS, c + R); m++) for (let j = 0; j < PER_HOP; j++) {
       const s = scheduled(side, k, j, m, tmp); if (pod.on && pod.side === side && pod.k === k && Math.abs(s.X - pod.X) < GAP) continue; draw(s.X, side, k, s.open, hash(m - dirOf(side) * Math.floor(time / PERIOD + phase(side, k) + j / PER_HOP), j, k, side) | 1); }
     if (pod.on) draw(pod.X, pod.side, pod.k, pod.open);
-    riders.end(); body.count = pane.count = n; leaf.count = leafG.count = d; body.instanceMatrix.needsUpdate = leaf.instanceMatrix.needsUpdate = true; escalators(p, dt);
+    riders.end(); body.count = pane.count = n; bodyM.count = paneM.count = n1; bodyF.count = n2; bodyM.instanceMatrix.needsUpdate = bodyF.instanceMatrix.needsUpdate = true; leaf.count = leafG.count = d; body.instanceMatrix.needsUpdate = leaf.instanceMatrix.needsUpdate = true; escalators(p, dt); for (const m of meshes) m.visible = m.count > 0;
   }
   /** Moving steps on the escalators of the stop the player is near; they carry whoever stands on them. */
   function escalators(p, dt) {

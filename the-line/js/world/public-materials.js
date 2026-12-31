@@ -19,60 +19,90 @@ float pbHash(vec2 c){ return lnHash(mod(c,701.)+.17); }
 // stay inside float precision and seamless over an origin step
 vec2 pbP(vec3 p){ return vec2(p.x, p.z); }
 `;
-const LAMPS = /* glsl */`{ float az=abs(vWP.z); vec2 l=vec2(abs(fract(vWP.x/14.)-.5)*14.,az-37.9); float k=exp(-dot(l,l)/14.);
-  if(az>44.) k=.35; vec2 m=vec2(abs(fract(vWP.x/14.+.5)-.5)*14.,az-31.); k+=.25*exp(-dot(m,m)/12.);
-  float sails=(1.-uNight*.6)*exp(-az*az/500.)*.32*step(vWP.y,150.);
-  totalEmissiveRadiance+=diffuseColor.rgb*lnArt(vWP)*(vec3(1.,.80,.56)*k*.75+vec3(.95,.97,.92)*sails); }`;
+// Pools of light under the posts and bollards that public.js really draws (positions in public.js, roof())
+const POOLS = /* glsl */`
+float pbPools(vec3 p){ float az=abs(p.z), dx=abs(fract(p.x/14.)-.5)*14., k;
+  if(p.y>450.){ float bx=abs(fract(p.x/7.)-.5)*7., a=az-46., b=az-90.6; k=exp(-(dx*dx+a*a)/9.)+exp(-(dx*dx+b*b)/9.);
+    float q=min(min(abs(az-32.5),abs(az-42.3)),abs(az-65.5)); return k*1.25+.8*exp(-(bx*bx+q*q)/2.2)+.35*smoothstep(9.,3.,abs(az-55.)); }
+  vec2 l=vec2(dx,az-37.4); k=exp(-dot(l,l)/11.); if(az>44.) k=.3; return k*.95+.10*exp(-pow(az-33.4,2.)/3.); }
+`;
+// Warm rooms behind the shopfronts at |z| = 44, seen in polished stone
+const SHOPS = /* glsl */`
+vec3 pbShops(vec3 p, vec3 v, float ro, vec2 tilt){
+  vec3 r=normalize(vec3(v.x+tilt.x,-v.y,v.z+tilt.y)); float sg=p.z<0.?-1.:1., t=(44.-abs(p.z)*sign(r.z*sg))/max(abs(r.z),.02); vec3 h=p+r*t; float y=mod(p.y+.5,100.)-.5+r.y*t, b=.12+t*ro*.12;
+  float X=h.x/7., id=floor(X), on=step(.30,lnHash(vec2(mod(id,20.)+9.*floor(p.y/100.+.5),sign(r.z)))), e=abs(fract(X)-.5)*7.;
+  float win=smoothstep(3.1+b,3.1-b,e)*smoothstep(.25-b,.25+b,y)*smoothstep(4.6+b,4.6-b,y);
+  float F=.04+.96*pow(1.-max(-v.y,0.),5.); return vec3(1.,.66,.36)*win*on*F*exp(-t/45.); }
+`;
+const LAMPS = 'totalEmissiveRadiance+=diffuseColor.rgb*lnArt(vWP)*vec3(1.,.74,.46)*pbPools(vWP);';
 const texU = { tStone: { value: tex('textures/travertine_cream_albedo.webp', { srgb: true }) }, tStoneB: { value: tex('textures/travertine_banded_albedo.webp', { srgb: true }) },
   tGravel: { value: tex('textures/gravel_light_albedo.webp', { srgb: true }) }, tGrass: { value: tex('textures/grass_albedo.webp', { srgb: true }) },
   tSoil: { value: tex('textures/desert_sand_albedo.webp', { srgb: true }) }, tWood: { value: tex('textures/timber_deck_albedo.webp', { srgb: true }) } };
 
-// Boulevard and bridge paving. Every level has its own bond, stone and accent.
+// Boulevard and bridge paving, laid in lanes: a dark border with a bronze line at the edge, a promenade (timber on some
+// levels), setts and leaf litter round the planters, a polished walking lane, and a patterned carpet before the shops.
 const pave = patch(S({ color: 0xffffff, roughness: .62 }), 'pb-pave', {
-  uniforms: texU, fPars: PATTERN + 'float pbRough, pbJ;',
+  uniforms: texU, fPars: PATTERN + POOLS + SHOPS + /* glsl */`
+float pbRough, pbMetal, pbGloss; vec2 pbTilt;
+float pbLine(float d, float w){ float a=pbW(d); return (1.-smoothstep(w,w+a,abs(d)))*min(1.,2.*w/a+.12); }
+`,
   color: /* glsl */`
   {
     vec2 p=pbP(vWP); float az=abs(p.y), lv=floor(vWP.y/100.+.5), bay=floor((vWP.x+uOriginX+70.)/140.);
-    float h=lnHash(vec2(lv,3.7)), far=smoothstep(60.,260.,distance(cameraPosition,vWP));
-    vec2 q=p; vec2 cell=vec2(1.,.5);
-    if(h<.34){ q.x+=.5*mod(floor(p.y/.5),2.); }
-    else if(h<.67){ cell=vec2(1.4,.7); q=p.yx; q.x+=.7*mod(floor(p.x/.7),2.); }
-    else { cell=vec2(.5,2.); q.y+=mod(floor(p.x/.5)*.7,2.); }
-    vec2 id=floor(q/cell); float r=pbHash(id+lv*13.), j=pbJoint(q,cell,.007);
-    vec3 st=mix(texture2D(tStone,p/2.5+r*.61).rgb, texture2D(tStoneB,p.yx/2.5+r*.37).rgb, step(.5,r)*.8);
-    vec3 warm=vec3(.60,.48,.36), cool=vec3(.52,.475,.42), pale=vec3(.70,.64,.55);
-    vec3 base=lv>4.5?pale*1.02:mix(warm,cool,step(.45,fract(h*7.3)));
-    vec3 c=base*(.72+.5*dot(st,vec3(.333)))*mix(.86+.26*r,1.,far*.8);
-    // darker cross bands on the 7 m structural grid and a running border along the edge and the shopfronts
-    vec3 dark=vec3(.215,.195,.175);
-    float bx=abs(fract(p.x/7.+.5)-.5)*7., band=1.-smoothstep(.24,.24+pbW(p.x),bx);
-    float e1=1.-smoothstep(.45,.45+pbW(p.y),abs(az-26.75)), e2=1.-smoothstep(.3,.3+pbW(p.y),abs(az-38.3)), e3=1.-smoothstep(.2,.2+pbW(p.y),abs(az-35.35));
-    float on=step(26.,az);
-    float acc=max(band*step(35.3,az)*step(az,44.),max(e1,max(e2,e3)))*on;
-    // fans of small setts in front of the shops on some levels
-    if(h>.5&&lv<4.5&&az>38.6&&az<44.2){ vec2 f=vec2(mod(p.x,5.)-2.5,az-38.6); float rr=length(f)/.14, ring=floor(rr); float sett=pbJoint(vec2(rr,atan(f.x,f.y)*ring),vec2(1.),.06);
-      c=mix(vec3(.44,.40,.36),vec3(.62,.55,.46),pbHash(vec2(ring,floor(atan(f.x,f.y)*ring))+lv))*(1.-.45*sett); j*=.0; }
-    // timber promenade along the railing on other levels
-    if(h<=.5&&lv<4.5&&az>27.2&&az<31.8){ c=texture2D(tWood,p/2.5).rgb*vec3(.86,.74,.62)*(.85+.3*pbHash(vec2(floor(p.y/.14),floor(p.x/3.5)))); j=pbJoint(p,vec2(3.5,.14),.004); acc=0.; }
-    // bridges: planks along the crossing, dark margins drawn by geometry
-    if(az<26.){ vec3 bs=r>.84?vec3(.40,.27,.19):r>.62?vec3(.72,.61,.47):vec3(.64,.52,.39); c=bs*(.74+.5*dot(st,vec3(.333)))*(.92+.16*fract(r*7.)); acc=(1.-smoothstep(.16,.16+pbW(p.y),abs(fract(p.y/5.+.5)-.5)*5.)); }
-    // public galleries: large honed slabs with bronze inlay
-    if(az>44.2&&lv<4.5){ c=vec3(.56,.50,.43)*(.8+.4*dot(texture2D(tStoneB,p/5.).rgb,vec3(.333))); j=pbJoint(p,vec2(2.,2.),.006); acc=0.; }
-    if(lv>4.5&&az>44.){ j=pbJoint(p,vec2(2.,1.),.008); acc=band*.5; }
-    c=mix(c,dark*(.8+.4*r),acc*.85);
-    float wear=lnFbm(vec2(p.x,p.y)*.35+bay*7.+lv*3.);
-    c*=.84+.28*wear; c*=1.-.55*j; pbJ=j;
-    pbRough=mix(.5,.82,wear)-.12*acc;
+    float h=lnHash(vec2(lv,3.7)), h2=lnHash(vec2(lv,8.1)), D=distance(cameraPosition,vWP), far=smoothstep(60.,260.,D);
+    float n1=lnFbm(vec2(p.x+bay*31.,p.y)*.35+lv*3.), n2=lnNoise(vec2(p.x+bay*17.,p.y)*1.7);
+    vec3 cream=vec3(.68,.555,.42), sand=vec3(.51,.375,.255), terra=vec3(.38,.215,.135), umber=vec3(.185,.135,.105), black=vec3(.082,.072,.066), brass=vec3(.33,.20,.10);
+    float wet=0., ro=.62, mt=0., j=0., inlay=0., r=.5; vec3 c; vec2 cell, q, id;
+    #define SLAB(cw,sh) cell=cw; q=p; q.x+=sh*floor(p.y/cell.y); id=floor(q/cell); r=pbHash(mod(id,vec2(140.,97.))+lv*13.); j=pbJoint(q,cell,.008);
+    float band=abs(fract(p.x/7.+.5)-.5)*7.;
+    if(lv>4.5){                                              // roof: pale flags, warm bands
+      SLAB(vec2(2.,1.),.5) c=mix(cream,sand,step(.72,r))*(.80+.30*r); if(az>44.) ro=.6;
+      float bn=1.-smoothstep(.3,.3+pbW(p.x),band); c=mix(c,umber*1.3,bn*.8);
+    } else if(az<26.){                                       // bridges: planks of stone across the way, bronze every 5 m
+      SLAB(vec2(.7,2.5),.0) q=vec2(p.x,p.y+1.1*floor(p.x/.7)); id=floor(q/cell); r=pbHash(id+lv*13.); j=pbJoint(q,cell,.008);
+      c=(r>.82?terra:r>.6?cream:sand)*(.76+.4*fract(r*7.)); inlay=pbLine(abs(fract(p.y/5.+.5)-.5)*5.,.05); ro=.46;
+    } else if(az<27.25){                                     // border
+      SLAB(vec2(1.4,.9),.0) c=black*(.8+.5*r); inlay=pbLine(az-26.5,.03); ro=.44;
+    } else if(az<31.75){
+      if(h<=.5){ vec2 b=vec2(floor(p.x/3.5+pbHash(vec2(floor(p.y/.14),5.))),floor(p.y/.14)); r=pbHash(b);   // planks, one tone each
+        c=texture2D(tWood,vec2(p.x,p.y)/2.5).rgb*vec3(2.1,1.72,1.45)*(.92+.16*r); j=pbJoint(p,vec2(140.,.14),.006); ro=.55; }
+      else { SLAB(vec2(1.,.5),.35) c=mix(sand,cream,fract(r*5.3))*(.66+.42*r); inlay=pbLine(band,.045); ro=.42; }
+    } else if(az<35.4){                                      // setts under and between the planters
+      SLAB(vec2(.25,.25),.0) c=mix(umber,terra*.8,r)*(.7+.6*fract(r*9.)); ro=.7;
+      inlay=pbLine(az-35.3,.06);
+    } else if(az<38.35){                                     // walking lane: big honed slabs, damp in places
+      SLAB(vec2(1.4,.7),.5) c=mix(mix(sand,cream,fract(r*5.3)),terra*1.15,step(.93,r))*(.62+.42*r);
+      wet=smoothstep(.50,.62,n1); ro=mix(.33,.17,wet); inlay=pbLine(band,.05)+pbLine(az-38.25,.05);
+    } else if(az<44.15){                                     // carpets in front of the shops: chevrons, fans or a woven bond
+      if(h2<.36){ float u=p.x/1.; float zig=abs(fract(u*.5)-.5)*2.; vec2 g=vec2(floor(u),(az-38.35)/.5+zig); float w=floor(g.y); r=pbHash(vec2(w,g.x)+lv); float m=mod(w,4.);
+        c=(m<1.?umber:m<2.?sand:m<3.?terra:cream)*(.75+.4*r); j=max(1.-smoothstep(.02,.02+pbW(g.y),min(fract(g.y),1.-fract(g.y))),0.)*.6*step(fwidth(g.y),.5); }
+      else if(h2<.7){ vec2 f=vec2(mod(p.x,5.)-2.5,az-38.35); float rr=length(f)/.2, ring=floor(rr), an=atan(f.x,f.y); vec2 g=vec2(rr,an*max(ring,1.)*.7); r=pbHash(vec2(ring,floor(g.y))+lv);
+        c=mix(umber,mix(sand,cream,r),step(.28,fract(ring*.25+.1)))*(.74+.42*r); j=pbJoint(g,vec2(1.),.05); }
+      else { vec2 g=vec2(p.x,az-38.35)/1.4, i=floor(g), f=fract(g); float s=mod(i.x+i.y,2.); float w=s<.5?f.x:f.y; float k=floor(w*4.); r=pbHash(i*4.+k+lv); c=(s<.5?mix(terra,sand,step(.5,fract(k*.5))):mix(cream,sand,step(.5,fract(k*.5))))*(.72+.42*r); j=pbJoint(vec2(w*1.4,0.1),vec2(.35,9.),.006); }
+      ro=mix(.52,.34,smoothstep(.5,.65,n1)); float bn=pbLine(band,.35); c=mix(c,black*1.5,bn*.85); inlay=pbLine(band-.42,.035);
+    } else {                                                 // galleries: large honed slabs with bronze inlay
+      SLAB(vec2(2.,2.),.0) c=mix(sand,cream,.35+.5*r)*(.70+.3*r); ro=.30; wet=.3; inlay=pbLine(abs(fract(p.y/4.)-.5)*4.,.03); }
+    vec3 st=mix(texture2D(tStone,p/2.5+r*.61).rgb/vec3(.7412,.6021,.4138),texture2D(tStoneB,p.yx/2.5+r*.37).rgb/vec3(.3824,.3242,.2271),step(.5,fract(r*5.))*.7);
+    if(!(h<=.5&&lv<4.5&&az>27.25&&az<31.75)) c*=mix(vec3(1.),st,.55*(1.-far*.6))*(.90+.18*n1);
+    // drifts of fallen leaves and seeds round the planting
+    if(lv<4.5){ float near=smoothstep(3.4,.0,abs(az-33.4))*smoothstep(.42,.75,n1*.55+n2*.55); vec2 g=p/.13, i=floor(g), f=fract(g)-.5; float u=pbHash(i), a=u*6.28; f+=(vec2(fract(u*17.),fract(u*31.))-.5)*.5; f=mat2(cos(a),sin(a),-sin(a),cos(a))*f;
+      float leaf=(1.-smoothstep(.16,.22,length(f*vec2(1.,2.2))))*step(1.-near*.75,fract(u*7.7))*smoothstep(.09,.03,fwidth(p.x)+fwidth(p.y));
+      c=mix(c,mix(vec3(.36,.17,.045),vec3(.20,.19,.055),fract(u*5.)),leaf); ro=mix(ro,.8,leaf); }
+    c*=1.-.55*j; ro=mix(ro,.8,j*.7); c*=1.-.28*wet;
+    inlay=clamp(inlay,0.,1.); c=mix(c,brass,inlay); mt=inlay*.8; ro=mix(ro,.3,inlay);
+    c*=.92; pbGloss=(1.-smoothstep(.14,.6,ro))*step(35.3,az); pbTilt=(vec2(fract(r*13.),fract(r*37.))-.5)*.016+(vec2(n2,n1)-.5)*.02*(1.-wet); pbRough=ro; pbMetal=mt;
     diffuseColor.rgb=c;
   }`,
-  rough: 'roughnessFactor=pbRough;',
-  // light falling from the lamp posts, one every 14 m at |z| = 38.4 (and along the rail between them)
-  emissive: LAMPS,
+  rough: 'roughnessFactor=pbRough; metalnessFactor=pbMetal;',
+  normal: 'normal=normalize(normal+(viewMatrix*vec4(pbTilt.x,0.,pbTilt.y,0.)).xyz);',
+  emissive: LAMPS + /* glsl */`
+  if(pbGloss>.02&&vWP.y>-1.&&vWP.y<450.){ vec3 v=normalize(vWP-cameraPosition); totalEmissiveRadiance+=pbShops(vWP,v,pbRough,pbTilt)*pbGloss*(1.1+1.6*lnArt(vWP)); }
+  { float az=abs(vWP.z), x=abs(fract(vWP.x/3.5)-.5)*3.5; if(vWP.y<450.&&vWP.y>50.) totalEmissiveRadiance+=vec3(1.,.66,.34)*lnArt(vWP)*2.2*(1.-smoothstep(.045,.05+fwidth(az),abs(az-35.55)))*smoothstep(.62,.58,x)*min(1.,.09/max(fwidth(az),1e-4)); }`,
 });
 
 // Canyon floor: lawn, forest soil, gravel paths, stone paving and stream bed from signed distances in aEx.
 const ground = patch(S({ color: 0xffffff, roughness: .95 }), 'pb-ground', {
-  uniforms: texU, vPars: 'attribute vec4 aEx; varying vec4 vEx;', vertex: 'vEx=aEx;', fPars: PATTERN + 'varying vec4 vEx; float pbRough;',
+  uniforms: texU, vPars: 'attribute vec4 aEx; varying vec4 vEx;', vertex: 'vEx=aEx;', fPars: PATTERN + POOLS + SHOPS + 'varying vec4 vEx; float pbRough, pbGloss; vec2 pbTilt;',
   color: /* glsl */`
   {
     vec2 p=pbP(vWP); float n=lnFbm(p*.9), n2=lnNoise(p*.21+vec2(lnHash(vec2(floor((vWP.x+uOriginX+70.)/140.),1.))*9.,0.)), n3=lnNoise(p*6.);
@@ -83,7 +113,7 @@ const ground = patch(S({ color: 0xffffff, roughness: .95 }), 'pb-ground', {
     float r0=pbHash(floor(p/vec2(1.,.5)+vec2(.5*mod(floor(p.y/.5),2.),0.)));
     vec2 q=p; q.x+=.5*mod(floor(p.y/.5),2.); float j=pbJoint(q,vec2(1.,.5),.008);
     float az=abs(p.y);
-    vec3 st=mix(vec3(.55,.49,.41),vec3(.47,.45,.415),r0)*(.72+.5*texture2D(tStoneB,p/2.5+r0).g);
+    vec3 st=mix(vec3(.42,.315,.215),vec3(.56,.455,.34),fract(r0*5.3))*(.60+.36*r0)*(.6+1.1*texture2D(tStoneB,p/2.5+r0).g); if(r0>.92) st*=vec3(.72,.52,.42);
     float bx=1.-smoothstep(.22,.22+pbW(p.x),abs(fract(p.x/7.+.5)-.5)*7.), ln=1.-smoothstep(.25,.25+pbW(p.y),min(abs(az-32.3),abs(az-38.3)));
     st=mix(st,vec3(.20,.185,.165),.85*max(bx*step(32.,az),ln)); st*=(1.-.5*j)*(.84+.3*n2);
     vec3 c=mix(g,so,smoothstep(.0,1.1,bed)*.85);
@@ -96,11 +126,12 @@ const ground = patch(S({ color: 0xffffff, roughness: .95 }), 'pb-ground', {
     c=mix(c,peb*mix(1.,.42,smoothstep(-.7,-.2,wat)),ws);
     float pv=smoothstep(-.01,.01+pbW(vEx.y),pav)*(1.-ws); c=mix(c,st,pv);
     float rim=smoothstep(-.02,.0,pav)*(1.-smoothstep(.28,.3+pbW(vEx.y),pav))*step(az,31.9); c=mix(c,vec3(.24,.22,.195),rim*.8*(1.-ws));
-    pbRough=mix(mix(.95,.6,pv),.25,smoothstep(-.8,-.45,wat));
+    float lane=step(32.5,az)*step(az,38.2)*pv, damp=smoothstep(.48,.62,lnFbm(p*.35+5.)); c*=1.-.25*damp*lane; pbTilt=(vec2(fract(r0*13.),fract(r0*37.))-.5)*.02; pbGloss=lane*(.35+.65*damp);
+    pbRough=mix(mix(.95,mix(.6,mix(.36,.18,damp),lane),pv),.25,smoothstep(-.8,-.45,wat));
     diffuseColor.rgb=c;
   }`,
   rough: 'roughnessFactor=pbRough;',
-  emissive: LAMPS,
+  emissive: LAMPS + 'if(pbGloss>.02) totalEmissiveRadiance+=pbShops(vWP,normalize(vWP-cameraPosition),pbRough,pbTilt)*pbGloss*(1.1+1.6*lnArt(vWP));',
 });
 
 // Boulders and rough steps: triplanar stone, moss on the upper faces near water level.
@@ -113,14 +144,27 @@ const rock = patch(S({ color: 0xffffff, roughness: .9 }), 'pb-rock', {
     c=mix(c,vec3(.12,.16,.06),moss*.5); c*=mix(1.,smoothstep(-.7,.15,vWP.y+f*.25)*.6+.4,low); diffuseColor.rgb=c; }`,
 });
 
-// Undersides of the decks: slats of pale timber on dark felt, in 3.5 m trays.
-const soffit = patch(S({ color: 0xffffff, roughness: .6 }), 'pb-soffit', {
-  uniforms: texU, fPars: PATTERN, color: /* glsl */`
-  { vec2 p=pbP(vWP); vec3 c=texture2D(tWood,p.yx/vec2(2.5,5.)).rgb*vec3(1.05,.80,.57)*(.82+.36*pbHash(vec2(floor(p.x/.175),floor(p.y/3.5))));
-    float s=abs(fract(p.x/.175)-.5)*.175, a=fwidth(p.x), gap=smoothstep(.062,.062+max(a,.004),s)*smoothstep(.3,.06,a);
-    float tray=max(1.-smoothstep(.05,.05+pbW(p.x),abs(fract(p.x/3.5+.5)-.5)*3.5), 1.-smoothstep(.05,.05+pbW(p.y),abs(fract(p.y/3.5+.5)-.5)*3.5));
-    c*=mix(1.,.72,smoothstep(.1,.3,a)); diffuseColor.rgb=mix(c,vec3(.03,.025,.02),max(gap*.85,tray*.8)); }`,
-  emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*lnArt(vWP)*vec3(1.,.76,.5)*.42;',
+// Undersides of decks and bridges: big folded copper sheets with dark seams, some of them slatted timber, on boxes of
+// many depths. A few small warm downlights in groups, more by the lift lobbies.
+const soffit = patch(S({ color: 0xffffff, roughness: .5, metalness: .6 }), 'pb-soffit', {
+  uniforms: texU, fPars: PATTERN + 'float pbRough, pbMetal, pbDown;', color: /* glsl */`
+  { vec3 fn=normalize(cross(dFdx(vWP),dFdy(vWP))); vec3 an=abs(fn); pbDown=smoothstep(.6,.8,an.y); float X=vWP.x+uOriginX;
+    vec2 p=pbDown>.5?vWP.xz:an.x>an.z?vWP.zy:vWP.xy; float lv=floor(vWP.y/100.+.6);
+    vec2 cell=vec2(3.5,1.75), id=floor(p/cell); float r=pbHash(id+lv*7.), zone=pbHash(floor(p/vec2(14.,7.))+lv*3.);
+    float n=lnFbm(vec2(X,p.y)*vec2(.12,.31)+lv), streak=lnNoise(vec2(p.x*.6,p.y*7.));
+    vec3 c=mix(vec3(.40,.245,.155),vec3(.20,.128,.088),smoothstep(.35,.7,n))*(.80+.40*r)*(.88+.24*streak);
+    c=mix(c,vec3(.10,.115,.10),smoothstep(.66,.85,n)*.5); pbMetal=.62; pbRough=.34+.22*n+.08*r;
+    float j=pbJoint(p,cell,.022);
+    if(zone>.66){ float s=abs(fract(p.x/.2)-.5)*.2, a=fwidth(p.x), g=smoothstep(.07,.07+max(a,.004),s)*smoothstep(.25,.05,a);
+      c=texture2D(tWood,p.yx/vec2(2.5,5.)).rgb*vec3(3.4,2.5,1.75)*(.85+.3*pbHash(vec2(floor(p.x/.2),floor(p.y/3.5))))*(1.-.8*g)*mix(1.,.72,smoothstep(.05,.25,a)); pbMetal=0.; pbRough=.62; }
+    c=mix(c,vec3(.02,.016,.013),j*.85); diffuseColor.rgb=c; }`,
+  rough: 'roughnessFactor=pbRough; metalnessFactor=pbMetal;',
+  emissive: /* glsl */`
+  { float art=lnArt(vWP), az=abs(vWP.z), lx=abs(mod(vWP.x+70.,140.)-70.);
+    totalEmissiveRadiance+=diffuseColor.rgb*art*vec3(1.,.78,.56)*.11;
+    if(pbDown>.5){ vec2 c=vec2(3.5,3.5), q=vWP.xz+vec2(1.75,.9), id=floor(q/c), f=(fract(q/c)-.5)*c; float grp=max(step(.84,pbHash(floor(vec2(vWP.x/14.,az/9.))+31.)),step(lx,13.)*step(az,47.));
+      float w=max(fwidth(q.x),fwidth(q.y)), k=(1.-smoothstep(.09,.10+w,length(f)))*min(1.,.03/(w*w+1e-4)+.05);
+      totalEmissiveRadiance+=vec3(1.,.70,.40)*(.05+art)*(k*4.+.16*exp(-dot(f,f)*2.2))*grp*step(.45,pbHash(id)); } }`,
 });
 
 // Painted metal, fabric, rubber, cushions: linear vertex colour, alpha = glow.
@@ -128,13 +172,17 @@ const paint = patch(S({ color: 0xffffff, roughness: .72, vertexColors: true, sid
   emissive: /* glsl */`totalEmissiveRadiance+=diffuseColor.rgb*vColor.a*(.12+lnArt(vWP)*5.);
   if(!gl_FrontFacing||inverseTransformDirection(normal,viewMatrix).y<-.5) totalEmissiveRadiance+=diffuseColor.rgb*uSunColor*.035*lnSkyVis(vWP)*max(uSunDir.y,0.);` });
 
-// Artificial daylight: a luminous membrane, cool white by day, warm and dimmer at night.
-const sail = patch(S({ color: 0xf2f0ea, roughness: .8, side: THREE.DoubleSide }), 'pb-sail', {
-  vPars: 'attribute vec4 aEx; varying vec4 vEx;', vertex: 'vEx=aEx;', fPars: 'varying vec4 vEx;',
-  emissive: /* glsl */`{ vec2 u=vEx.xy; float rib=1.-.38*(1.-smoothstep(.0,.03+fwidth(u.x)*1.5,abs(fract(u.x*6.)-.5)*.33));
-  float body=(.62+.38*(1.-dot(u*2.-1.,u*2.-1.)*.5))*rib;
-  float a=lnArt(vWP); vec3 day=vec3(1.,.955,.87)*1.5, nite=vec3(1.,.78,.53)*1.05; body*=body*mix(1.,.30,smoothstep(-3.,6.,cameraPosition.y-vWP.y));   // the light goes down
-  totalEmissiveRadiance=mix(day,nite,uNight)*body*a*vEx.z; }` });
+// Trailing growth and small shrubs: cards cut from the leaf scans. aEx = (u, v, 0 vine | 1 shrub, light 0..1); the tint
+// decides the hue, the scan only its light and dark.
+const leaf = patch(S({ color: 0xffffff, roughness: .75, vertexColors: true, side: THREE.DoubleSide, alphaTest: .42 }), 'pb-leaf', {
+  uniforms: { tVine: { value: tex('foliage/hanging_vine_rgba.webp', { srgb: true }) }, tShrub: { value: tex('foliage/shrub_card_rgba.webp', { srgb: true }) } },
+  vPars: 'attribute vec4 aEx; varying vec4 vEx; uniform float uTime;', vertex: 'vEx=aEx; { float s=(1.-aEx.w)*step(aEx.z,.5); transformed.x+=sin(uTime*.9+position.z*.7+position.y*.4)*.10*s; transformed.z+=sin(uTime*.7+position.x*.6)*.10*s; }',
+  fPars: 'varying vec4 vEx; uniform sampler2D tVine,tShrub;',
+  color: /* glsl */`{ vec4 t=vEx.z>.5?texture2D(tShrub,vEx.xy):texture2D(tVine,vEx.xy*vec2(1.,1.)); vec2 e=fwidth(vEx.xy)*512.; float mip=max(0.,.5*log2(max(dot(e,e)*.5,1.)));
+    diffuseColor.a=t.a*(1.+mip*mix(.17,.06,vEx.z))-.20*vEx.z*smoothstep(.35,.8,lnNoise(vEx.xy*9.+vWP.xz*.3)); float L=dot(t.rgb,vec3(.3,.6,.1)), k=mix(L/.22,1.,clamp(mip*.12,0.,.45)); k*=.62+.76*lnNoise(vEx.xy*vec2(11.,9.)+floor(vWP.xz*.5));
+    float n=lnNoise(vWP.xz*.9+vWP.y*.7+uOriginX); diffuseColor.rgb*=k*k*.55+k*.45; diffuseColor.rgb*=mix(.42,1.,vEx.w)*(.72+.56*n); }`,
+  normal: 'normal=normalize(vNormal);',
+  emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*vec3(1.1,1.15,.6)*(uSunColor*.012*lnSkyVis(vWP)+lnArt(vWP)*.02);' });
 
 // Falling water. aEx = (metres across, metres fallen, width, seed); two or three layers slide over each other.
 const fall = patch(S({ color: 0xffffff, roughness: .35, transparent: true, depthWrite: false, side: THREE.DoubleSide }), 'pb-fall', {
@@ -183,12 +231,19 @@ const far = patch(S({ color: 0xffffff, roughness: .7, vertexColors: true, side: 
 
 export const MATS = {
   pave: { material: pave, cast: false }, ground: { material: ground, extra: true, cast: false }, soffit: { material: soffit, cast: false },
-  paint: { material: paint, color: true }, rock: { material: rock }, sail: { material: sail, extra: true, cast: false },
+  paint: { material: paint, color: true }, rock: { material: rock }, leaf: { material: leaf, extra: true, color: true, cast: false },
   foam: { material: foam, extra: true, cast: false, order: 5 }, fall: { material: fall, extra: true, cast: false, order: 6 }, mist: { material: mist, extra: true, cast: false, receive: false, order: 7 }, far: { material: far, color: true },
-  concrete: { material: M.concrete, cast: false }, sand: { material: M.sandConcrete }, white: { material: M.whitePanel }, timber: { material: M.timber }, bronze: { material: M.bronze },
+  concrete: { material: M.concrete, cast: false }, sand: { material: M.sandConcrete }, white: { material: M.whitePanel }, timber: { material: M.timber }, bronze: { material: M.bronze }, steel: { material: M.steel },
   dark: { material: M.metalDark, cast: false }, light: { material: M.metalLight }, soil: { material: M.soil, cast: false }, lawn: { material: M.lawn, cast: false },
   glass: { material: M.glassRail, cast: false, order: 4 }, lamp: { material: M.lamp, cast: false }, water: { material: M.water, cast: false },
 };
 /** Colours standing in for each material at a distance: packed linear rgb and glow. Missing names are not drawn. */
 const F = (hex, g = 0) => { const f = c => { c /= 255; return Math.round(255 * (c < .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)); }; return (f(hex >> 16) | f(hex >> 8 & 255) << 8 | f(hex & 255) << 16 | Math.round(g * 255) << 24) >>> 0; };
-export const FAR = { pave: F(0xb9ad9a), ground: F(0x4f5a35), soffit: F(0xa67c52, .12), paint: F(0xffffff), concrete: F(0xaaa396), sand: F(0xbca98c), white: F(0xd6d3cc), timber: F(0xa67c52), bronze: F(0x7a5638), dark: F(0x35363a), light: F(0x9ea4aa), soil: F(0x3e4a2a), lawn: F(0x4d6b34), rock: F(0x7d7568), lamp: F(0xffd9a0, 1), water: F(0x1d4a52), sail: F(0xf4f1ea, .8), fall: 'keep' };
+const COLOURS = { concrete: F(0x9d9588), sand: F(0xb09a7a), white: F(0xc9c4ba), steel: F(0x98a2ac), timber: F(0x8a6444), bronze: F(0x6e4a30), dark: F(0x26272a), light: F(0x8e9499), soil: F(0x2c2a1c), lamp: F(0xffb46c, 1) };
+// from 600 m on one material draws everything
+export const FAR = { ...COLOURS, to: 'far', pave: F(0xa08a6c), ground: F(0x4a5438), soffit: F(0x6e4630), paint: F(0xffffff), lawn: F(0x4d6b34), rock: F(0x7d7568), water: F(0x1d4a52), leaf: F(0x4a5834), fall: 'keep' };
+const keep = names => Object.fromEntries(names.split(' ').map(n => [n, 'keep']));
+/** Neighbouring bays: the big surfaces keep their materials, small things share the painted one */
+export const LITE = { ...COLOURS, to: 'paint', paint: 1, ...keep('pave ground soffit concrete bronze leaf fall water') };
+/** Furniture layers */
+export const NEAR = { ...COLOURS, to: 'paint', paint: 1, ...keep('pave ground rock water glass timber bronze leaf') };

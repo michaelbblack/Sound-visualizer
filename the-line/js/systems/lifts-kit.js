@@ -30,11 +30,12 @@ export function profile(d, vmax, amax, jmax) {
 export const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /* ---------- finishes: [r, g, b, roughness, metalness, glow, pattern] (linear colour) ---------- */
-// pattern 1: ribs along local y, 2: ribs along x, 3: brushed, 4: terrazzo, 5: slats along x, 6: tread, 7: matt interior
+// pattern 1: ribs along local y, 2: ribs along x, 3: brushed, 4: terrazzo, 5: slats along x, 6: tread, 7: matt interior, 8: cladding panels along x
 export const F = {
   steel: [.52, .57, .62, .34, .9, 0, 3], steelDark: [.10, .115, .13, .42, .8, 0, 3], black: [.025, .027, .03, .5, .4, 0, 0],
   bronze: [.31, .205, .13, .38, .9, 0, 3], bronzeDark: [.14, .092, .062, .4, .85, 0, 3], white: [.78, .77, .74, .5, 0, 0, 0],
   stone: [.60, .55, .47, .45, 0, 0, 4], timber: [.42, .25, .135, .55, 0, 0, 5], rubber: [.05, .052, .056, .85, 0, 0, 6], seat: [.10, .145, .15, .8, 0, 0, 0], cushion: [.52, .40, .27, .85, 0, 0, 0],
+  steelPanel: [.44, .48, .53, .36, .85, 0, 8], copper: [.255, .165, .108, .46, .75, 0, 8],
   coilY: [.33, .19, .11, .4, .85, 0, 1], coilX: [.33, .19, .11, .4, .85, 0, 2], concrete: [.42, .39, .34, .85, 0, 0, 0],
   lamp: [1, .74, .47, .6, 0, 5, 0], cool: [.80, .90, 1, .6, 0, 4, 0], soft: [1, .80, .58, .6, 0, 1.6, 0], green: [.12, 1, .42, .5, 0, 5, 0], amber: [1, .42, .06, .5, 0, 5, 0],
 };
@@ -76,7 +77,7 @@ export class Geo {
     if (caps) for (let k = 1; k < n - 1; k++) { const t = pts[0], q = pts[k], r = pts[k + 1]; this.quad(P(...t, b), P(...q, b), P(...r, b), P(...r, b), f); this.quad(P(...t, a), P(...r, a), P(...q, a), P(...q, a), f); }
     return this;
   }
-  rod(axis, a, b, u, v, r, f = this.fin, n = 8) { return this.prism(Array.from({ length: n }, (_, k) => { const t = (k + .5) / n * 2 * Math.PI; return [u + r * Math.cos(t), v + r * Math.sin(t)]; }), axis, a, b, f); }
+  rod(axis, a, b, u, v, r, f = this.fin, n = 8, caps = true) { return this.prism(Array.from({ length: n }, (_, k) => { const t = (k + .5) / n * 2 * Math.PI; return [u + r * Math.cos(t), v + r * Math.sin(t)]; }), axis, a, b, f, caps); }
   /** beam of square section between two points, s = half width */
   bar(p, q, s, f = this.fin) {
     const d = new THREE.Vector3(q[0] - p[0], q[1] - p[1], q[2] - p[2]).normalize(), up = Math.abs(d.y) > .95 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
@@ -107,12 +108,15 @@ export function materials() {
       else if(P>2.5&&P<3.5) t=.9+.2*lnNoise(vec2(vLP.x*3.+vLP.z*3.,vLP.y*.7));
       else if(P>3.5&&P<4.5){ float c=lnNoise(vLP.xz*70.),d=lnNoise(vLP.xz*33.+9.); t=.86+.22*c; t*=mix(1.,.62,smoothstep(.70,.78,d)*clamp(1.-fwidth(vLP.x)*40.,0.,1.)); }
       else if(P>4.5&&P<5.5){ float k=floor(vLP.z*8.); t=(.78+.4*lnHash(vec2(k,3.)))*(.88+.24*lnNoise(vec2(vLP.x*2.+k*7.,vLP.z*60.))); t*=mix(1.,.3,ktLine(vLP.z*8.,.05)); }
+      else if(P>7.5){ float c=floor(vLP.x/2.5), h=lnHash(vec2(c,floor(vLP.y/100.)+sign(vLP.z)*3.)), hy=fract(vLP.y*2.3+h);   // cassettes with staggered, incised joints
+        t=(.80+.34*h)*(.90+.2*lnNoise(vec2(vLP.x*.8,vLP.z*9.+vLP.y*7.)))*mix(1.,.86+.28*lnNoise(vLP.xz*vec2(.35,1.7)+h),.8);
+        t*=mix(1.,.45,max(ktLine(vLP.x/2.5,.004),ktLine(vLP.x/2.5+.31+.4*h,.003)*step(.45,h))); }
       else if(P>5.5&&P<6.5) t=mix(1.,1.7,ktLine(vLP.x*18.,.18));
       diffuseColor.rgb*=t; }`,
     rough: 'roughnessFactor=vM.x; metalnessFactor=vM.y;', emissive: 'totalEmissiveRadiance=diffuse.r*vColor.rgb*vM.z;', final: UNDER };
   const kit = patch(new THREE.MeshStandardMaterial({ vertexColors: true }), 'lifts-kit', kitPars);
   const base = kit.onBeforeCompile;        // linings inside a vehicle must not mirror the canyon
-  kit.onBeforeCompile = sh => { base(sh); sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n if(vM.w>6.5){ material.specularColor*=0.; material.specularF90=0.; }'); };
+  kit.onBeforeCompile = sh => { base(sh); sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n if(vM.w>6.5&&vM.w<7.5){ material.specularColor*=0.; material.specularF90=0.; }'); };
 
   const alb = tex('textures/concrete_light_albedo.webp', { srgb: true }), nor = tex('textures/concrete_light_normal.webp');
   // In-situ concrete cast against 200 mm boards in 4 m lifts, with tie holes and rain streaks

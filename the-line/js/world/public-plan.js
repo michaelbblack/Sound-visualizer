@@ -20,6 +20,9 @@ export const KERB_H = .5, SOIL_H = .44, ROOF_KERB_H = .3;
 /** Clear walking lanes, |z| ranges free of furniture for the whole 140 m. */
 export const LANES = { floor: [32.6, 38], deck: [35.6, 38], roof: [42.6, 45.4], roofEdge: [91, 95.2], rail: [26.4, 28.6] };
 
+/** |z| of the roof's low lamp posts (every 14 m, x = 7 mod 14) and bollards (every 7 m, x = 3.5 mod 7). */
+export const ROOF_POSTS = [46, 90.6], ROOF_BOLLARDS = [32.5, 42.3, 65.5];
+
 /** The stream on the canyon floor: centre line z and half width at x. */
 const streamCoef = memo(v => { const r = rng(v, 901); return [r.range(-1.6, 1.6), r.range(-1, 1), r.range(.2, .8)]; });
 export function streamAt(v, x) {

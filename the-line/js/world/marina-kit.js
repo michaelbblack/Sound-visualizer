@@ -48,7 +48,7 @@ export function addMeshes(group, list) {
 }
 
 /* ---------- pixel cuboids ---------- */
-export const K = { STEEL: 0, DARK: 1, BRONZE: 2, GLASS: 3, ROOM: 4, GREEN: 5, STONE: 6, TERRA: 7, PALE: 8 };
+export const K = { STEEL: 0, DARK: 1, BRONZE: 2, GLASS: 3, ROOM: 4, GREEN: 5, STONE: 6, TERRA: 7, PALE: 8, RUST: 9, VITRINE: 10 };
 /** List of axis-aligned cuboids drawn in one instanced call. k: kind, seed, p: share of windows. */
 export class Pix {
   constructor() { this.a = []; }
@@ -95,7 +95,7 @@ const PIX_COLOR = /* glsl */`
   q+=s*.5; float sd=vColor.y+dot(vPN,vec3(.13,.29,.41)); int kd=int(vColor.x+.5); float pp=vColor.z;
   float px=max(length(dFdx(q)),length(dFdy(q))); vec2 e2=min(q,s-q); float e=min(e2.x,e2.y);
   mrW=px; vec3 V=normalize(vWP-cameraPosition), rv=vec3(dot(V,T),dot(V,B),-dot(V,vPN));
-  float art=lnArt(vWP), li=.20+.55*art; float h1=fract(sd*17.31), h2=fract(sd*43.7);
+  float art=max(lnArt(vWP),uNight*.9), li=.20+.55*art; float h1=fract(sd*17.31), h2=fract(sd*43.7);
   vec3 c; pxE=vec3(0.); pxN=vec3(0.); pxM=0.; pxR=.6;
   if(an.y>.5 && vPN.y<0.){                                     // undersides: boards and light strips
     c=mix(vec3(.30,.17,.09),vec3(.22,.21,.2),step(.62,h1))*(.75+.4*lnHash(floor(vec2(q.x/.3,sd*9.)))); if(kd==8) c=vec3(.42,.47,.53);
@@ -109,10 +109,14 @@ const PIX_COLOR = /* glsl */`
     float mul=max(mrWall(abs(fract(q.x/1.5+.5)-.5)*1.5,.045,px),mrWall(min(f.y,4.-f.y),.22,px));
     c=vec3(.02,.028,.03); pxR=.06; pxM=0.; pxE=rm*(on*li*.75+.06); pxE*=1.-mul; c=mix(c,vec3(.07,.075,.08),mul); pxR=mix(pxR,.4,mul);
     vec2 pt=vec2(lnHash(floor(q/vec2(1.5,4.))+sd),lnHash(floor(q/vec2(1.5,4.))+sd+5.))-.5; pxN=(T*pt.x+B*pt.y)*.018;
+  } else if(kd==10){                                          // vitrine: a glazed box, every floor lit, pale slab edges
+    vec2 cs=vec2(3.5,5.), id=floor(q/cs), f=q-id*cs; float hh=lnHash(id+sd*31.); vec3 rm=mrRoom(f,cs,8.,rv,hh);
+    float mul=max(mrWall(min(f.x,3.5-f.x),.05,px),mrWall(min(f.y,5.-f.y),.26,px)); mul=max(mul,mrWall(e,.35,px));
+    c=mix(vec3(.03,.035,.035),vec3(.30,.24,.20),mul); pxR=mix(.06,.45,mul); pxM=mul*.4; pxE=rm*(.14+.62*art+.4*uNight)*step(.28,hh)*(.35+.8*hh)*(1.-mul); pxE+=vec3(1.,.8,.58)*mrWall(abs(f.y-4.55),.07,px)*(.25+1.2*art);
   } else if(kd==4){                                           // one big glowing double-height room
     float fr=smoothstep(.5+px,.5-px,e); vec2 cs=vec2(s.x-1.,min(8.,s.y-1.)); vec2 f=q-.5; float fl=floor(f.y/cs.y); f.y-=fl*cs.y; f=clamp(f,vec2(0.),cs);
     vec3 rm=mrRoom(f,cs,9.,rv,fract(sd*5.7+fl*.37)); fr=max(fr,mrWall(min(f.y,cs.y-f.y),.18,px));
-    pxE=rm*(.30+.55*art)*(1.-fr); c=mix(vec3(.02),vec3(.17,.10,.06),fr); pxR=mix(.07,.4,fr); pxM=fr*.7;
+    pxE=rm*(.30+.55*art+.5*(1.-lnInside(vWP)))*(1.-fr); c=mix(vec3(.02),vec3(.17,.10,.06),fr); pxR=mix(.07,.4,fr); pxM=fr*.7;
   } else if(kd==5){                                           // living wall
     vec2 w=vec2(q.x,q.y*.7)+sd*50.; float n=lnFbm(w*.9), n2=lnNoise(w*.13), n3=lnNoise(w*5.); c=mix(vec3(.022,.045,.012),vec3(.13,.19,.045),n*1.2*n3+.15*n3);
     c=mix(c,vec3(.32,.17,.03)*(.35+n*n3*1.6),smoothstep(.62,.8,n2)*.8); c=mix(c,vec3(.30,.05,.13)*(.35+n*n3*1.6),smoothstep(.70,.82,lnNoise(w*.11+31.))*.85);
@@ -121,23 +125,24 @@ const PIX_COLOR = /* glsl */`
     vec3 base; float grain=lnNoise(vec2(q.x*9.,q.y*.35)+sd*70.), stain=lnFbm(vec2(q.x*.8,q.y*.12)+sd*33.);
     float mz=1.;
     if(kd==0){ base=mix(vec3(.40,.47,.54),vec3(.60,.63,.66),h1); pxM=.82; pxR=.34; }
-    else if(kd==1){ base=mix(vec3(.085,.105,.13),vec3(.19,.21,.235),h1); pxM=.72; pxR=.38; }
+    else if(kd==1){ base=mix(vec3(.085,.105,.13),vec3(.19,.21,.235),h1)*mix(1.,.30,smoothstep(20.,-45.,vWP.x+uOriginX)); pxM=.6; pxR=.42; }
     else if(kd==2){ base=mix(vec3(.30,.155,.075),vec3(.44,.27,.145),h1); base=mix(base,vec3(.16,.13,.11),smoothstep(.45,.75,stain)*.7); pxM=.78; pxR=.42; }
     else if(kd==6){ base=mix(vec3(.66,.61,.53),vec3(.77,.75,.70),h1); pxR=.75; mz=0.; }
     else if(kd==7){ base=mix(vec3(.36,.19,.10),vec3(.50,.31,.18),h1)*(.8+.35*lnHash(vec2(floor((s.x>s.y?q.y:q.x)/.35),sd*77.))); pxR=.62; mz=0.; }
-    else { base=mix(vec3(.36,.46,.58),vec3(.56,.65,.74),h1); pxM=.68; pxR=.30; }
+    else if(kd==9){ base=mix(vec3(.33,.165,.088),vec3(.47,.26,.145),h1); base=mix(base,vec3(.15,.085,.055),smoothstep(.42,.72,stain)*.65); base*=.9+.22*lnNoise(q*vec2(.09,.03)+sd*9.); pxM=.35; pxR=.52; mz=0.; }
+    else { base=mix(vec3(.17,.29,.43),vec3(.34,.48,.62),h1); pxM=.55; pxR=.40; mz=0.; }
     // cladding panels
-    vec2 ps=kd==8?vec2(5.,8.):vec2(2.5,4.)*(h2<.4?vec2(1.,.5):vec2(1.)); vec2 pi=floor(q/ps), pf=q-pi*ps; float ph=lnHash(pi+sd*19.);
-    float jt=mrWall(min(min(pf.x,ps.x-pf.x),min(pf.y,ps.y-pf.y)),.03,px);
-    base*=.86+.28*ph; pxR+=(ph-.5)*.16+(grain-.5)*.08; pxN=(T*(ph-.5)+B*(lnHash(pi+3.+sd)-.5))*.035*pxM;
-    float m=mz*(kd==8?.35:1.)*mrMaze(q/1.25,floor(sd*97.),.055,px/1.25)*step(.3,e);
-    float gr=max(jt,m); base*=1.-.72*gr; pxR=mix(pxR,.8,gr); base*=.82+.3*stain; 
+    bool plate=kd==8||kd==9; vec2 ps=plate?vec2(10.,24.):vec2(2.5,4.)*(h2<.4?vec2(1.,.5):vec2(1.)); vec2 pi=floor(q/ps), pf=q-pi*ps; float ph=lnHash(pi+sd*19.);
+    float jt=mrWall(min(min(pf.x,ps.x-pf.x),min(pf.y,ps.y-pf.y)),.03,px)*(plate?.7:1.);
+    base*=plate?.97+.06*ph:.86+.28*ph; pxR+=(ph-.5)*(plate?.03:.16)+(grain-.5)*.08; pxN=(T*(ph-.5)+B*(lnHash(pi+3.+sd)-.5))*(plate?.006:.035)*pxM;
+    float m=mz<.5?0.:mrMaze(q/1.25,floor(sd*97.),.055,px/1.25)*step(.3,e); if(kd==1&&min(s.x,s.y)>6.) m=max(m,.8*mrMaze(q/vec2(3.75,6.25),floor(sd*31.),.05,px/5.)*step(.3,e));
+    float gr=max(jt,m); base*=1.-.72*gr; pxR=mix(pxR,.8,gr); base*=kd==8?.95+.08*stain:.82+.3*stain; 
     base*=mix(1.18,1.,smoothstep(.05,.16+px,e));              // worn bright arris
     c=base;
     // punched windows on the 4 m floors
     vec2 cs=vec2(3.,4.), id=floor(q/cs), f=q-id*cs; float hw=lnHash(id+sd*23.);
     float run=lnHash(vec2(floor(id.x/4.),id.y)+sd*11.); 
-    if(kd!=8&&s.x>2.9&&s.y>3.9&&(id.x+1.)*3.<=s.x+.01&&(id.y+1.)*4.<=s.y+.01&&(run<pp||hw<pp*.35)){
+    if(!plate&&s.x>2.9&&s.y>3.9&&(id.x+1.)*3.<=s.x+.01&&(id.y+1.)*4.<=s.y+.01&&(run<pp||hw<pp*.35)){
       vec2 o=vec2(run<pp?.12:.6,.75), sz=vec2(3.-2.*o.x,run<pp?2.35:2.2); vec2 g=f-o; vec2 d2=min(g,sz-g); float in1=smoothstep(-px*.5,px*.5,min(d2.x,d2.y));
       float on=step(lnHash(id*1.7+sd*3.),.45+.1*uNight); vec3 rm=mrRoom(clamp(g,vec2(0.),sz),sz,5.,rv,hw)*(on*li*.8+.05);
       c=mix(c,vec3(.02,.025,.03),in1); pxR=mix(pxR,.07,in1); pxM*=1.-in1; pxE=rm*in1; pxN*=1.-in1; }
@@ -165,6 +170,8 @@ const leafPatch = key => ({
   vertex: `vLY=position.y; { vec4 w=instanceMatrix*vec4(0.,0.,0.,1.); float a=uTime*1.7+w.x*.31+w.z*.27; transformed.x+=sin(a+position.y*.6)*.05*(1.+length(uWind.xz)*.05); }`,
   color: 'diffuseColor.rgb*=.55+.45*smoothstep(-1.,1.2,vLY);',
   fPars: 'varying float vLY;', normal: 'normal=normalize(vNormal);',
+  // sun coming through the leaves towards the eye
+  emissive: '{ vec3 V=normalize(vWP-cameraPosition); totalEmissiveRadiance+=diffuseColor.rgb*vec3(1.15,1.05,.45)*uSunColor*lnGlassSun(vWP)*lnSunShadow(vWP,vec3(0.,1.,0.))*.30*pow(max(dot(V,uSunDir),0.),2.); totalEmissiveRadiance+=diffuseColor.rgb*(uSkyAmb*.14+lnArt(vWP)*vec3(.06,.05,.03)); }',
 });
 const mkLeaf = (map, key) => { const m = patch(new THREE.MeshStandardMaterial({ map, alphaTest: .42, side: THREE.DoubleSide, roughness: .85 }), key, leafPatch(key)); const old = m.onBeforeCompile; m.onBeforeCompile = sh => { old(sh); sh.vertexShader = 'uniform float uTime; uniform vec3 uWind;\n' + sh.vertexShader; }; return m; };
 export const bushMat = mkLeaf(shrubTex, 'marina-bush'), vineMat = mkLeaf(vineTex, 'marina-vine');
@@ -174,11 +181,11 @@ function quads(list) {              // list of {c, u, v, n[4 normals]?}
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2)); g.setIndex(I); g.userData.shared = true; return g;
 }
 // a rounded clump of leaf cards, radius about 1
-const bushGeo = (() => { const L = []; for (let i = 0; i < 15; i++) { const y = 1 - (i + .5) / 15 * 1.7, r = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996, n = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r); const u = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), v = new THREE.Vector3().crossVectors(n, u).normalize(); u.addScaledVector(n, .5 * Math.sin(i * 5)).normalize(); L.push({ c: n.clone().multiplyScalar(.55), u: u.multiplyScalar(.62), v: v.multiplyScalar(.62) }); } return quads(L); })();
+const mkBush = (count, k) => { const L = []; for (let i = 0; i < count; i++) { const y = 1 - (i + .5) / count * 1.7, r = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996, n = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r); const u = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), v = new THREE.Vector3().crossVectors(n, u).normalize(); u.addScaledVector(n, .5 * Math.sin(i * 5)).normalize(); L.push({ c: n.clone().multiplyScalar(.55), u: u.multiplyScalar(k), v: v.multiplyScalar(k) }); } return quads(L); }, bushGeo = mkBush(15, .62), bushFar = mkBush(7, .86);
 const vineGeo = (() => { const L = []; for (let i = 0; i < 3; i++) { const x = (i - 1) * .75; L.push({ c: new THREE.Vector3(x, -1, .12 + .16 * (i & 1)), u: new THREE.Vector3(.5, 0, .1 * (i - 1)), v: new THREE.Vector3(0, 1 - .16 * (i % 2), .04), n: new THREE.Vector3(.2 * (i - 1), .45, .87).normalize() }); } return quads(L); })();
 const trunkGeo = new THREE.CylinderGeometry(.6, 1, 1, 6, 1); trunkGeo.translate(0, .5, 0); trunkGeo.userData.shared = true;
 export const barkMat = new THREE.MeshStandardMaterial({ color: 0x5b4a3a, roughness: .95 });
-const TINT = { green: [[.62, .8, .4], [.5, .72, .36], [.75, .85, .42], [.42, .62, .33]], amber: [[1.5, .95, .3], [1.3, .8, .25]], magenta: [[1.7, .35, .75], [1.5, .3, .5]], white: [[1.5, 1.45, 1.3]] };
+const TINT = { green: [[.62, .8, .4], [.5, .72, .36], [.75, .85, .42], [.42, .62, .33]], olive: [[.62, .62, .24], [.8, .7, .26], [.55, .62, .26], [.95, .72, .24]], deep: [[.34, .5, .24], [.42, .56, .26], [.30, .42, .22]], lime: [[.75, 1.1, .3], [.95, 1.2, .3], [.6, .9, .32]], amber: [[1.35, .82, .25], [1.15, .72, .22]], magenta: [[1.7, .35, .75], [1.5, .3, .5]], white: [[1.5, 1.45, 1.3]] };
 /** Planting made of leaf clumps, trailing vines and small trees. */
 export class Plants {
   constructor(r) { this.r = r; this.b = []; this.v = []; this.t = []; }
@@ -191,10 +198,11 @@ export class Plants {
     for (let i = 0; i < n; i++) { const a = i * 2.4 + r(), q = cr * r.range(.25, .85), s = cr * r.range(.5, .75); this.b.push([x + Math.cos(a) * q, y + h * r.range(.52, .9), z + Math.sin(a) * q, s, s * .75, s, r() * 6.28, c.map(v => v * r.range(.8, 1.15))]); }
     return this;
   }
-  meshes(dx = 0, opt = {}) {
+  /** light: fewer, larger leaf cards, for plants seen from a distance. */
+  meshes(dx = 0, opt = {}, light = false) {
     const pack = (a, geometry, material, o = {}) => { if (!a.length) return; const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), s = new THREE.Vector3(), matrices = new Float32Array(16 * a.length), colors = new Float32Array(3 * a.length);
       a.forEach((e, i) => { m.compose(p.set(e[0] - dx, e[1], e[2]), q.setFromAxisAngle(up, e[6]), s.set(e[3], e[4], e[5])).toArray(matrices, i * 16); colors.set(e[7], i * 3); }); out.push({ geometry, material, matrices, colors, ...o, ...opt }); };
-    const out = []; pack(this.b, bushGeo, bushMat); pack(this.v, vineGeo, vineMat, { cast: false }); pack(this.t, trunkGeo, barkMat); return out;
+    const out = []; pack(this.b, light ? bushFar : bushGeo, bushMat); pack(this.v, vineGeo, vineMat, { cast: false }); pack(this.t, trunkGeo, barkMat); return out;
   }
 }
 /** Rows of rectangles for the walker, in absolute X. */

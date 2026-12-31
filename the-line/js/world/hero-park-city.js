@@ -7,12 +7,13 @@ const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
 const stream = a => 3.2 * Math.sin(a * .045) + 1.8 * Math.sin(a * .11 + 1), path = (a, s) => s * (17.5 + 2.6 * Math.sin(a * .06 + s)), edge = a => sm(0, 12, a + 70) * sm(0, 12, 350 - a);
 /** Canyon floor relief; flat paving beyond |z| = 32 and at the ends of the district. */
 export function floorHeight(a, z) { const d = Math.abs(z - stream(a)), w = Math.abs(z); return edge(a) * (-.9 * sm(3.6, 1.6, d) + (.55 + .5 * Math.sin(a * .13 + z * .2)) * sm(4, 9, d) * sm(31, 25, w) * sm(1.6, 4, Math.min(Math.abs(z - path(a, 1)), Math.abs(z - path(a, -1)))) ) + .02; }
-const rocks = [1, 2, 3].map(n => { let g = null; return () => g ??= boulder(n, 9); });
+const rocks = [1, 2, 3].map(n => { let g = null; return () => g ??= boulder(n, 3); });
 export function floorBay(S, core, i) {
+  S.level(0);
   const a0 = core - 70, a1 = core + 70, r = rng(i, 71), lod = S.lod;
   if (lod > 2) { S.box(K.DECK, a0, a1, -.6, 0, -44, 44, { mask: 4 }); return; }
   S.floor(a0, a1, 31, 50, 0); S.floor(a0, a1, -50, -31, 0); S.box({ t: K.PAVE, s: K.STONE }, a0, a1, -1, .03, 31.5, 97, { mask: 4 }); S.box({ t: K.PAVE, s: K.STONE }, a0, a1, -1, .03, -97, -31.5, { mask: 4 });
-  S.mesh(sheet(a0, a1, -31.6, 31.6, lod > 1 ? 7 : lod ? 2.4 : 1.2, floorHeight, (a, z) => [Math.max(sm(1.9, 1.2, Math.abs(z - path(a, 1))), sm(1.9, 1.2, Math.abs(z - path(a, -1)))), .8 * sm(2.5, 6, Math.abs(Math.abs(z) - 17.5)), 0, 0]), MT.ground, { cast: false });
+  S.mesh(sheet(a0, a1, -31.6, 31.6, lod > 1 ? 7 : lod ? 3.5 : 2, floorHeight, (a, z) => [Math.max(sm(1.9, 1.2, Math.abs(z - path(a, 1))), sm(1.9, 1.2, Math.abs(z - path(a, -1)))), .8 * sm(2.5, 6, Math.abs(Math.abs(z) - 17.5)), 0, 0]), MT.ground, { cast: false });
   S.mesh(sheet(a0, a1, -10, 10, 5, () => -.33, () => [0, 0, 0, 0], (a, z) => Math.abs(z - stream(a)) > 6), MT.water, { cast: false });
   const clear = (a, z) => Math.abs(z - stream(a)) > 3 && Math.min(Math.abs(z - path(a, 1)), Math.abs(z - path(a, -1))) > 2 && !(Math.abs(a - core) < 12 && Math.abs(z) > 30);
   for (let n = 0; n < 34; n++) { const a = r.range(a0, a1), z = r.range(-29, 29); if (clear(a, z)) S.plant(r.pick(['forest~', 'forest~', 'ash~', 'pine~']), a, floorHeight(a, z) - .1, z, r.range(.75, 1.25), r() * 6); }
@@ -21,6 +22,7 @@ export function floorBay(S, core, i) {
   for (let n = 0; n < 26; n++) { const a = r.range(a0, a1), z = stream(a) + r.range(-1, 1) * 5; const s = r.range(.4, 1.5), q = r.int(0, 2); S.rock('s' + q, rocks[q](), a, floorHeight(a, z), z, s * 1.2, s * .8, s, r() * 6); }
 }
 export function roofBay(S, core, i) {
+  S.level(5);
   const a0 = core - 70, a1 = core + 70, r = rng(i, 72), y = 500, lod = S.lod;
   if (lod < 3) for (const s of [-1, 1]) {
     const H = (a, z) => { const w = Math.abs(z); return y + .06 + (.5 + 1.1 * Math.sin(a * .06 + s) ** 2) * sm(47, 56, w) * sm(93, 82, w) * sm(a0, a0 + 10, a) * sm(a1, a1 - 10, a) * sm(9, 16, Math.abs(a - core)); };
@@ -34,6 +36,7 @@ export function roofBay(S, core, i) {
 }
 export function bridgesOf(S, core, bridges, i) {
   const r = rng(i, 73); for (const b of bridges) {
+    S.level(b.level);
     const y = 100 * b.level, a0 = core + b.x - b.w / 2, a1 = a0 + b.w; S.floor(a0, a1, -26.5, 26.5, y);
     S.box({ t: K.PAVE, b: K.SOFFIT, s: K.PALE }, a0, a1, y - 1.1, y, -26, 26); if (S.lod > 2) continue;
     S.box(K.RUST, a0 + b.w * .2, a1 - b.w * .2, y - 2.6, y - 1.1, -26, 26, { mask: 59 });

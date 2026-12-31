@@ -52,11 +52,12 @@ export function createPipeline(renderer, scene, camera, q) {
   const volM = mat(GLSL + /* glsl */`varying vec2 vUv; ${depthGLSL} uniform mat4 uCW; uniform float uFrame;
     void main(){ vec3 P=vpos(vUv); float D=length(P); vec3 rd=normalize(mat3(uCW)*(P/D)), ro=cameraPosition; D=min(D,1500.);
       if(rd.y>0.) D=min(D,max(500.-ro.y,0.)/rd.y); float j=lnIGN(gl_FragCoord.xy+uFrame), mu=dot(rd,uSunDir), t0=0.; vec3 s=vec3(0.);
-      float g=.72, ph=.045+.62*(1.-g*g)/(12.566*pow(1.+g*g-2.*g*mu,1.5));
+      float g=.55, ph=.045+.62*(1.-g*g)/(12.566*pow(1.+g*g-2.*g*mu,1.5));
       for(int i=0;i<STEPS;i++){ float f=(float(i)+1.)/float(STEPS); float t1=D*f*f, dt=t1-t0, t=t0+dt*j; vec3 p=ro+rd*t; t0=t1; float I=lnInside(p); if(I<.01) continue;
         float b=(1./1500.+1./700.*exp(-max(p.y,0.)/26.)+uDust*uDust/260.)*(.75+.5*lnNoise(vec2(p.x*.021+uTime*.03,p.y*.03+p.z*.02)));
         float v=lnSunTap(p); if(v>0.) s+=v*lnGlassSun(p)*b*dt*exp(-t*(1./1300.+uDust*uDust/300.))*I; }
-      gl_FragColor=vec4(s*uSunColor*ph*3.6,1.); }`, { ...U, ...D, uCW, uFrame: { value: 0 } }, { STEPS: q.name === 'high' ? 28 : 16 });
+      vec3 sc=mix(uSunColor,vec3(dot(uSunColor,vec3(.3,.6,.1))),.40*smoothstep(.40,.12,uSunDir.y)); // looking straight into a low sun the raw phase function would white out the frame; the eye and a print hold it back
+      gl_FragColor=vec4(s*sc*ph*mix(4.6,.42,smoothstep(.2,.9,mu)*smoothstep(.70,.30,uSunDir.y)),1.); }`, { ...U, ...D, uCW, uFrame: { value: 0 } }, { STEPS: q.name === 'high' ? 28 : 16 });
 
   const blur = mat(/* glsl */`varying vec2 vUv; ${depthGLSL} uniform sampler2D t; uniform vec2 uD;
     void main(){ float z=vpos(vUv).z,w=0.; vec3 s=vec3(0.); for(int i=-RAD;i<=RAD;i++){ vec2 u=vUv+uD*float(i); float k=exp(-float(i*i)/float(RAD*RAD)*1.6)*exp(-abs(vpos(u).z-z)/(.02*-z+.05)); s+=texture2D(t,u).rgb*k; w+=k; } gl_FragColor=vec4(s/max(w,1e-4),1.); }`, { ...D, t: { value: null }, uD: v2() }, { RAD: 3 });
@@ -79,13 +80,13 @@ export function createPipeline(renderer, scene, camera, q) {
 
   // The eye: log-average brightness, centre weighted, followed over a second or so.
   // It adapts most of the way, not all: a dim place still looks dimmer than a bright one.
-  const expM = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tPrev; uniform float uK,uGiven,uAuto,uNight;
+  const expM = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tPrev; uniform float uK,uGiven,uAuto,uNight,uInside;
     void main(){ float s=0.,w=0.; for(int y=0;y<9;y++)for(int x=0;x<16;x++){ vec2 u=(vec2(float(x),float(y))+.5)/vec2(16.,9.), d=(u-vec2(.5,.45))*vec2(1.3,1.5); float k=exp(-dot(d,d)*2.2);
         float l=dot(texture2D(t,u).rgb,vec3(.2126,.7152,.0722)); s+=log(clamp(l,.0015,6.))*k; w+=k; }
-      float L=exp(s/w), e=clamp(KEY*pow(L,-.50),.09,14.)*(1.-.30*uNight); e=exp(mix(log(max(uGiven,1e-3)),log(e),uAuto));
-      float p=texture2D(tPrev,vec2(.5)).r; gl_FragColor=vec4(vec3(p>0.?exp(mix(log(p),log(e),e<p?min(1.,uK*1.7):uK)):e),1.); }`, { t: { value: null }, tPrev: { value: null }, uK: { value: 1 }, uGiven: { value: .4 }, uAuto: { value: 1 }, uNight: U.uNight }, { KEY: '.54' });
+      float L=exp(s/w), e=clamp(mix(.41*pow(L,-.70),KEY*pow(L,-.50),max(uInside,uNight)),.09,14.)*(1.+.18*uNight); e=exp(mix(log(max(uGiven,1e-3)),log(e),uAuto));
+      float p=texture2D(tPrev,vec2(.5)).r; gl_FragColor=vec4(vec3(p>0.?exp(mix(log(p),log(e),e<p?min(1.,uK*1.7):uK)):e),1.); }`, { t: { value: null }, tPrev: { value: null }, uK: { value: 1 }, uGiven: { value: .4 }, uAuto: { value: 1 }, uNight: U.uNight, uInside: U.uInside }, { KEY: '.70' });
 
-  const final = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tBloom,tExp; uniform float uNight;
+  const final = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tBloom,tExp; uniform float uNight,uInside;
     vec3 agx(vec3 c){ const mat3 A=mat3(.842479062253094,.0423282422610123,.0423756549057051,.0784335999999992,.878468636469772,.0784336,.0792237451477643,.0791661274605434,.879142973793104);
       c=A*max(c,vec3(1e-10)); c=clamp((log2(c)+12.47393)/(4.026069+12.47393),0.,1.);
       vec3 x2=c*c,x4=x2*x2; c=15.5*x4*x2-40.14*x4*c+31.96*x4-6.868*x2*c+.4298*x2+.1191*c-.00232;
@@ -94,9 +95,13 @@ export function createPipeline(renderer, scene, camera, q) {
       return clamp(I*c,0.,1.); }
     void main(){ vec3 c=texture2D(t,vUv).rgb, b=texture2D(tBloom,vUv).rgb; c=mix(c,b,mix(.085,.12,uNight))*texture2D(tExp,vec2(.5)).r;
       vec2 p=vUv-.5; c*=1.-dot(p,p)*.30; c=agx(c);
-      // cool shade, warm sun
-      float l=dot(c,vec3(.2126,.7152,.0722)); c*=mix(vec3(.965,1.,1.045),vec3(1.018,1.,.978),smoothstep(.08,.72,l));
-      gl_FragColor=vec4(clamp(c,0.,1.),1.); }`, { t: { value: comp.texture }, tBloom: { value: up[0].texture }, tExp: { value: null }, uNight: U.uNight });
+      // print contrast: a firm toe, and a shoulder that lets sun and lit haze reach paper white
+      c=max(c-mix(.045,.040,uInside),0.)*1.36; c=mix(c,c*c*(1.9-.9*c),mix(.62,.36,uNight)); c=mix(c,.70+.30*tanh((c-.70)/.30),step(.70,c));
+      // cool shade, warm sun; the canyon's shade is lit by its own warm walls, so it is cooled less
+      float l=dot(c,vec3(.2126,.7152,.0722)); c=max(l+(c-l)*mix(.90,.94,uInside)*(1.-.22*uNight),0.);
+      float gn=max(c.g-max(c.r,c.b),0.); c+=gn*vec3(.06,-.10,.02);        // print greens: leaves lean to olive, never neon
+      c*=mix(mix(vec3(.965,1.,1.045),vec3(.955,.995,1.055),uInside),vec3(1.018,1.,.978),smoothstep(.08,.72,l));
+      gl_FragColor=vec4(clamp(c,0.,1.),1.); }`, { t: { value: comp.texture }, tBloom: { value: up[0].texture }, tExp: { value: null }, uNight: U.uNight, uInside: U.uInside });
 
   // Edge smoothing on the finished picture: catches sun-bright edges that multisampling cannot average, and alpha-tested leaves
   const fxaa = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t; uniform vec2 uPx; uniform float uT;
@@ -118,7 +123,7 @@ export function createPipeline(renderer, scene, camera, q) {
   let W = 0, H = 0, tick = 0, fresh = true; const lastPos = new THREE.Vector3(1e9, 0, 0), sunWas = new THREE.Vector3();
   function resize(w, h) {
     W = w; H = h; for (const r of [main, comp, ldr]) r.setSize(w, h);
-    const aw = Math.max(1, w >> 1), ah = Math.max(1, h >> 1), k = q.name === 'high' ? .5 : .34, vw = Math.max(1, Math.round(w * k)), vh = Math.max(1, Math.round(h * k));
+    const aw = Math.max(1, w >> 1), ah = Math.max(1, h >> 1), k = .36, vw = Math.max(1, Math.round(w * k)), vh = Math.max(1, Math.round(h * k));
     aoA.setSize(aw, ah); aoB.setSize(aw, ah); volA.setSize(vw, vh); volB.setSize(vw, vh);
     bl.forEach((r, i) => r.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1)))); up.forEach((r, i) => r.setSize(bl[i].width, bl[i].height)); fresh = true;
   }

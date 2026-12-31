@@ -35,7 +35,7 @@ vec2 colQ(vec2 xz){ return vec2(mod(xz.x,28.)-14., abs(xz.y)-12.5); }
 float flare(float y){ float u=clamp((y-7.)/14.,0.,1.); return .95+11.55*(1.-sqrt(1.-u*u)); }
 // radiance of the vault seen from below at a plan position
 vec3 laylight(vec2 xz){
-  float az=abs(xz.y); vec3 day=vec3(.95,.98,1.)*2.6, warm=vec3(1.,.78,.54);
+  float az=abs(xz.y); vec3 day=vec3(1.,.97,.92)*1.75, warm=vec3(1.,.78,.54);
   float cloud=.70+.5*noise(xz*.045+3.)*(.7+.6*noise(xz*.16));
   if(az<25.){ vec2 q=colQ(xz); float d=length(q); float l=smoothstep(3.6,10.,d);
     return mix(warm*(.16+.045*d), day*cloud, l*l*(3.-2.*l)); }
@@ -43,12 +43,13 @@ vec3 laylight(vec2 xz){
   return mix(warm*.55, day*.92*cloud, t); }
 vec3 paint(vec3 p){ return vec3(.62,.62,.61)*(p.y>.85&&p.y<1.95?.22:1.)+(p.y>.85&&p.y<1.95?vec3(.30,.25,.18):vec3(0.)); }
 float box3(vec3 p, vec3 b){ vec3 q=abs(p)-b; return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.); }
+float gOcc=0.;                                          // distance to whatever hides the vault: columns, bridges, trains
 float hallMap(vec3 p){
   float d=TOP-p.y+step(43.6,abs(p.z))*14.; d=min(d,48.-abs(p.z)); d=min(d,124.5-abs(p.x));
-  d=min(d,(length(colQ(p.xz))-flare(p.y))*.75);
-  float bx=abs(abs(p.x)-28.); d=min(d,box3(vec3(bx,p.y-6.2,max(abs(p.z)-1.,0.)),vec3(4.5,.42,32.)));
+  float o=p.y<15.?(length(colQ(p.xz))-flare(p.y))*.75:9.;
+  float bx=abs(abs(p.x)-28.); o=min(o,box3(vec3(bx,p.y-6.2,max(abs(p.z)-1.,0.)),vec3(4.5,.42,32.)));
   float t=p.z<0.?(p.z<-12.?uTrk.x:uTrk.y):(p.z<12.?uTrk.z:uTrk.w); float tz=abs(abs(p.z)<12.5?abs(p.z)-3.6:abs(p.z)-21.4);
-  return min(d,box3(vec3(p.x-t,p.y-1.2,tz),vec3(101.,1.85,1.65))); }
+  o=min(o,box3(vec3(p.x-t,p.y-1.2,tz),vec3(101.,1.85,1.65))); gOcc=o; if(p.y>=15.) o=(length(colQ(p.xz))-flare(p.y))*.75; return min(d,o); }
 float gT=0.;
 vec3 hallShade(vec3 p){
   float az=abs(p.z), bx=abs(abs(p.x)-28.);
@@ -62,9 +63,10 @@ vec3 hallShade(vec3 p){
 vec3 hallEnv(vec3 p, vec3 r, float rough){
   vec3 avgr=mix(vec3(.17,.14,.105), vec3(.92,.93,.92), smoothstep(-.3,1.,r.y));
   if(rough>.5) return avgr;
-  float t=.15; vec3 q=p; for(int i=0;i<34;i++){ q=p+r*t; float d=hallMap(q); gT=t; if(d<.03+t*.002||t>260.) break; t+=max(d,.04); }
+  float t=.15, clear=1.; vec3 q=p; for(int i=0;i<34;i++){ q=p+r*t; float d=hallMap(q); clear=min(clear,gOcc/(t*rough*.14+.02)); gT=t; if(d<.03+t*.002||t>260.) break; t+=max(d,.04); }
   vec3 c=q.y<.05&&r.y<0.?vec3(.24,.20,.155):hallShade(q);
-  return mix(c, avgr, rough*1.6); }
+  c=mix(avgr*.8,c,mix(smoothstep(0.,1.,clear),1.,step(q.y,15.)*.6));      // a rough floor blurs the edges of what it mirrors
+  return mix(c, avgr, min(rough*1.7,.85)); }
 // irradiance / pi in the hall
 vec3 hallIrr(vec3 p, vec3 n){
   float az=abs(p.z), up=.5+.5*n.y;
@@ -156,13 +158,13 @@ void put(vec3 c){ gl_FragColor=vec4(max(c,0.),1.); }
 
 const BODY = {
   // polished pale stone, bronze inlays, studded warning strip along every platform edge
-  floor: /* glsl */`vec3 n=normalize(vN); vec2 g=vUv; vec3 t=.62*texture2D(tA,g/vec2(4.2,4.2)+floor(g/vec2(1.4,.7)+.001)*vec2(.37,.61)).rgb;
+  floor: /* glsl */`vec3 n=normalize(vN); vec2 g=vUv; vec3 t=.47*texture2D(tA,g/vec2(4.2,4.2)+floor(g/vec2(1.4,.7)+.001)*vec2(.37,.61)).rgb;
     float az=abs(vS.z); vec3 a=t*mix(.80,1.02,hash(floor(g/vec2(1.4,.7))))*vec3(.98,.97,.95); float jt=max(line(g.x,1.4,.006),line(g.y,.7,.006)); a*=1.-.45*jt;
-    float rough=.15+.12*noise(g*2.);
+    float rough=.24+.10*noise(g*2.);
     float band=smoothstep(.02,.0,abs(az-25.9)-.35); a=mix(a,t*vec3(.42,.36,.30),band);
     float in0=min(min(abs(az-5.45),abs(az-19.55)),abs(az-23.25));
     #if ZONE==1
-    a*=1.25;
+    a*=1.65;
     #else
     if(n.y>.5&&abs(vS.y)>.05) a*=.95;                    // bridge decks and stairs
     else if(n.y>.5){ if(in0<.32){ a=vec3(.30,.27,.24)*(.9+.2*hash(floor(g*8.))); rough=.4; }

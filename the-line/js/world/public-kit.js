@@ -40,13 +40,18 @@ function ico(d) {
  * Vertex colour is linear; its alpha is glow. A transform (tx,ty,tz,rot about y,scale) can be set with at().
  */
 export class Kit {
+  static REACH = 62; static NEAR = null; casts = true;
   static lite = 0;                                // 1 on phones and medium quality: fewer facets and small parts
-  constructor(mats, far = null) { this.mats = mats; this.far = far; this.b = new Map(); this.reset(); this.col = this.tc = 0x00ffffff; this.ex = [0, 0, 0, 0]; }
+  constructor(mats, far = null) { this.mats = mats; this.far = far; this.b = new Map(); this.layers = new Map(); this.reset(); this.col = this.tc = 0x00ffffff; this.ex = [0, 0, 0, 0]; }
   at(x, y, z, rot = 0, s = 1) { this.x = x; this.y = y; this.z = z; this.rot = rot; this.cs = Math.cos(rot); this.sn = Math.sin(rot); this.s = s; return this; }
   reset() { return this.at(0, 0, 0); }
   /** colour for following shapes (sRGB hex), glow 0..1 */
   tint(hex, glow = 0) { const f = c => { c /= 255; return Math.round(255 * (c < .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)); }; this.tc = (f(hex >> 16) | f(hex >> 8 & 255) << 8 | f(hex & 255) << 16 | Math.round(glow * 255) << 24) >>> 0; return this; }
-  buf(m) { if (this.far) { const f = this.far[m]; if (!f) return null; if (f === 'keep') { this.col = this.tc; let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; } this.col = m === 'paint' ? this.tc : f; m = 'far'; } else this.col = this.tc; let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; }
+  /** Draw into a layer shown only while the visitor is within REACH of ground k (near), or only while not (away) */
+  near(k, fn) { return this.layer('n' + k, fn); }
+  away(k, fn) { return this.layer('a' + k, fn); }
+  layer(id, fn) { if (this.id === id) return fn(); const b = this.b, far = this.far, was = this.id; let l = this.layers.get(id); if (!l) this.layers.set(id, l = new Map()); this.b = l; this.far = Kit.NEAR; this.id = id; try { fn(); } finally { this.b = b; this.far = far; this.id = was; } }
+  buf(m) { if (this.far) { const f = this.far[m]; if (f === undefined) return null; if (f === 'keep') { this.col = this.tc; let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; } this.col = m === 'paint' ? this.tc : f; m = this.far.to || 'far'; } else this.col = this.tc; let b = this.b.get(m); if (!b) this.b.set(m, b = new Buf(this.mats[m]?.extra)); return b; }
   vert(b, x, y, z, nx, ny, nz) {
     const k = b.n++, s = this.s, cs = this.cs, sn = this.sn, p = b.p, nn = b.nn, i = k * 3, j = k * 4;
     p[i] = (x * cs + z * sn) * s + this.x; p[i + 1] = y * s + this.y; p[i + 2] = (-x * sn + z * cs) * s + this.z;
@@ -60,7 +65,7 @@ export class Kit {
     const cs = Math.cos(rot), sn = Math.sin(rot), scaled = sx !== 1 || sy !== 1 || sz !== 1;
     for (const o of q) { const b = this.buf(o.m); if (!b) continue; b.room(o.n, o.t); const k0 = b.n, P = b.p, N = b.nn, op = o.p, on = o.nn;
       for (let v = 0, i = 0, j = 0, I = k0 * 3, J = k0 * 4; v < o.n; v++, i += 3, j += 4, I += 3, J += 4) { const px = op[i] * sx, pz = op[i + 2] * sz; let nx = on[j], ny = on[j + 1], nz = on[j + 2]; if (scaled) { nx /= sx; ny /= sy; nz /= sz; const l = 127 / Math.sqrt(nx * nx + ny * ny + nz * nz); nx *= l; ny *= l; nz *= l; } P[I] = px * cs + pz * sn + x; P[I + 1] = op[i + 1] * sy + y; P[I + 2] = -px * sn + pz * cs + z; N[J] = nx * cs + nz * sn; N[J + 1] = ny; N[J + 2] = -nx * sn + nz * cs; }
-      if (this.far && o.m !== 'paint') b.c.fill(this.col, k0, k0 + o.n); else b.c.set(o.c, k0); if (b.ex) b.a.set(o.a, k0 * 4);
+      if (this.far && o.m !== 'paint' && this.far[o.m] !== 'keep') b.c.fill(this.col, k0, k0 + o.n); else b.c.set(o.c, k0); if (b.ex) b.a.set(o.a, k0 * 4);
       for (let t = 0, T = b.t; t < o.t; t++) b.i[T + t] = o.i[t] + k0; b.n += o.n; b.t += o.t; }
   }
   /** skip: string of faces to leave out, from 'xXyYzZ' (capital = positive side) */
@@ -75,6 +80,11 @@ export class Kit {
     const b = this.buf(m); if (!b) return; b.room(4, 6); const [A, B, , D] = p, u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [D[0] - A[0], D[1] - A[1], D[2] - A[2]];
     let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; const l = Math.hypot(...n) || 1; n = n.map(q => q / l); const k = b.n;
     p.forEach((q, i) => { if (ex) this.ex = ex[i]; this.vert(b, ...q, ...n); }); b.i.set([k, k + 1, k + 2, k, k + 2, k + 3], b.t); b.t += 6;
+  }
+  /** Four corners with their own aEx values and one shared normal */
+  card(m, p, ex, n) {
+    const b = this.buf(m); if (!b) return; b.room(4, 6); const l = Math.hypot(n[0], n[1], n[2]) || 1, k = b.n;
+    for (let i = 0; i < 4; i++) { this.ex = ex[i]; this.vert(b, p[i][0], p[i][1], p[i][2], n[0] / l, n[1] / l, n[2] / l); } b.i.set([k, k + 1, k + 2, k, k + 2, k + 3], b.t); b.t += 6;
   }
   /** Horizontal rectangle facing up (or down) */
   flat(m, x0, x1, z0, z1, y, down = false) { if (z0 > z1) [z0, z1] = [z1, z0]; this.quad(m, down ? [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]] : [[x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0]]); }
@@ -109,7 +119,7 @@ export class Kit {
     for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const a = k0 + j * W + i, B = a + 1, c = a + W, d = c + 1; b.i.set(flip ? [a, B, d, a, d, c] : [a, d, B, a, c, d], b.t); b.t += 6; }
   }
   /** Boulder: a displaced icosphere, wider than tall */
-  rock(m, x, y, z, sx, sy, sz, seed, detail = 1) { detail = Math.max(0, detail - Kit.lite); const s = Math.abs(seed * 7 | 0) % 9, tc = m === 'paint' ? this.tc : 0; this.stamp('rock' + m + tc + '|' + s + '|' + detail, x, y, z, seed * 2.4, k => { k.tc = tc || k.tc; k.rockPiece(m, 0, 0, 0, 1, 1, 1, s, detail); }, sx, sy, sz); }
+  rock(m, x, y, z, sx, sy, sz, seed, detail = 1) { detail = detail > 1 ? 2 - Kit.lite : 0; const s = Math.abs(seed * 7 | 0) % 9, tc = m === 'paint' ? this.tc : 0; this.stamp('rock' + m + tc + '|' + s + '|' + detail, x, y, z, seed * 2.4, k => { k.tc = tc || k.tc; k.rockPiece(m, 0, 0, 0, 1, 1, 1, s, detail); }, sx, sy, sz); }
   rockPiece(m, x, y, z, sx, sy, sz, seed, detail) {
     const b = this.buf(m); if (!b) return; const I = ico(detail), P = I.v.map((q, i) => { const h = (a, b2, c) => { const s = Math.sin(a * 12.9898 + b2 * 78.233 + c * 37.7 + seed * 4.1) * 43758.5453; return s - Math.floor(s); };
       const S = (f, a) => { const g = [q[0] * f + seed, q[1] * f + 9, q[2] * f + seed * 3], c = g.map(Math.floor), t = g.map((e, i2) => { const u = e - c[i2]; return u * u * (3 - 2 * u); }); let o = 0; for (let e = 0; e < 8; e++) { const X = e & 1, Y = e >> 1 & 1, Z = e >> 2; o += h(c[0] + X, c[1] + Y, c[2] + Z) * (X ? t[0] : 1 - t[0]) * (Y ? t[1] : 1 - t[1]) * (Z ? t[2] : 1 - t[2]); } return o * a; };
@@ -119,9 +129,11 @@ export class Kit {
       t.forEach((i, j) => { const q = I.v[i], N = [0, 1, 2].map(e => n[e] / l * FL + q[e] * (1 - FL)), L = Math.hypot(...N); this.vert(b, ...[A, B, C][j], N[0] / L, N[1] / L, N[2] / L); }); b.i.set([k, k + 1, k + 2], b.t); b.t += 3; }
   }
   meshes() {
-    const out = [];
-    for (const [k, b] of this.b) { if (!b.t) continue; const m = this.mats[k]; if (!m) throw new Error('public: no material ' + k); out.push({ geometry: b.geometry(m), material: m.material, cast: m.cast ?? true, receive: m.receive ?? true, order: m.order || 0 }); }
+    const out = [], add = (map, bands, cast) => { for (const [k, b] of map) { if (!b.t) continue; const m = this.mats[k]; if (!m) throw new Error('public: no material ' + k);
+      const g = b.geometry(m); for (const h of bands) out.push({ geometry: g, material: m.material, cast: cast && k !== this.quiet && (m.cast ?? true), receive: m.receive ?? true, order: m.order || 0, ...h }); } };
+    add(this.b, [{}], this.casts);
+    for (const [id, l] of this.layers) { const k = +id.slice(1), lo = k * 100 - Kit.REACH, hi = k * 100 + Kit.REACH + (k ? 0 : 30);
+      if (id[0] === 'n') add(l, [{ y0: lo, y1: hi, reach: 0 }], k > 3); else add(l, [{ y0: -1e4, y1: lo, reach: .001 }, { y0: hi, y1: 1e4, reach: .001 }], false); }
     return out;
   }
-  get tris() { let n = 0; for (const b of this.b.values()) n += b.t / 3; return n; }
 }

@@ -14,7 +14,7 @@ export function createShadows(scene, q) {
     l.castShadow = true; s.mapSize.set(N, N); s.autoUpdate = false; s.needsUpdate = true;
     c.left = c.bottom = -R; c.right = c.top = R; c.near = NEAR; c.far = FAR;
     c._reversedDepth = rev; c.updateProjectionMatrix();          // three would only set this after the first draw
-    const depth = new THREE.DepthTexture(N, N, THREE.FloatType);
+    const depth = new THREE.DepthTexture(N, N, THREE.UnsignedIntType);
     depth.compareFunction = rev ? THREE.GreaterEqualCompare : THREE.LessEqualCompare;
     depth.minFilter = depth.magFilter = THREE.LinearFilter;
     s.map = new THREE.WebGLRenderTarget(N, N, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture: depth });
@@ -34,11 +34,12 @@ export function createShadows(scene, q) {
     m.lookAt(d, o, up); mi.copy(m).invert();
     lights.forEach((l, i) => {
       l.color.copy(U.uSunColor.value);
-      const R = radii[i], texel = 2 * R / N, every = [1, 3, 14][i];
+      const R = radii[i], texel = 2 * R / N, every = [2, 4, 16][i], phase = [0, 1, 3][i];
       v.copy(camPos).addScaledVector(viewDir, R * .55);
-      // wide maps are redrawn seldom, or at once if the camera has run well into their margin
+      // never two maps in one frame: the near one every second frame, wide ones seldom, or at once if the camera has run
+      // well into their margin. A map keeps its own matrix, so a late one is still exactly right for things that stand still.
       const far = v.distanceTo(centre[i]) > R * .3;
-      if (!force && !moved && !far && frame % every !== (i ? i : 0)) return;
+      if (!force && !moved && !far && frame % every !== phase) return;
       centre[i].copy(v); v.applyMatrix4(mi);
       v.x = Math.round(v.x / texel) * texel; v.y = Math.round(v.y / texel) * texel; v.applyMatrix4(m);
       l.target.position.copy(v); l.position.copy(v).addScaledVector(d, UP); l.target.updateMatrixWorld(); l.updateMatrixWorld();

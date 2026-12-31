@@ -12,125 +12,165 @@ const h2 = (i, j) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263)
 export function noise(x, y) { const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f = f * f * (3 - 2 * f); g = g * g * (3 - 2 * g); return mix(mix(h2(i, j), h2(i + 1, j), f), mix(h2(i, j + 1), h2(i + 1, j + 1), f), g); }
 const fbm = (x, y) => noise(x, y) * .55 + noise(x * 2.1 + 5, y * 2.1 + 9) * .3 + noise(x * 4.3 + 1, y * 4.3) * .15;
 
-/** Canyon edge of the terrace: it swings out over the void near the falls. */
-const EDGE_PTS = [[-210, 26], [-62, 26], [-60, 20], [94, 16], [96, 15.5], [136, 24.6], [150, 26], [210, 26]];
+/*
+ * Plan of the public ground at T. The meadow and its promenade run along z > edgeAt(s); a prow-shaped
+ * plaza reaches out over the void, almost filled by a sunken pool whose northern lip is a weir.
+ */
+const EDGE_PTS = [[-210, 26], [-64, 26], [-60, 22], [124, 22], [128, 26], [210, 26]];
 export function edgeAt(s) { for (let i = 1; i < EDGE_PTS.length; i++) if (s <= EDGE_PTS[i][0]) { const [a, b] = EDGE_PTS[i - 1], [c, d] = EDGE_PTS[i]; return mix(b, d, (s - a) / (c - a)); } return 26; }
 export const STAIR = { s0: 158, s1: 206, z0: 66, z1: 74 };          // hole for the grand stair from level 3
-export const PLAZA = { s0: -58, s1: 96, z0: -15, pool: { s0: -40, s1: 89, z0: -11.5, z1: 11 } };
+export const PROW = [[-60, 22], [-44, 4], [-6, -8], [60, -13.2], [88, -14], [106, -15], [120, -6], [124, 22]];
+export const POOL = [[101, -8.5], [112, -1], [108, 13], [90, 21.8], [62, 21.8], [20, 13.5], [-18, 10], [-31, 5], [0, -3.2], [60, -13], [88, -13.8]];
+export const WATER = T - .45;                             // pool surface
+export const WEIRS = [[63, 73], [75.2, 81.6], [83.2, 85.6]]; // where the pool runs over the northern lip
+export const SLAB = { s0: 60, s1: 92, z0: 22.4, z1: 27.6 };   // stone slab across the stream
+export const inside = (poly, s, z) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [a, b] = poly[i], [d, e] = poly[j]; if ((b > z) !== (e > z) && s < (d - a) * (z - b) / (e - b) + a) c = !c; } return c; };
+export const lipZ = s => { for (let i = 1; i < PROW.length; i++) if (s <= PROW[i][0]) { const [a, b] = PROW[i - 1], [c, d] = PROW[i]; return mix(b, d, (s - a) / (c - a)); } return -6; };
 
-// The stream: [s, z, water level, half width]
-export const FALL = { s: 90, z: 58, top: 379, w: 5.6 };
-const STREAM = [[88, 60.5, 324.4, 5.2], [91, 56.5, 324.3, 5.4], [92.6, 54.3, 324.1, 6], [93.2, 53.2, 321.0, 6], [95.4, 50.4, 320.8, 5.4], [96.2, 49.2, 320.6, 6], [96.9, 48.1, 317.1, 6.2], [100, 44, 316.7, 5], [105, 37, 316.35, 4.4], [111, 29, 316.2, 5.4], [116, 20.4, 316.12, 6.2]];
-export const LIP = { s: 116, w: 12 };
+// Water course: [s, z, level, half width]. Two rock steps between the plunge pool and the plaza.
+const STREAM = [[93, 50.5, 322.1, 3.6], [88, 47.4, 322.06, 5.6], [83, 42.6, 322, 8.2], [80.2, 39.4, 321.95, 8.8], [79.4, 38.2, 321.8, 8.8], [79.1, 37.5, 319.3, 8.4], [78.2, 35.6, 319.2, 7.6], [77.5, 33.9, 319.1, 7.8], [77.2, 33.2, 318.95, 7.8], [77, 32.6, 315.6, 7.6], [76.4, 30, 315.36, 7.4], [75.6, 25, 315.32, 8.2], [75, 21.8, 315.3, 9.5]];
 const samples = []; for (let i = 1; i < STREAM.length; i++) { const a = STREAM[i - 1], b = STREAM[i], n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / .8)); for (let k = i > 1 ? 1 : 0; k <= n; k++) samples.push(a.map((v, q) => mix(v, b[q], k / n))); }
-function streamNear(s, z) { if (s < 72 || s > 132) return null; let best = null, bd = 1e9; for (const p of samples) { const d = (p[0] - s) ** 2 + (p[1] - z) ** 2; if (d < bd) { bd = d; best = p; } } return { d: Math.sqrt(bd), p: best }; }
+function streamNear(s, z) { if (s < 52 || s > 112 || z > 66) return null; let best = null, bd = 1e9; for (const p of samples) { const d = (p[0] - s) ** 2 + (p[1] - z) ** 2; if (d < bd) { bd = d; best = p; } } return { d: Math.sqrt(bd), p: best }; }
+/** Where the veils leave the long bar, and where they land. [s, z, top, width] */
+export const VEILS = [[82.4, 46.0, 360.6, 8.2], [75.2, 41.2, 360.0, 3.4], [90.2, 51.3, 361.2, 2.4]];
+export const VEIL_DIR = [.832, .555], VEIL_OUT = [.555, -.832];
 
-/** Ground height, plus surface weights when out is given */
+const hill = (s, z, a, b, w, d, h) => Math.exp(-(((s - a) / w) ** 2) - ((z - b) / d) ** 2) * h;
+const pathZ = s => 50 + 7 * Math.sin(s * .04) + 3 * Math.sin(s * .11 + 1);
+/** Ground height, plus surface weights when out is given: paved, wet, bare, dryness */
 export function ground(s, z, out) {
-  const e = edgeAt(s), a = z - e, inner = 9.5 + 2.5 * smooth(120, 90, s) * smooth(-40, 60, s), up = smooth(inner, inner + 24, a);
-  const n = fbm(s * .035 + 3, z * .045), n2 = fbm(s * .16, z * .16 + 7);
-  let h = T + up * (1.6 + 5.2 * n) + Math.exp(-(((s - 74) / 17) ** 2) - ((z - 66) / 12) ** 2) * 7 + Math.exp(-(((s - 38) / 22) ** 2) - ((z - 76) / 13) ** 2) * 5 + Math.exp(-(((s - 104) / 9) ** 2) - ((z - 70) / 12) ** 2) * 2.2;
+  const e = edgeAt(s), a = z - e, inner = 9.5 + 1.6 * Math.sin(s * .05) * smooth(130, 110, Math.abs(s)), up = smooth(inner, inner + 24, a);
+  const n = fbm(s * .035 + 3, z * .045), n2 = fbm(s * .16, z * .16 + 7), n3 = noise(s * .6 + 9, z * .6 + 4);
+  let h = T + up * (1.6 + 5.2 * n) + smooth(inner, inner + 6, a) * (hill(s, z, 100, 60, 15, 12, 5.4) + hill(s, z, 60, 56, 13, 13, 5) + hill(s, z, 78, 62, 20, 12, 5) + hill(s, z, 32, 76, 22, 13, 5));
   h += up * (n2 - .5) * .7 + 7.5 * smooth(50, 96, z) * (.6 + .8 * noise(s * .021 + 4, 2.5));
   const st = streamNear(s, z); let wet = 0, rocky = 0;
-  if (st && st.d < 16) { const [, , L, w] = st.p, bank = smooth(w + 1.5, w + 9, st.d);
-    if (L > T + .5) { h = mix(Math.max(L + .35 + .5 * n2, Math.min(h, L + 1.4)), h, bank); } else h = mix(Math.min(h, L + .12), h, smooth(w, w + 7, st.d));
-    h = mix(L - .5, h, smooth(w - 1.2, w + .5, st.d)); wet = 1 - smooth(w, w + 3, st.d); rocky = (1 - smooth(w + 1, w + 7, st.d)) * smooth(316.4, 317, L); }
+  if (st && st.d < 20) { const [, , L, w] = st.p, near = 1 - smooth(w + 1.5, w + 8, st.d);
+    // bedrock breaks through round the water in broken ledges
+    rocky = near * smooth(29.5, 33, z); const q = 1.25, t = (h + n2 * 1.6 + n3 * .5) / q, i = Math.floor(t); h = mix(h, (i + smooth(.35, .85, t - i)) * q - .5 + n3 * .35, rocky * .85);
+    if (z > 29) h = mix(Math.max(L + .3 + .7 * n2, Math.min(h, L + 2.2)), h, smooth(w + .5, w + 8, st.d));
+    h = mix(L - .7 - .4 * n3, h, smooth(w - 1.4, w + .4, st.d)); wet = 1 - smooth(w - .5, w + 2.6, st.d); }
   // the lift cores rise through the terrace: keep the ground beside them level
   for (const c of [-140, 0, 140]) { const d = Math.max(Math.abs(s - c) - 11, 36 - z, z - 64, 0); if (d < 8) h = mix(Math.min(h, T + .6), h, smooth(0, 8, d)); }
   { const S = STAIR, d = Math.max(S.s0 - s, s - S.s1, S.z0 - z, z - S.z1); if (d < 6) h = mix(T, h, smooth(1, 6, d)); }
   if (out) {
-    const path = Math.abs(z - (e + inner + 16 + 7 * Math.sin(s * .04) + 3 * Math.sin(s * .11 + 1)));
-    out[0] = Math.max(1 - smooth(inner - 1, inner + .6, a), 0) * (1 - smooth(.2, .8, wet) * .4); out[1] = wet; out[2] = Math.max(rocky, .75 * (1 - smooth(1, 2.2, path))) + .12; out[3] = .35 + .6 * smooth(48, 74, z) - .5 * smooth(110, 150, s) * smooth(60, 40, z);
+    const path = Math.abs(z - pathZ(s)) + (rocky > .1 ? 9 : 0);
+    out[0] = (1 - smooth(inner - 1, inner + .6, a)) * (1 - wet) * (1 - smooth(T + .15, T + .5, h)); out[1] = wet; out[2] = Math.max(rocky * .8, .9 * (1 - smooth(1, 2.4, path)), .5 * (1 - smooth(inner, inner + 2, a))); out[3] = .62 + .4 * smooth(40, 66, z) + .5 * (n - .5) - .35 * smooth(16, 3, st ? Math.max(0, st.d - st.p[3]) : 99);
   }
   return h;
 }
 
+/** Heights and surface weights on a 1 m grid, for shaders that plant or wet things by position. */
+export const FIELD = { s0: -210, z0: 14, w: 421, h: 85 };
+export function fieldTexture() {
+  const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h * 4), f = [0, 0, 0, 0];
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const s = s0 + i, z = z0 + j, k = (j * w + i) * 4, on = z >= edgeAt(s) && z < 97; const y = on ? ground(s, z, f) : 0; const x = Math.abs(s - Math.round(s / 140) * 140);
+    const open = on && !(x < 12 && z < 65) && !(s > STAIR.s0 - 1 && s < STAIR.s1 + 1 && z > STAIR.z0 - 1 && z < STAIR.z1 + 1) ? (1 - f[0]) * (1 - f[1]) * (1 - .8 * f[2]) : 0;
+    d[k] = y; d[k + 1] = open; d[k + 2] = f[1]; d[k + 3] = f[3]; }
+  const t = new THREE.DataTexture(d, w, h, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
+}
+
 export const floorPath = s => -9 * Math.sin(s * .031 + .6) - 3.5 * Math.sin(s * .083);
-/** Terrain, plaza lawn and water as meshes in the kit's 'land' and 'water' buffers */
+export const FLOOR_POOL = { s: 75, z: -17, rs: 17, rz: 9 };
+/** Terrain and running water as meshes in the kit's 'land' and 'water' buffers */
 export function landMeshes(K, lod) {
-  const step = [1.25, 2.5, 7, 14][lod], fx = [0, 0, 0, 0];
+  const step = [1.1, 2.5, 7, 14][lod], fx = [0, 0, 0, 0];
   for (const bay of [40, 41, 42]) {
     const c = (bay - BAY0) * 140, nu = Math.round(140 / step), nv = Math.round(74 / step), B = K.buf('land', bay), P = [], k0 = B.p.length / 3;
     for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = c - 70 + 140 * i / nu, e = edgeAt(s), z = e + (97.2 - e) * j / nv, h = ground(s, z, fx); P.push([s, h, z]); B.p.push(s - c, h, z); B.c.push(1, 1, 1); B.u.push(s, z); B.f.push(...fx); }
     const W = nv + 1, at = (i, j) => P[clamp(i, 0, nu) * W + clamp(j, 0, nv)];
-    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = P[i * W + j][0], z = P[i * W + j][2], q = .6, nx = ground(s - q, z) - ground(s + q, z), nz = ground(s, Math.max(z - q, edgeAt(s))) - ground(s, z + q), l = Math.hypot(nx, 2 * q, nz); B.n.push(nx / l, 2 * q / l, nz / l); }
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = P[i * W + j][0], z = P[i * W + j][2], q = .5, nx = ground(s - q, z) - ground(s + q, z), nz = ground(s, Math.max(z - q, edgeAt(s))) - ground(s, z + q), l = Math.hypot(nx, 2 * q, nz); B.n.push(nx / l, 2 * q / l, nz / l); }
     for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const a = at(i, j), b = at(i + 1, j + 1), ms = (a[0] + b[0]) / 2, mz = (a[2] + b[2]) / 2; if (ms > STAIR.s0 && ms < STAIR.s1 && mz > STAIR.z0 && mz < STAIR.z1) continue; const k = k0 + i * W + j; B.i.push(k, k + 1, k + W + 1, k, k + W + 1, k + W); }
   }
   // forest floor: earth and grass between the paved sides
+  const FP = FLOOR_POOL;
   { const st = [4, 8, 20, 70][lod], f = [0, 0, 0, 0]; for (const bay of [40, 41, 42]) { const c = (bay - BAY0) * 140, B = K.buf('land', bay), k0 = B.p.length / 3, nu = Math.round(140 / st), nv = Math.max(2, Math.round(66 / st));
-    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = c - 70 + 140 * i / nu, z = -33 + 66 * j / nv, e = Math.abs(z) > 32.5 ? 0 : 1, w = 1 - smooth(9, 13, Math.hypot(s - 118, z - 9)), p = 1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s))); f[0] = p; f[1] = w * .9; f[2] = .35 * noise(s * .1 + 60, z * .1 + 60) + .1; f[3] = -.15; B.p.push(s - c, .02 + e * .25 * (1 - p) * (1 - w) * noise(s * .2 + 90, z * .2 + 90) - w * .02, z); B.n.push(0, 1, 0); B.c.push(1, 1, 1); B.u.push(s, z); B.f.push(...f); }
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = c - 70 + 140 * i / nu, z = -33 + 66 * j / nv, e = Math.abs(z) > 32.5 ? 0 : 1, w = 1 - smooth(.9, 1.25, Math.hypot((s - FP.s) / FP.rs, (z - FP.z) / FP.rz)), p = (1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s)))) * (1 - w); f[0] = p; f[1] = w * .9; f[2] = .35 * noise(s * .1 + 60, z * .1 + 60) + .1; f[3] = -.15; B.p.push(s - c, .02 + e * .25 * (1 - p) * (1 - w) * noise(s * .2 + 90, z * .2 + 90) - w * .02, z); B.n.push(0, 1, 0); B.c.push(1, 1, 1); B.u.push(s, z); B.f.push(...f); }
     const W = nv + 1; for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const k = k0 + i * W + j; B.i.push(k, k + 1, k + W + 1, k, k + W + 1, k + W); } }
-    const B = K.buf('water', 42), k0 = B.p.length / 3; if (lod < 3) { for (let i = 0; i < 24; i++) { const a = i / 24 * 6.2832; B.p.push(118 - 140 + Math.cos(a) * 10, .2, 9 + Math.sin(a) * 9.4); B.n.push(0, 1, 0); B.c.push(1, 1, 1); B.u.push(0, 0); B.f.push(.1, .1, .3, .7); } for (let i = 1; i < 23; i++) B.i.push(k0, k0 + i + 1, k0 + i); } }
+    if (lod < 3) { const B = K.buf('water', 42), k0 = B.p.length / 3; for (let q = 0; q <= 3; q++) for (let i = 0; i <= 24; i++) { const a = i / 24 * 6.2832, k = q / 3, s = FP.s + Math.cos(a) * FP.rs * k, z = FP.z + Math.sin(a) * FP.rz * k; B.p.push(s - 140, .2, z); B.n.push(0, 1, 0); B.c.push(1, 1, 1); B.u.push(0, 0); B.f.push(1, .75 * Math.exp(-(((z + 13.6) / 3) ** 2)) * (s < 87 && s > 64 ? 1 : 0), .5, .7); }
+      for (let q = 0; q < 3; q++) for (let i = 0; i < 24; i++) { const k = k0 + q * 25 + i; B.i.push(k, k + 26, k + 25, k, k + 1, k + 26); } } }
   if (lod > 2) return;
-  // stream ribbon, foaming where it drops
-  const B = K.buf('water', 41 + 1), c = 140, k0 = B.p.length / 3, N = 8;
-  samples.forEach((p, i) => { const a = samples[Math.max(0, i - 1)], b = samples[Math.min(samples.length - 1, i + 1)], tx = b[0] - a[0], tz = b[1] - a[1], l = Math.hypot(tx, tz) || 1, drop = (a[2] - b[2]) / l, v = 1.1 + drop * 2;
-    for (let j = 0; j <= N; j++) { const q = (j / N * 2 - 1) * (p[3] + .4); B.p.push(p[0] - tz / l * q - c, p[2] + .02 * Math.sin(j * 9 + i), p[1] + tx / l * q); B.n.push(tx / l * Math.min(drop, 1) * .6, 1, tz / l * Math.min(drop, 1) * .6); B.u.push(0, 0); B.c.push(1, 1, 1); B.f.push(tx / l * v, tz / l * v, clamp(.62 + drop * 1.4 + (i < 6 ? .3 : 0), 0, 1), .15); } });
-  for (let i = 0; i < samples.length - 1; i++) for (let j = 0; j < N; j++) { const k = k0 + i * (N + 1) + j; B.i.push(k, k + 1, k + N + 2, k, k + N + 2, k + N + 1); }
+  // The course as one sheet. aUv = metres across, seconds travelled; it bends over an uneven lip at each step.
+  const B = K.buf('water', 42), c = 140, k0 = B.p.length / 3, N = lod ? 8 : 22, rows = []; let time = 0;
+  for (let i = 1; i < STREAM.length; i++) { const a = STREAM[i - 1], b = STREAM[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), drop = a[2] - b[2], n = Math.max(1, Math.ceil((drop > 1 ? 7 : l / .7) / (lod ? 2 : 1))); for (let k = i > 1 ? 1 : 0; k <= n; k++) { const t = k / n, p = a.map((v, q) => mix(v, b[q], t)); if (drop > 1) p[2] = a[2] - drop * t ** 1.7; time += (drop > 1 ? .11 : l / n / (l > 4 ? .8 : 1.7)); rows.push({ p, time, fall: drop > 1 ? .75 + .25 * t : 0 }); } }
+  rows.forEach((R, i) => { const a = rows[Math.max(0, i - 2)].p, b = rows[Math.min(rows.length - 1, i + 2)].p, tx = b[0] - a[0], tz = b[1] - a[1], l = Math.hypot(tx, tz) || 1, p = R.p, slope = clamp((a[2] - b[2]) / l, 0, 2.5); let foam = R.fall; for (const k of [1, 2, 3, 4, 5]) if (rows[i - k]?.fall) foam = Math.max(foam, .8 - k * .13);
+    for (let j = 0; j <= N; j++) { const q = (j / N * 2 - 1) * (p[3] + .5), lip = (noise(j * .7 + 3, Math.floor(i / 9) * 5 + 2) - .5) * 1.7 * (i > 6 && p[2] > WATER + .2 ? 1 : 0), s = p[0] - tz / l * q + tx / l * lip, z = p[1] + tx / l * q + tz / l * lip; let y = p[2]; if (p[2] < T - .5) y = WATER + (p[2] - 315.3) * .5; let f = foam; if (p[2] > 321.9) for (const v of VEILS) f = Math.max(f, 1.1 * Math.exp(-((Math.hypot(s - v[0] - 1.6, z - v[1] + 2.4) / (v[3] * .55 + 1)) ** 2)));
+      B.p.push(s - c, y, z); B.n.push(tx / l * slope, 1, tz / l * slope); B.u.push(q, R.time); B.c.push(1, 1, 1); B.f.push(0, f, .35 + slope * .5, .35 + .3 * (1 - Math.abs(q) / p[3])); } });
+  for (let i = 0; i < rows.length - 1; i++) for (let j = 0; j < N; j++) { const k = k0 + i * (N + 1) + j; B.i.push(k, k + 1, k + N + 2, k, k + N + 2, k + N + 1); }
 }
 
-/** One falling sheet: points along the drop, width w across direction (ax, az) */
-function sheet(out, bay, s, y, z, drop, w, ax, az, throwOut, seed, density, seg) {
-  const c = (bay - BAY0) * 140, p = [], u = [], f = [], idx = [], nx = -az, nz = ax;
-  for (let j = 0; j <= seg; j++) { const t = j / seg, d = drop * t * t * .4 + drop * t * .6, off = throwOut * Math.sqrt(d) * .32;
-    for (let i = 0; i <= 2; i++) { const q = (i / 2 - .5) * w * (1 + d * .004); p.push(s - c + ax * q + nx * off, y - d, z + az * q + nz * off); u.push(i / 2, d); f.push(w, seed, density, drop); } }
-  for (let j = 0; j < seg; j++) for (let i = 0; i < 2; i++) { const k = j * 3 + i; idx.push(k, k + 1, k + 4, k, k + 4, k + 3); }
+/** One falling sheet from (s, y, z), width w along (ax, az), thrown towards (ox, oz). Attributes: uv = across, metres fallen */
+function sheet(out, bay, s, y, z, drop, w, [ax, az], [ox, oz], v, seed, density, seg, soft = 1) {
+  const c = (bay - BAY0) * 140, p = [], u = [], f = [], idx = [], n = w > 5 ? 6 : 3;
+  for (let j = 0; j <= seg; j++) { const d = drop * (j / seg) ** 1.5, t = Math.sqrt(d / 4.9), off = v * Math.min(t, 1.8);
+    for (let i = 0; i <= n; i++) { const q = (i / n - .5) * w * (1 + d * .003), o = off + .25 * (noise(i * .9 + seed, seed) - .5) * w * .3; p.push(s - c + ax * q + ox * o, y - d, z + az * q + oz * o); u.push(i / n, d); f.push(w, seed, density, drop * soft); } }
+  for (let j = 0; j < seg; j++) for (let i = 0; i < n; i++) { const k = j * (n + 1) + i; idx.push(k, k + 1, k + n + 2, k, k + n + 2, k + n + 1); }
   (out[bay] ??= []).push({ p, u, f, idx });
 }
 export function fallMeshes(lod) {
   const by = {}, L = lod > 1 ? 1 : lod ? 2 : 3;
-  // the tall fall out of the slot, into the rocky pool
-  for (let k = 0; k < L; k++) sheet(by, 42, FALL.s + .2 * k, FALL.top, FALL.z - .2 * k, FALL.top - 324.2, FALL.w - k * .9, .73, .68, -.2 - k * .25, k * 3 + 1, [1, .75, .5][k], 16);
-  // cascades down the rocks: main steps and side strands
-  if (lod < 3) {
-    const r = rng(6, 60), strand = (s, y, z, d, w, seed) => sheet(by, 42, s, y, z, d, w, .80 + r.range(-.18, .18), .60 + r.range(-.2, .2), r.range(.9, 2.1), seed, r.range(.75, 1), 6), n = lod ? 7 : 20;
-    for (let i = 0; i < n; i++) { const t = (i + .5) / n * 2 - 1; strand(92.9 + t * 4.6, 324.35 + r.range(-.25, .15), 53.6 - Math.abs(t) * 1.6 + r.range(-.4, .4), r.range(3, 3.7), r.range(.8, 2.4) * (lod ? 2 : 1), i + 20); strand(96.6 + t * 5.4, 320.95 + r.range(-.3, .15), 48.6 + t * 2.4 + r.range(-.4, .4), r.range(3.2, 4.1), r.range(.8, 2.6) * (lod ? 2 : 1), i + 45); }
-    const st = [[86.4, 323.8, 49.2, 5, 1.5], [87.6, 323.4, 48.6, 4.6, .9], [104, 322.4, 51.6, 4.4, 1.3], [105.3, 321.8, 51, 4, .8]];
-    st.forEach(([s, y, z, d, w], i) => { for (let k = 0; k < (lod ? 1 : 2); k++) sheet(by, 42, s + k * .12, y + .05, z - k * .15, d, w, .82, .57, 1.3 + k * .6, i * 5 + k + 20, 1, 6); });
+  VEILS.forEach(([s, z, y, w], i) => { for (let k = 0; k < L; k++) sheet(by, 42, s, y, z, y - (i ? 321.6 : 322), w * (1 + k * .12), VEIL_DIR, VEIL_OUT, 1.1 + k * .55, i * 7 + k * 3 + 1, [.95, .62, .4][k], 18); });
+  if (lod < 2) { // loose strands in front of the rock steps
+    const r = rng(6, 60); for (const [cs, cz, y, d, w] of [[79.2, 37.7, 321.85, 2.7, 8], [77, 32.9, 319, 3.5, 7.4]]) for (let i = 0; i < (lod ? 5 : 11); i++) { const t = r.range(-1, 1); sheet(by, 42, cs + t * w * .95, y + r.range(-.2, .12), cz + t * w * -.32 + r.range(-.2, .5), d * r.range(.85, 1.05), r.range(1, 3.4), [.95, -.3], [-.3, -.95], r.range(.8, 1.7), i * 3 + 20 + cz, r.range(.5, .9), 6); }
   }
-  // over the ribbed edge, down to the hanging basin and on to the canyon floor
-  const e = edgeAt(LIP.s), dir = Math.hypot(40, 9.1), ax = 40 / dir, az = 9.1 / dir;
-  for (let k = 0; k < L; k++) sheet(by, 42, LIP.s, T + .15, e - 1.1 - .15 * k, T - 262.4, LIP.w - k * 1.2, ax, az, -(-.55 - k * .35) * -1, k * 3 + 40, [1, .8, .55][k], 18);
-  for (let k = 0; k < Math.min(L, 2); k++) sheet(by, 42, 118, 262.3, 9.8 - k * .4, 262, 6.5 - k, 1, 0, -.5 - k * .4, k * 3 + 60, [.9, .6][k], 26);
-  const out = {}; for (const b in by) { const g = new THREE.BufferGeometry(), P = [], U = [], F = [], I = []; for (const q of by[b]) { const k = P.length / 3; P.push(...q.p); U.push(...q.u); F.push(...q.f); for (const i of q.idx) I.push(i + k); }
+  // over the weir and three hundred metres down, thinning to rain
+  WEIRS.forEach(([a, b], i) => { const m = (a + b) / 2, z = lipZ(m) - .1, w = b - a, dz = (lipZ(b) - lipZ(a)) / w; for (let k = 0; k < Math.min(L, 2); k++) sheet(by, 41 + (m > 70 ? 1 : 0), m, WATER + .04, z, WATER - 1, w * (1 - k * .1), [1, dz], [0, -1], .8 + k * .7, i * 5 + k * 3 + 40, [.95, .6][k], 30); });
+  const out = {}; for (const b in by) { const g = new THREE.BufferGeometry(), P = [], U = [], F = [], I = []; for (const q of by[b]) { const k = P.length / 3; for (const v of q.p) P.push(v); for (const v of q.u) U.push(v); for (const v of q.f) F.push(v); for (const i of q.idx) I.push(i + k); }
     g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setAttribute('aFx', new THREE.Float32BufferAttribute(F, 4)); g.setIndex(I); out[b] = g; }
   return out;
 }
 
 /* ---------- things that stand on it ---------- */
+/** Fractured block: a rough ball cut by many planes, then notched along its bedding. Facets stay crisp. */
 export function rockGeometry(seed, detail) {
-  const g = new THREE.IcosahedronGeometry(1, detail), p = g.attributes.position, v = new THREE.Vector3(), r = rng(seed, 61), cut = Array.from({ length: 11 }, () => new THREE.Vector3(r.range(-1, 1), r.range(-.6, 1), r.range(-1, 1)).normalize()), lim = cut.map(() => r.range(.5, .8));
-  for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); const d = v.clone(); let m = 1; cut.forEach((c, k) => { const q = d.dot(c); if (q > lim[k]) m = Math.min(m, lim[k] / q); }); m *= .9 + .22 * fbm(d.x * 2.2 + seed * 9 + 20, d.y * 3 + d.z * 2.2 + 20) + .10 * noise(d.x * 5 + 40, d.y * 17 + d.z * 5 + 40) + .05 * noise(d.x * 15 + 40, d.y * 21 + d.z * 13 + 40); v.copy(d).multiplyScalar(m); p.setXYZ(i, v.x, v.y, v.z); }
-  // the icosahedron is not indexed: smooth normals by averaging equal corners
-  const map = new Map(), key = i => Math.round(p.getX(i) * 400) + ',' + Math.round(p.getY(i) * 400) + ',' + Math.round(p.getZ(i) * 400); g.computeVertexNormals(); const n = g.attributes.normal;
-  for (let i = 0; i < p.count; i++) { const k = key(i), a = map.get(k) || map.set(k, [0, 0, 0]).get(k); a[0] += n.getX(i); a[1] += n.getY(i); a[2] += n.getZ(i); }
-  for (let i = 0; i < p.count; i++) { const a = map.get(key(i)), l = Math.hypot(...a) || 1; n.setXYZ(i, a[0] / l, a[1] / l, a[2] / l); }
+  const r = rng(seed, 61), g = new THREE.IcosahedronGeometry(1, detail), p = g.attributes.position, d = new THREE.Vector3(), tiltA = r.range(-.35, .35), tiltB = r.range(-.35, .35);
+  const cut = Array.from({ length: 13 }, (_, i) => i < 2 ? new THREE.Vector3(tiltA, 1, tiltB).multiplyScalar(i ? -1 : 1).normalize() : new THREE.Vector3(r.range(-1, 1), r.range(-.35, .5), r.range(-1, 1)).normalize()), lim = cut.map((_, i) => i < 2 ? r.range(.5, .68) : r.range(.62, .9));
+  for (let i = 0; i < p.count; i++) { d.fromBufferAttribute(p, i).normalize(); let m = 1; cut.forEach((c, k) => { const q = d.dot(c); if (q > lim[k]) m = Math.min(m, lim[k] / q); });
+    const bed = (d.y * m + tiltA * d.x + tiltB * d.z) * 4.2 + seed + .5 * noise(d.x * 3 + 9, d.z * 3 + 9), f = bed - Math.floor(bed), ledge = .09 * (noise(Math.floor(bed) * 3.1, 2.2) - .3) - .10 * Math.exp(-(((f - .5) / .16) ** 2)) * (1 - Math.abs(d.y));
+    m *= 1 + ledge + .10 * (fbm(d.x * 2.6 + seed * 9 + 20, d.y * 3 + d.z * 2.6 + 20) - .5) + .035 * noise(d.x * 11 + 40, d.y * 13 + d.z * 11 + 40); p.setXYZ(i, d.x * m, d.y * m, d.z * m); }
+  // normals: averaged only between faces that nearly agree, so cracks and edges read as edges
+  g.computeVertexNormals(); const n = g.attributes.normal, map = new Map(), src = n.array.slice(), key = i => Math.round(p.getX(i) * 300) + ',' + Math.round(p.getY(i) * 300) + ',' + Math.round(p.getZ(i) * 300);
+  for (let i = 0; i < p.count; i++) { const k = key(i); (map.get(k) || map.set(k, []).get(k)).push(i); }
+  for (let i = 0; i < p.count; i++) { const a = [0, 0, 0]; for (const j of map.get(key(i))) if (src[i * 3] * src[j * 3] + src[i * 3 + 1] * src[j * 3 + 1] + src[i * 3 + 2] * src[j * 3 + 2] > .86) for (let q = 0; q < 3; q++) a[q] += src[j * 3 + q]; const l = Math.hypot(...a) || 1; n.setXYZ(i, a[0] / l, a[1] / l, a[2] / l); }
   g.deleteAttribute('uv'); g.userData.shared = true; return g;
 }
 
-/** Airy dry-country tree: forked trunk, sprays bunched at the branch ends so that sky shows between them. */
+/**
+ * Airy dry-country tree: limbs fork down to twigs and each twig carries a few small sprays, so sky shows
+ * through the crown. o: { flat 0..1, fork, stems, depth, cards per tip, leaf (spray half-size, m), droop, cells, lod }
+ */
 export function savannaTree(plants, CELL, seed, H, o = {}) {
-  const r = rng(seed, 733), b = plants.builder(), V = (x, y, z) => new THREE.Vector3(x, y, z), flat = o.flat ?? .5, spread = o.spread ?? .42, cells = o.cells || ['olive', 'olive', 'acacia'], C = V(0, H * .72, 0);
-  const sway = y => .35 * (Math.max(0, y) / H) ** 2, tips = [];
+  const r = rng(seed, 733), b = plants.builder(), V = (x, y, z) => new THREE.Vector3(x, y, z), flat = o.flat ?? .5, cells = o.cells || ['olive', 'olive', 'acacia'], tips = [], D = o.depth ?? (o.lod ? 3 : 5), droop = o.droop ?? 0;
+  const sway = y => .35 * (Math.max(0, y) / H) ** 2;
   const grow = (p, d, L, rad, depth) => {
-    const q = p.clone().addScaledVector(d, L); const mid = p.clone().lerp(q, .5).add(V(r.range(-1, 1), r.range(-.3, .3), r.range(-1, 1)).multiplyScalar(L * .09));
-    b.limb(p, mid, rad, rad * .86, o.lod ? 3 : depth > 2 ? 7 : 4, sway(p.y), sway(mid.y)); b.limb(mid, q, rad * .86, rad * .68, o.lod ? 3 : depth > 2 ? 7 : 4, sway(mid.y), sway(q.y));
-    if (depth === 0) { tips.push(q); return; }
-    const n = depth > 2 ? r.int(2, 3) : r.int(2, 3), a0 = r() * 6.283;
-    for (let i = 0; i < n; i++) { const a = a0 + i / n * 6.283 + r.range(-.5, .5), out = r.range(.45, .95) * (depth > 2 ? .8 : 1); const e = d.clone().multiplyScalar(.75).add(V(Math.cos(a) * out, r.range(.05, .5) * (1.25 - flat), Math.sin(a) * out)).normalize(); grow(q, e, L * r.range(.58, .84), rad * r.range(.52, .7), depth - 1); }
-    if (depth === 1) tips.push(q);
+    const bend = V(r.range(-1, 1), r.range(-.4, .3), r.range(-1, 1)).multiplyScalar(L * .13), q = p.clone().addScaledVector(d, L), mid = p.clone().lerp(q, .5).add(bend), sides = o.lod ? 3 : depth > 3 ? 7 : depth > 1 ? 4 : 3;
+    b.limb(p, mid, rad, rad * .84, sides, sway(p.y), sway(mid.y)); b.limb(mid, q, rad * .84, rad * .66, sides, sway(mid.y), sway(q.y));
+    if (depth <= 1) { tips.push(q); if (depth === 1) tips.push(mid); } if (depth === 0) return;
+    const n = depth === D && o.stems ? o.stems : r.chance(.35) ? 3 : 2, a0 = r() * 6.283;
+    for (let i = 0; i < n; i++) { const a = a0 + i / n * 6.283 + r.range(-.6, .6), out = r.range(.4, .95) * (depth > D - 1 ? .75 : 1);
+      const e = d.clone().multiplyScalar(.8).add(V(Math.cos(a) * out, (r.range(0, .55) * (1.2 - flat) - droop * (D - depth) * .12) , Math.sin(a) * out)); if (depth < D - 1) e.y *= 1 - .55 * flat; grow(q, e.normalize(), L * r.range(.6, .86), rad * r.range(.5, .68), depth - 1); }
   };
-  grow(V(0, -.3, 0), V(r.range(-.16, .16), 1, r.range(-.16, .16)).normalize(), H * (o.fork ?? .26), H * .019, o.depth ?? (o.lod ? 3 : 4));
-  let top = 0, wide = 0; for (const t of tips) { top = Math.max(top, t.y); wide = Math.max(wide, Math.hypot(t.x, t.z)); }
+  grow(V(0, -.3, 0), V(r.range(-.18, .18), 1, r.range(-.18, .18)).normalize(), H * (o.fork ?? .24), H * .021, D);
+  let top = 0, low = 1e9; const C = V(0, 0, 0); for (const t of tips) { top = Math.max(top, t.y); low = Math.min(low, t.y); C.add(t); } C.multiplyScalar(1 / tips.length);
+  const wide = Math.max(...tips.map(t => Math.hypot(t.x - C.x, t.z - C.z)));
   for (const t of tips) {
-    const n = o.lod ? 3 : (o.cards ?? 7) * 2, size = H * (o.leaf ?? .042) * (o.lod ? 1.25 : .62), fan = H * (o.leaf ?? .042) * 1.35;
+    const n = o.cards ?? (o.lod ? 2 : 5), size = o.leaf ?? .3;
     for (let i = 0; i < n; i++) {
-      const p = t.clone().add(V(r.range(-1, 1), r.range(-.5, .8), r.range(-1, 1)).multiplyScalar(fan)), nn = V(p.x - C.x, (p.y - C.y) * 1.2 + H * .16, p.z - C.z).normalize().add(V(r.range(-.6, .6), r.range(-.2, .6), r.range(-.6, .6))).normalize();
-      const a = V(r.range(-1, 1), r.range(-.4, .4), r.range(-1, 1)).cross(nn).normalize(), u = nn.clone().cross(a), hh = clamp((p.y / top - .45) * 1.8, 0, 1), k = (.5 + .55 * hh) * r.range(.75, 1.2), s = size * r.range(.6, 1.1);
-      b.card(CELL[cells[i % cells.length]], p, a.multiplyScalar(s), u.multiplyScalar(s * .85), q => V(q.x - C.x, (q.y - C.y) + H * .2, q.z - C.z).normalize(), [k, k, k * .95], sway(p.y), 1);
+      const p = t.clone().add(V(r.range(-1, 1), r.range(-.7, .7), r.range(-1, 1)).multiplyScalar(size * 2.1)); if (droop) p.y -= r() * droop * size * 3;
+      const rel = V((p.x - C.x) / wide, (p.y - C.y) / Math.max(1, top - low) * 1.6, (p.z - C.z) / wide), nn = rel.clone().add(V(r.range(-.7, .7), r.range(.1, .9), r.range(-.7, .7))).normalize();
+      const a = V(r.range(-1, 1), r.range(-.5, .5), r.range(-1, 1)).cross(nn).normalize(), u = nn.clone().cross(a), deep = clamp(rel.length(), 0, 1), k = (.30 + .42 * deep + .46 * clamp(rel.y + .35, 0, 1)) * r.range(.7, 1.25), s = size * r.range(.65, 1.2);
+      b.card(CELL[cells[r.int(0, cells.length - 1)]], p, a.multiplyScalar(s), u.multiplyScalar(s * (droop ? 1.3 : .85)), q => V(q.x - C.x, (q.y - C.y) + wide * .5, q.z - C.z).normalize(), [k, k, k * .95], sway(p.y), 1);
     }
   }
   return b.build();
+}
+
+/** A clump of dry grass: thin curved blades, unit height, for the shader that spreads it round the visitor. */
+export function grassClump(seed, blades, seg, width) {
+  const r = rng(seed, 19), P = [], N = [], U = [], I = [];
+  for (let i = 0; i < blades; i++) { const a = r() * 6.283, d = Math.sqrt(r()) * .24, x = Math.cos(a) * d, z = Math.sin(a) * d, h = r.range(.45, 1), lean = r.range(.1, .5) * h, la = a + r.range(-.9, .9), fa = r() * 6.283, w = width * r.range(.6, 1.2), k = P.length / 3, tone = r();
+    for (let j = 0; j <= seg; j++) { const t = j / seg, cx = x + Math.cos(la) * lean * t * t, cz = z + Math.sin(la) * lean * t * t, y = h * t * (1 - .15 * t), ww = w * (1 - t * .92); for (const e of [-1, 1]) { P.push(cx + Math.cos(fa) * ww * e, y, cz + Math.sin(fa) * ww * e); N.push(Math.cos(la) * .3, 1, Math.sin(la) * .3); U.push(tone, t); } }
+    for (let j = 0; j < seg; j++) { const q = k + j * 2; I.push(q, q + 1, q + 3, q, q + 3, q + 2); } }
+  return { P, N, U, I };
 }
 
 /** Small standing or walking figures for the middle distance; the crowd system supplies people close by. */

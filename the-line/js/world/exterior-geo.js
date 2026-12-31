@@ -8,6 +8,9 @@
 // to the south between km 3 and 64; and the order of landscapes seen in
 // Sentinel-2 imagery: pale coastal plain, brown-red granite cut by pale
 // wadis, then a plateau of orange sand with dark mesas.
+// What follows the published renderings and not the survey: how close the crags
+// crowd the wall (km 55 on), the outcrop at km 6-10, the lagoon beside the west
+// end, and the range on the far side of the water.
 import * as THREE from 'three';
 
 /** Elevation above sea every kilometre from the coast, metres. */
@@ -46,18 +49,40 @@ float gNoise(vec2 p){ vec2 f=floor(p); ivec2 i=ivec2(f); f=p-f; f=f*f*f*(f*(f*6.
   return mix(mix(gHash(i),gHash(i+ivec2(1,0)),f.x),mix(gHash(i+ivec2(0,1)),gHash(i+ivec2(1,1)),f.x),f.y); }
 float gFbm(vec2 p,int n){ float a=.5,s=0.,t=0.; for(int i=0;i<n;i++){ s+=a*gNoise(p); t+=a; p=vec2(.8*p.x-.6*p.y,.6*p.x+.8*p.y)*2.03+vec2(19.7,7.3); a*=.5; } return s/t; }
 float gRidge(vec2 p,int n){ float a=.5,s=0.,w=1.; for(int i=0;i<n;i++){ float r=1.-abs(2.*gNoise(p)-1.); r*=r; s+=a*r*w; w=clamp(r*1.5+.12,0.,1.); p=vec2(.8*p.x-.6*p.y,.6*p.x+.8*p.y)*2.07+vec2(11.3,27.1); a*=.48; } return s; }
+float gSmax(float a,float b,float k){ float h=max(k-abs(a-b),0.)/k; return max(a,b)+h*h*k*.25; }
+// the lagoon north of the west end: metres inside its shore, negative outside
+float lagoonDist(vec2 p){
+  if(abs(p.x+900.)>2700.||p.y>-430.||p.y<-2600.) return -1e4;
+  float edge=smoothstep(-460.,-620.,p.y);
+  p+=(vec2(gFbm(p/430.,4),gFbm(p/430.+9.3,4))-.5)*vec2(520.,460.);
+  float a=(1.-length((p-vec2(330.,-1110.))/vec2(690.,470.)))*480., b=(1.-length((p-vec2(-520.,-1170.))/vec2(600.,380.)))*400., c=(1.-length((p-vec2(700.,-1500.))/vec2(330.,300.)))*300.;
+  vec2 u=p-vec2(-800.,-1130.), v=vec2(-2300.,-260.); float n=110.-length(u-v*clamp(dot(u,v)/dot(v,v),0.,1.));
+  return gSmax(gSmax(a,b,160.),gSmax(c,n,60.),90.)-(1.-edge)*600.; }
 // signed distance to the shore, metres, positive on land
 float shoreDist(float X,float z,float southZ){
   float az=abs(z), wig=smoothstep(160.,1500.,az);
   float xc=-2520.+.45*max(-z-1500.,0.)+wig*(gFbm(vec2(z/900.,3.5),4)-.5)*1500.;
   float zc=southZ+(gFbm(vec2(X/1300.,8.5),5)-.5)*1900.;
-  float s=min(X-xc,max(zc,820.)-z);
-  if(s<0.){ float isle=gFbm(vec2(X,z)/1700.+31.,5); s=max(s,min(-s*.2,1.)*(isle-.70)*2600.-3.); }
+  float s=min(min(X-xc,max(zc,820.)-z),-lagoonDist(vec2(X,z)));
+  if(s<0.&&X<-2700.){ float isle=gFbm(vec2(X,z)/1700.+31.,5); s=max(s,min(-s*.2,1.)*(isle-.755)*2600.-3.); 
+    s=max(s,-26000.-X+(gFbm(vec2(z/5200.,1.5),4)-.5)*7000.); }
   return s; }
+float gCrest(vec2 p){ float r=1.-abs(2.*gNoise(p)-1.); return r*r; }
+// blocks with steep sides, like jointed granite
+float gBlock(vec2 p){ vec2 f=floor(p); ivec2 i=ivec2(f); f=smoothstep(.22,.78,p-f); return mix(mix(gHash(i),gHash(i+ivec2(1,0)),f.x),mix(gHash(i+ivec2(0,1)),gHash(i+ivec2(1,1)),f.x),f.y); }
+// Crags on bare rock, metres: ribs, buttresses and pinnacles at periods of about 220, 90, 40 and 16 m
+float gCrag(vec2 P,int oct){
+  vec2 w=P+(vec2(gNoise(P/140.),gNoise(P/140.+17.))-.5)*90.+(vec2(gNoise(P/31.+3.),gNoise(P/31.+23.))-.5)*16.;
+  float a=gCrest(w/220.), h=52.*pow(a,1.5); if(oct<6) return h;
+  float b=gCrest(vec2(.8*w.x-.6*w.y,.6*w.x+.8*w.y)/92.+5.); h+=28.*pow(b,1.5)*(.35+.65*a); if(oct<7) return h;
+  float c=gBlock(vec2(.6*w.x+.8*w.y,-.8*w.x+.6*w.y)/33.+11.); h+=46.*c*c*c*(.35+.65*a); if(oct<8) return h;
+  return h+13.*pow(gBlock(vec2(.8*w.x+.6*w.y,-.6*w.x+.8*w.y)/13.+3.),2.)*(.4+.6*c); }
 vec2 landHeight(float X,float z,int oct){
   vec4 a=geoRow(X,0), b=geoRow(X,1); float az=abs(z);
   float s=shoreDist(X,z,a.z);
-  if(s<0.){ float reef=gFbm(vec2(X,z)/260.,4); return vec2(${SEA_Y.toFixed(1)}-min(-s*.012,2.2)*(.3+1.4*reef)-44.*smoothstep(250.,1100.,-s+(reef-.5)*1500.),0.); }
+  if(s<0.){ float reef=gFbm(vec2(X,z)/260.,4), lag=lagoonDist(vec2(X,z)), D=44.*smoothstep(250.,1100.,-s+(reef-.5)*1500.);
+    if(lag>0.) D=max(D*step(X,-2000.),18.*smoothstep(75.,230.,lag+(reef-.5)*260.));
+    return vec2(${SEA_Y.toFixed(1)}-min(-s*.016,2.2)*(.3+1.4*reef)-D,0.); }
   float beach=mix(${SEA_Y.toFixed(1)},${GRADE_Y.toFixed(1)},smoothstep(0.,130.,s));
   float w=smoothstep(430.,1500.,az), inland=smoothstep(60.,1500.,s);
   vec2 P=vec2(X,z);
@@ -73,14 +98,30 @@ vec2 landHeight(float X,float z,int oct){
   float m=(r*.62+big*.62-.51+.17*b.x-.12*a.w)*up;
   float rock=smoothstep(.0,.035,m);
   h+=a.x*(max(m,0.)*2.3+rock*.018);
-  // foothill knolls close to the line where the granite begins
-  float kn=max(gRidge(P/1150.+41.,min(oct,6))-.47,0.)*b.x*smoothstep(520.,1000.,az)*(1.-rock);
-  h+=kn*230.; rock=max(rock,smoothstep(0.,.05,kn));
   // orange sand: long wind-drawn dunes
   vec2 d=vec2(P.x*.83+P.y*.56,-P.x*.56+P.y*.83)/vec2(1500.,310.);
   float dn=gRidge(d+gFbm(P/900.,2)*.5,3);
   h+=a.w*(1.-rock*.8)*dn*30.*w;
-  return vec2(mix(beach,${GRADE_Y.toFixed(1)}+max(h,-1.6),inland*w),rock*inland); }
+  h=mix(beach,${GRADE_Y.toFixed(1)}+max(h,-1.6),inland*w); rock*=inland;
+  // broken ranges that crowd the wall where the line cuts through granite: spurs, bays and a wadi between
+  float gr=smoothstep(.55,.95,b.x)*smoothstep(.75,.35,a.w)*step(0.,X), out1=smoothstep(5500.,6300.,X)*smoothstep(10400.,9200.,X)*step(0.,z); gr=max(gr,out1*.62);
+  float cr=0.;
+  if(gr>0.&&az>190.){
+    float sd=z>0.?3.5:9.5, front=400.+(gNoise(vec2(X/760.,sd))-.5)*330.+(gNoise(vec2(X/240.,sd+4.))-.5)*110.+out1*330.;
+    float e=az-front, rise=smoothstep(0.,560.,e), body=gRidge(P/1250.+vec2(gNoise(P/600.),gNoise(P/600.+7.))*.35+41.,min(oct,5));
+    float k=gr*smoothstep(80.,420.,s), hr=rise*(34.+330.*body*body+70.*body)*mix(1.,.45,smoothstep(2200.,5200.,az));
+    float n=k*smoothstep(0.,70.,e-14.*gNoise(P/30.)); h+=k*hr; rock=max(rock,n); cr=n*smoothstep(-20.,260.,e); }
+  // the coast: low, sculpted red knolls with gullies running to the shore
+  float co=smoothstep(8200.,6200.,X)*smoothstep(-9000.,-7000.,X)*smoothstep(300.,620.,az)*smoothstep(15.,240.,s);
+  if(co>0.){ float kn=max(gFbm(P/540.+2.7,min(oct,5))-.37,0.)*88., gu=gCrest((P+(vec2(gNoise(P/170.),gNoise(P/170.+3.))-.5)*190.)/260.+1.7);
+    h+=co*(kn-min(kn*.5,8.)*gu+(oct>5?1.6*gCrest(P/38.):0.)); }
+  // the far side of the water
+  if(X<-24000.){ float f=smoothstep(0.,5200.,-26000.-X+(gFbm(vec2(z/5200.,1.5),4)-.5)*7000.); h+=f*(160.+1700.*gRidge(P/7000.+3.,min(oct,6))); rock=max(rock,f); }
+  cr=max(cr,rock*smoothstep(.02,.2,m)*.8*step(-20000.,X));
+  if(cr>0.){ h+=cr*gCrag(P,oct);
+    // strata: treads and risers about 13 m high, so crests break into steps
+    float t=h/13.+gNoise(P/160.)*2., i=floor(t); h=mix(h,h+13.*(smoothstep(.12,.72,t-i)-(t-i)),cr*.62); }
+  return vec2(h,rock); }
 `;
 
 // ---- the same in JavaScript -------------------------------------------------
@@ -88,30 +129,67 @@ const row = (X, r, out) => { const k = Math.max(0, Math.min(KMS - 1.001, X / 100
 const hash = (x, y) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h & 0xffffff) / 16777215; };
 const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f = f * f * f * (f * (f * 6 - 15) + 10); g = g * g * g * (g * (g * 6 - 15) + 10);
   const a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1); return (a + (b - a) * f) * (1 - g) + (c + (d - c) * f) * g; };
-const fbm = (x, y, n) => { let a = .5, s = 0, t = 0; for (let i = 0; i < n; i++) { s += a * noise(x, y); t += a; [x, y] = [(.8 * x - .6 * y) * 2.03 + 19.7, (.6 * x + .8 * y) * 2.03 + 7.3]; a *= .5; } return s / t; };
+export const fbm = (x, y, n) => { let a = .5, s = 0, t = 0; for (let i = 0; i < n; i++) { s += a * noise(x, y); t += a; [x, y] = [(.8 * x - .6 * y) * 2.03 + 19.7, (.6 * x + .8 * y) * 2.03 + 7.3]; a *= .5; } return s / t; };
 const ridge = (x, y, n) => { let a = .5, s = 0, w = 1; for (let i = 0; i < n; i++) { let r = 1 - Math.abs(2 * noise(x, y) - 1); r *= r; s += a * r * w; w = Math.max(0, Math.min(1, r * 1.5 + .12)); [x, y] = [(.8 * x - .6 * y) * 2.07 + 11.3, (.6 * x + .8 * y) * 2.07 + 27.1]; a *= .48; } return s; };
 const ss = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }, mix = (a, b, t) => a + (b - a) * t;
 const A = [0, 0, 0, 0], B = [0, 0, 0, 0];
+const smax = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.max(a, b) + h * h * k * .25; };
+/** Metres inside the shore of the lagoon beside the west end; negative outside. */
+export function lagoonDistance(x, z) {
+  if (Math.abs(x + 900) > 2700 || z > -430 || z < -2600) return -1e4;
+  const edge = ss(460, 620, -z), px = x + (fbm(x / 430, z / 430, 4) - .5) * 520, pz = z + (fbm(x / 430 + 9.3, z / 430 + 9.3, 4) - .5) * 460;
+  const e = (cx, cz, rx, rz) => 1 - Math.hypot((px - cx) / rx, (pz - cz) / rz), a = e(330, -1110, 690, 470) * 480, b = e(-520, -1170, 600, 380) * 400, c = e(700, -1500, 330, 300) * 300;
+  const ux = px + 800, uz = pz + 1130, vx = -2300, vz = -260, t = Math.max(0, Math.min(1, (ux * vx + uz * vz) / (vx * vx + vz * vz))), n = 110 - Math.hypot(ux - vx * t, uz - vz * t);
+  return smax(smax(a, b, 160), smax(c, n, 60), 90) - (1 - edge) * 600;
+}
+const farShore = (X, z) => -26000 - X + (fbm(z / 5200, 1.5, 4) - .5) * 7000;
 function shore(X, z, southZ) {
   const wig = ss(160, 1500, Math.abs(z)), xc = -2520 + .45 * Math.max(-z - 1500, 0) + wig * (fbm(z / 900, 3.5, 4) - .5) * 1500, zc = southZ + (fbm(X / 1300, 8.5, 5) - .5) * 1900;
-  let s = Math.min(X - xc, Math.max(zc, 820) - z);
-  if (s < 0) s = Math.max(s, Math.min(-s * .2, 1) * (fbm(X / 1700 + 31, z / 1700 + 31, 5) - .70) * 2600 - 3);
+  let s = Math.min(X - xc, Math.max(zc, 820) - z, -lagoonDistance(X, z));
+  if (s < 0 && X < -2700) { s = Math.max(s, Math.min(-s * .2, 1) * (fbm(X / 1700 + 31, z / 1700 + 31, 5) - .755) * 2600 - 3); s = Math.max(s, farShore(X, z)); }
   return s;
+}
+const crest = (x, y) => { const r = 1 - Math.abs(2 * noise(x, y) - 1); return r * r; };
+const block = (x, y) => { const i = Math.floor(x), j = Math.floor(y), f = ss(.22, .78, x - i), g = ss(.22, .78, y - j), a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1); return (a + (b - a) * f) * (1 - g) + (c + (d - c) * f) * g; };
+function crag(x, z) {
+  const u = x + (noise(x / 140, z / 140) - .5) * 90 + (noise(x / 31 + 3, z / 31 + 3) - .5) * 16, v = z + (noise(x / 140 + 17, z / 140 + 17) - .5) * 90 + (noise(x / 31 + 23, z / 31 + 23) - .5) * 16;
+  const a = crest(u / 220, v / 220), b = crest((.8 * u - .6 * v) / 92 + 5, (.6 * u + .8 * v) / 92 + 5), c = block((.6 * u + .8 * v) / 33 + 11, (-.8 * u + .6 * v) / 33 + 11);
+  return 52 * a ** 1.5 + 28 * b ** 1.5 * (.35 + .65 * a) + 46 * c * c * c * (.35 + .65 * a) + 13 * block((.8 * u + .6 * v) / 13 + 3, (-.6 * u + .8 * v) / 13 + 3) ** 2 * (.4 + .6 * c);
 }
 /** Height of the open ground (or sea bed) at absolute X, z, relative to the canyon floor. */
 export function landHeight(X, z) {
   row(X, 0, A); row(X, 1, B); const az = Math.abs(z), s = shore(X, z, A[2]);
-  if (s < 0) { const reef = fbm(X / 260, z / 260, 4); return SEA_Y - Math.min(-s * .012, 2.2) * (.3 + 1.4 * reef) - 44 * ss(250, 1100, -s + (reef - .5) * 1500); }
+  if (s < 0) {
+    const reef = fbm(X / 260, z / 260, 4), lag = lagoonDistance(X, z); let D = 44 * ss(250, 1100, -s + (reef - .5) * 1500);
+    if (lag > 0) D = Math.max(X <= -2000 ? D : 0, 18 * ss(75, 230, lag + (reef - .5) * 260));
+    return SEA_Y - Math.min(-s * .016, 2.2) * (.3 + 1.4 * reef) - D;
+  }
   const beach = mix(SEA_Y, GRADE_Y, ss(0, 130, s)), w = ss(430, 1500, az), inland = ss(60, 1500, s);
-  if (w <= 0) return beach;
-  let h = (fbm(X / 820, z / 820, 6) - .42) * 2 * (5 + .012 * A[0]) * w * mix(.35, 1, B[0]);
-  h += B[1] * .55 * ss(900, 6000, az) * w;
-  const up = ss(480, 480 + A[1], az), r = ridge(X / 4600 + fbm(X / 3900 + 5, z / 3900 + 5, 3) * .9, z / 4600 + fbm(X / 3900 + 17, z / 3900 + 17, 3) * .9, 8);
-  const m = (r * .62 + fbm(X / 11000 + 3, z / 11000 + 3, 3) * .62 - .51 + .17 * B[0] - .12 * A[3]) * up;
-  let rock = ss(0, .035, m); h += A[0] * (Math.max(m, 0) * 2.3 + rock * .018);
-  const kn = Math.max(ridge(X / 1150 + 41, z / 1150 + 41, 6) - .47, 0) * B[0] * ss(520, 1000, az) * (1 - rock); h += kn * 230; rock = Math.max(rock, ss(0, .05, kn));
-  const wob = fbm(X / 900, z / 900, 2) * .5; h += A[3] * (1 - rock * .8) * ridge((X * .83 + z * .56) / 1500 + wob, (-X * .56 + z * .83) / 310 + wob, 3) * 30 * w;
-  return mix(beach, GRADE_Y + Math.max(h, -1.6), inland * w);
+  let h = beach, rock = 0, m = 0;
+  if (w > 0) {
+    h = (fbm(X / 820, z / 820, 6) - .42) * 2 * (5 + .012 * A[0]) * w * mix(.35, 1, B[0]) + B[1] * .55 * ss(900, 6000, az) * w;
+    const up = ss(480, 480 + A[1], az), r = ridge(X / 4600 + fbm(X / 3900 + 5, z / 3900 + 5, 3) * .9, z / 4600 + fbm(X / 3900 + 17, z / 3900 + 17, 3) * .9, 8);
+    m = (r * .62 + fbm(X / 11000 + 3, z / 11000 + 3, 3) * .62 - .51 + .17 * B[0] - .12 * A[3]) * up;
+    rock = ss(0, .035, m); h += A[0] * (Math.max(m, 0) * 2.3 + rock * .018);
+    const wob = fbm(X / 900, z / 900, 2) * .5; h += A[3] * (1 - rock * .8) * ridge((X * .83 + z * .56) / 1500 + wob, (-X * .56 + z * .83) / 310 + wob, 3) * 30 * w;
+    h = mix(beach, GRADE_Y + Math.max(h, -1.6), inland * w); rock *= inland;
+  }
+  const out = ss(5500, 6300, X) * (1 - ss(9200, 10400, X)) * (z >= 0 ? 1 : 0), gr = Math.max(ss(.55, .95, B[0]) * (1 - ss(.35, .75, A[3])) * (X >= 0 ? 1 : 0), out * .62); let cr = 0;
+  if (gr > 0 && az > 190) {
+    const sd = z > 0 ? 3.5 : 9.5, e = az - (400 + (noise(X / 760, sd) - .5) * 330 + (noise(X / 240, sd + 4) - .5) * 110 + out * 330);
+    const body = ridge(X / 1250 + noise(X / 600, z / 600) * .35 + 41, z / 1250 + noise(X / 600 + 7, z / 600 + 7) * .35 + 41, 5), k = gr * ss(80, 420, s);
+    h += k * ss(0, 560, e) * (34 + 330 * body * body + 70 * body) * mix(1, .45, ss(2200, 5200, az));
+    const n = k * ss(0, 70, e - 14 * noise(X / 30, z / 30)); rock = Math.max(rock, n); cr = n * ss(-20, 260, e);
+  }
+  const co = (1 - ss(6200, 8200, X)) * ss(-9000, -7000, X) * ss(300, 620, az) * ss(15, 240, s);
+  if (co > 0) {
+    const kn = Math.max(fbm(X / 540 + 2.7, z / 540 + 2.7, 5) - .37, 0) * 88, gu = crest((X + (noise(X / 170, z / 170) - .5) * 190) / 260 + 1.7, (z + (noise(X / 170 + 3, z / 170 + 3) - .5) * 190) / 260 + 1.7);
+    h += co * (kn - Math.min(kn * .5, 8) * gu + 1.6 * crest(X / 38, z / 38));
+  }
+  if (X < -24000) { const f = ss(0, 5200, farShore(X, z)); h += f * (160 + 1700 * ridge(X / 7000 + 3, z / 7000 + 3, 6)); rock = Math.max(rock, f); }
+  cr = Math.max(cr, X >= -20000 ? rock * ss(.02, .2, m) * .8 : 0);
+  if (cr > 0) { h += cr * crag(X, z); const t = h / 13 + noise(X / 160, z / 160) * 2, f = t - Math.floor(t); h += 13 * (ss(.12, .72, f) - f) * cr * .62; }
+  return h;
 }
 /** Signed distance to the sea shore at absolute X, z: positive on land. */
 export const shoreDistance = (X, z) => shore(X, z, row(X, 0, A)[2]);

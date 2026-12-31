@@ -227,7 +227,7 @@ export function buildStation(ctx, signs, people) {
   table.sign = mat('sign', 0, signs.atlas); table.strip = mat('sign', 0, signs.strips);
   const hall = new THREE.Group(), shaft = new THREE.Group(), T = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
   hall.add(halfHall(!!ctx.systems.lifts?.stationLobby).build(table, HALVES)); hall.add(column().build(table, COLS.flatMap(x => [T(x, 0, COL_Z), T(x, 0, -COL_Z)])));
-  if (people) hall.add(crowd(people, waitingSpots(.45 + .55 * ctx.q.density), 0, 11, HALVES));
+  const waiting = people && crowd(people, waitingSpots(.45 + .55 * ctx.q.density), 0, 11, HALVES); if (waiting) hall.add(waiting);
   const lid = new Mesher(); lid.alongX('vault', [[33.5, 20.65], [37.5, 19.95], [42.5, 18.1]], 75, 90, C.white); const lidMesh = lid.build(table, HALVES); hall.add(lidMesh);
   const e = new Mesher(); escalatorShaft(e); houseInside(e); shaft.add(e.build(table, HALVES));
   const up = belt([ESC.lanes[0], ESC.lanes[1]]).build(table, HALVES), down = belt([ESC.lanes[2], ESC.lanes[3]]).build(table, HALVES); shaft.add(up, down);
@@ -239,7 +239,7 @@ export function buildStation(ctx, signs, people) {
   for (let h = 0; h < 2; h++) for (const x of LIFT_X) cabState.push({ h, x, ph: ((x * 7.31 + h * 13.7) % 34 + 34) % 34 });
   const set = (g, i) => { for (const o of g.children) o.setMatrixAt(i, mt); };
   const open = [-1, -1, -1, -1];
-  return { hall, shaft, lidMesh, pav,
+  return { hall, shaft, lidMesh, pav, crowd: waiting,
     /** t: seconds; doors: how far each track's platform doors are open, 0..1. */
     update(t, doors) {
       const P = 34, H = 48; let i = 0;

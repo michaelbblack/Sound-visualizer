@@ -49,7 +49,7 @@ export function create(ctx) {
       const wallPressure = M.wallLoad(climate.gust * M.profile(Math.max(y, 0) + 1.7)).q / 1000;
       let note;
       if (where === 'tunnel') note = 'Rock tunnel: conditioned air, no daylight.';
-      else if (where === 'outside') note = climate.dust > .4 ? 'Dust storm: visibility a few hundred metres.' : 'Open desert beside a 500 m mirror.';
+      else if (where === 'outside') note = climate.dust > .4 ? 'Dust storm: about a kilometre of visibility, less near the ground.' : 'Open desert beside a 500 m mirror.';
       else if (where === 'roof') note = climate.wind > 20 ? 'Gale on the open roof: unsafe to stand, sand pouring into the canyon.' : 'Open roof: full sun and no shelter.';
       else if (sunHours < .05) note = 'No direct sun reaches this height today' + (light.share > .25 ? '; lamps run at noon.' : '.');
       else if (sunHours < 1.5) note = `Under ${Math.max(1, Math.ceil(sunHours))} h of direct sun a day here` + (light.share > .25 ? '; lamps run at noon.' : '.');
@@ -86,7 +86,8 @@ export function create(ctx) {
     M.windDir(t, dir);
     climate.dust += (dustFor(climate.wind) - climate.dust) * (1 - Math.exp(-dt / 6));
     const g10 = climate.gust * M.profile(10);
-    U.uWind.value.set(dir.x * g10, 0, dir.z * g10); U.uDust.value = climate.dust;
+    U.uWind.value.set(dir.x * g10, 0, dir.z * g10); // seen from outside, the thick of it races along the ground (climate-fx) and the air above is clearer
+    U.uDust.value = climate.dust * (1 - .25 * (1 - U.uInside.value) * (ctx.player.y > -20 ? 1 : 0));
     const p = ctx.player;
     M.localWind(climate.gust, dir, p.X, p.y, p.z, here);
     buffet(dt, p);

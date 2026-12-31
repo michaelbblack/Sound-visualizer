@@ -1,6 +1,7 @@
 // What the weather looks like: grains and motes round the camera, sand pouring over the
 // roof edges, low streamers on desert and roof, cooling mist, and a dust pall on the sky.
-// Everything is instanced quads moved in the vertex shader; under 19k triangles, 5 draws.
+// Seen from the desert, the dust standing in the shadow of the wall and the sheets that race
+// along its foot. Mostly instanced quads moved in the vertex shader; under 19k triangles, 6 draws.
 import * as THREE from 'three';
 import { shaderMaterial } from '../core/shared.js';
 import { rng } from '../core/rng.js';
@@ -120,6 +121,44 @@ const MIST = /* glsl */`
     quad(c, vec3(1., 0., 0.), size, size);
   }`;
 
+// Air in front of the outer wall, drawn on a plane just off the glass. On the side away from
+// the sun a column of dust 200 m deep stands in the shadow of the building: it scatters no
+// sunlight, so the wall shows dark against the lit dust behind it, as a hill does. Low down,
+// sheets of sand run along the foot of it with the wind.
+const FACE_V = /* glsl */`
+  uniform float uOriginX; varying vec3 vP;
+  void main(){ vP = vec3(clamp(cameraPosition.x + position.x, -70. - uOriginX, 170030. - uOriginX), position.y, position.z * sign(cameraPosition.z));
+    gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.);
+    #ifdef PULL
+      gl_Position.z *= 1.008;           // reversed depth: just in front of the mirror, which is itself drawn a little forward
+    #endif
+  }`;
+const FACE_F = /* glsl */`
+  varying vec3 vP; uniform vec2 uRun; uniform float uShade;
+  void main(){
+    float d = distance(cameraPosition, vP), X = vP.x + uOriginX, y = vP.y;
+    float clearing = exp(-d * uDust * uDust / 900.);
+    vec2 q = vec2(X - uRun.x, y);
+    float big = lnNoise(q * vec2(.006, .012) + 3.), mid = lnNoise(q * vec2(.017, .05)), fine = lnNoise(q * vec2(.06, .22));
+    // tops of the sheets: torn, up to about 90 m
+    float top = 18. + 85. * big * big + 26. * mid;
+    float sheet = smoothstep(top, top * .25, y + 16. * fine) * (.55 + .45 * mid);
+    vec3 dark = uDustCol * .10 + uSkyAmb * .05, lit = uDustCol * (.62 + .5 * mid) * mix(1., .62, uShade);
+    float a = uShade * .92 * smoothstep(0., .5, uDust) * clearing * (.9 + .1 * big);
+    vec3 c = mix(dark, lit, sheet); a = mix(a, .86, sheet * smoothstep(.1, .6, uDust));
+    if (a < .004) discard;
+    gl_FragColor = vec4(lnHaze(c, vP, d * .2), a);
+  }`;
+function facePlane(reversed) {
+  const xs = [0]; for (let d = 80, x = 0; x < 9000; d *= 1.25) { x += d; xs.push(x); xs.unshift(-x); }
+  const p = [], ix = []; for (const x of xs) p.push(x, .2, 100.7, x, 501, 100.7);
+  for (let i = 0; i < xs.length - 1; i++) { const a = i * 2; ix.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix);
+  const m = shaderMaterial({ defines: reversed ? { PULL: 1 } : {}, uniforms: { uRun: { value: new THREE.Vector2() }, uShade: { value: 0 } }, vertexShader: FACE_V, fragmentShader: FACE_F, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = 19; mesh.raycast = () => {};
+  return { mesh, u: m.uniforms };
+}
+
 export function createFx(ctx) {
   const k = .4 + .6 * ctx.q.density, n = c => Math.round(c * k);
   const grains = layer(n(4200), [1.05, .74, .44], GRAINS);
@@ -137,7 +176,8 @@ export function createFx(ctx) {
         float a = uDust * mix(.95, .3, smoothstep(0., .7 + .2 * band, d.y)) + .5 * uDust * pow(max(dot(d, uSunDir), 0.), 30.);
         gl_FragColor = vec4(c * (1. + .1 * band), clamp(a, 0., .96)); }` }));
   pall.frustumCulled = false; pall.renderOrder = -999; pall.raycast = () => {};
-  const all = [grains.mesh, veil.mesh, stream.mesh, mist.mesh, pall]; ctx.scene.add(...all);
+  const face = facePlane(ctx.renderer.capabilities.reversedDepthBuffer === true);
+  const all = [grains.mesh, veil.mesh, stream.mesh, mist.mesh, pall, face.mesh]; ctx.scene.add(...all);
 
   const off = new THREE.Vector3(), flat = new THREE.Vector3(), vel = new THREE.Vector3();
   const wrap = (v, L) => ((v % L) + L) % L;
@@ -165,6 +205,11 @@ export function createFx(ctx) {
     stream.u.uRoof.value = onRoof ? 1 : 0; stream.u.uTint.value.setRGB(...(onRoof ? [.95, .66, .38] : [1.7, 1.3, .9]));
     stream.u.uCam.value.set(wrap(p.X, 220), 0, wrap(p.z, 220)); stream.u.uOff.value.copy(flat); stream.u.uVel.value.set(dir.x * free, 0, dir.z * free);
     show(stream, under || (!onRoof && camY > 180) ? 0 : THREE.MathUtils.smoothstep(free, 7, 22));
+
+    face.mesh.visible = !under && Math.abs(p.z) > 101 && climate.dust > .02;
+    face.u.uRun.value.set(wrap(face.u.uRun.value.x + dir.x * free * .7 * dt, 1e5), 0);
+    const sun = ctx.env.sun ?? ctx.U.uSunDir.value;                         // which side is in shadow
+    face.u.uShade.value = THREE.MathUtils.smoothstep(-sun.z * Math.sign(p.z), -.12, .12);
 
     mist.u.uCam.value.set(wrap(p.X, NOZZLE * 16), 0, 0); mist.u.uVel.value.set(here.x * .25, 0, here.z * .25);
     const hot = ctx.env.hour > 8 && ctx.env.hour < 22 ? 1 : .35;

@@ -9,30 +9,39 @@ void main(){ vUv=uv; vK=aK; vec4 p=modelMatrix*vec4(position,1.); vWP=p.xyz; vNw
 // light arriving in the humid air at a point, brightest looking towards the sun
 const AIR = /* glsl */`vec3 hgAir(vec3 p, vec3 v){ float mu=max(dot(v,uSunDir),0.), up=smoothstep(330.,500.,p.y); return (uSunColor*(.05+.12*mu*mu)*(.05+.95*up)+uSkyAmb*.55)*mix(.10,1.,exp(-(500.-min(p.y,500.))/150.))+lnArt(p)*vec3(.075,.066,.052); }`;
 
+/** Falling water. vK = [seed, drop, width, strength]; a negative seed is loose spray. */
 export const fallMat = shaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: VSF, fragmentShader: /* glsl */`${AIR}
 varying vec2 vUv; varying vec3 vWP; varying vec4 vK; varying vec3 vNw;
-void main(){ float s=vK.x, H=vK.y, W=vK.z; float dn=(1.-vUv.y)*H, x=(vUv.x-.5)*W; float t=uTime;
-  // water accelerates, so the pattern stretches as it drops
-  float fall=sqrt(dn*2./9.8+.04)-t; float wob=.5*(lnNoise(vec2(dn*.05+s,t*.4))-.5)*min(1.,dn/30.);
-  float a=lnNoise(vec2((x+wob)*1.7+s*9.,fall*5.)), b=lnNoise(vec2((x+wob)*5.+s*3.,fall*11.+3.)), c=lnNoise(vec2((x+wob)*13.,fall*24.));
-  float d=a*.5+b*.32+c*.18; float edge=smoothstep(0.,.22,vUv.x)*smoothstep(1.,.78,vUv.x); float thin=mix(.16,.36,smoothstep(0.,120.,dn));
-  float al=smoothstep(thin,thin+.32,d*(.55+.6*edge))*edge; al=mix(al,edge*.75,smoothstep(12.,0.,dn)*.8); al*=vK.w*(.75+.25*smoothstep(0.,3.,dn));
-  vec3 v=normalize(vWP-cameraPosition); float mu=max(dot(v,uSunDir),0.);
-  vec3 col=hgAir(vWP,v)*4.2*(.40+1.*d)+uSunColor*.16*smoothstep(400.,470.,vWP.y)*(.4+mu); gl_FragColor=vec4(lnHaze(col,vWP,distance(vWP,cameraPosition)),al); }` });
+void main(){ float s=abs(vK.x), dn=(1.-vUv.y)*vK.y, x=(vUv.x-.5)*vK.z, t=uTime; float px=max(fwidth(x),1e-4); vec3 v=normalize(vWP-cameraPosition); float dist=distance(vWP,cameraPosition), al, body;
+  // seconds since this water left the lip: features stay with the water, so they stretch as it speeds up
+  float age=sqrt(dn*.204+.02), id=age-t*(.92+.05*fract(s*.37));
+  if(vK.x<0.){                                             // spray: soft plumes that hang back and drift
+    float n=lnFbm(vec2(x*.16+t*.12,id*1.5+s)), m=lnNoise(vec2(x*.05,dn*.02-t*.25)); float r=abs(x)/(vK.z*.5); al=smoothstep(.36,.80,n*.75+m*.35)*(1.-smoothstep(.15,.9,r))*smoothstep(20.,190.,dn)*.55; body=.75; }
+  else {
+    float sway=(lnNoise(vec2(dn*.018+s,t*.25))-.5)*min(2.2,dn*.02); x+=sway;
+    float w=vK.z*.5*(mix(.34,.62,smoothstep(0.,160.,dn))+.20*(lnNoise(vec2(dn*.03+s*3.,id*1.3))-.4)); // each sheet narrows and swells
+    float loose=smoothstep(45.,230.,dn), e=abs(x)/max(w,.1), rag=lnNoise(vec2(x*.9+s,id*6.))*.55+lnNoise(vec2(x*2.6,id*13.+s))*.3;
+    float edge=1.-smoothstep(mix(.70,.25,loose),mix(1.,1.25,loose),e+(rag-.4)*mix(.25,.75,loose));
+    float sheet=lnNoise(vec2(x*1.3+s*5.,id*2.2))*.6+lnNoise(vec2(x*3.9+s,id*5.))*.4;            // broad folds near the top
+    float q=id*7., c1=lnNoise(vec2(x*1.1+s*7.,q)), c2=lnNoise(vec2(x*2.8+s*3.,q*2.3)), c3=lnNoise(vec2(x*7.,q*5.)); // clumps
+    float clump=c1*.52+mix(.24,c2*.33,smoothstep(.9,.2,px))+mix(.09,c3*.18,smoothstep(.35,.05,px)); body=mix(sheet,clump,loose*.85+.1);
+    al=mix(.62+.36*sheet,smoothstep(.36,.74,clump+.06),loose)*edge; al*=mix(1.,.74,smoothstep(330.,495.,dn)); }
+  al*=vK.w; float mu=max(dot(v,uSunDir),0.);
+  vec3 col=hgAir(vWP,v)*(1.05+2.3*body*body)*mix(1.55,1.,smoothstep(330.,460.,vWP.y)); gl_FragColor=vec4(lnHaze(col,vWP,dist),clamp(al,0.,.94)); }` });
 
 export const mistMat = shaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: VSF, fragmentShader: /* glsl */`${AIR}
 varying vec2 vUv; varying vec3 vWP; varying vec4 vK; varying vec3 vNw;
 void main(){ vec3 v=vWP-cameraPosition; float dist=length(v); v/=dist; vec2 p=vUv*2.-1.; float r=1.-smoothstep(.25,1.,length(p*vec2(1.,1.)));
   vec2 q=vUv*vK.yz*.055+vK.x*7.; float n=lnFbm(q+vec2(uTime*.02,-uTime*.012))*1.35-.2; float hi=smoothstep(300.,380.,vWP.y); float a=r*smoothstep(.05,.75,n)*vK.w; a*=smoothstep(4.,26.,dist)*smoothstep(.02,.35,abs(dot(v,vNw)))*smoothstep(502.,480.,cameraPosition.y);
-  gl_FragColor=vec4(lnHaze(hgAir(vWP,v)*mix(4.2,3.6,hi),vWP,dist),clamp(a,0.,1.)); }` });
+  gl_FragColor=vec4(lnHaze(hgAir(vWP,v)*mix(4.4,2.6,hi),vWP,dist),clamp(a,0.,1.)); }` });
 
 /** a veil of lit haze across the canyon: soft at the edges, streaked along the sun's slope */
 export const veilMat = shaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: VSF, fragmentShader: /* glsl */`${AIR}
 varying vec2 vUv; varying vec3 vWP; varying vec4 vK; varying vec3 vNw;
 void main(){ vec3 v=vWP-cameraPosition; float dist=length(v); v/=dist; float ex=smoothstep(0.,.26,vUv.x)*smoothstep(1.,.74,vUv.x)*smoothstep(0.,.22,vUv.y)*smoothstep(1.,.86,vUv.y);
   float sl=uSunDir.z/max(uSunDir.y,.12); float st=lnNoise(vec2((vWP.z-vWP.y*sl)*.17+vK.x*5.,vK.x))*.6+lnNoise(vec2((vWP.z-vWP.y*sl)*.5,vK.x*3.))*.4; float n=lnFbm(vWP.zy*.035+vK.x+uTime*.01);
-  float mu=max(dot(v,uSunDir),0.); float a=ex*vK.w*(.35+.55*st+.4*n)*smoothstep(12.,60.,dist)*smoothstep(.05,.6,abs(dot(v,vNw))); a*=max(step(20.,vK.x),.35+.65*smoothstep(340.,440.,vWP.y)); a*=(1.-.7*uNight)*uInside*smoothstep(502.,470.,cameraPosition.y); if(a<.002) discard;
-  vec3 c=(uSunColor*(.05+.12*mu*mu)+uSkyAmb*.5)*mix(1.6,2.1,smoothstep(360.,450.,vWP.y))*(1.+.5*step(20.,vK.x))*mix(1.,3.6,smoothstep(450.,505.,vWP.y))*vec3(.92,.97,1.04); gl_FragColor=vec4(c,clamp(a,0.,.85)); }` });
+  float mu=max(dot(v,uSunDir),0.); float a=ex*vK.w*(.35+.55*st+.4*n)*smoothstep(12.,60.,dist)*smoothstep(.05,.6,abs(dot(v,vNw))); a*=max(step(20.,vK.x),.35+.65*smoothstep(340.,440.,vWP.y)); a*=(1.-.7*uNight)*uInside*smoothstep(502.,470.,cameraPosition.y)*mix(1.,smoothstep(330.,190.,dist),smoothstep(425.,470.,vWP.y)); if(a<.002) discard;
+  vec3 c=(uSunColor*(.05+.12*mu*mu)+uSkyAmb*.5)*mix(1.1,1.25,smoothstep(360.,450.,vWP.y))*(1.+.5*step(20.,vK.x))*mix(1.,1.9,smoothstep(450.,505.,vWP.y))*vec3(.92,.97,1.04); gl_FragColor=vec4(c,clamp(a,0.,.85)); }` });
 
 export const waterMat = patch(new THREE.MeshStandardMaterial({ color: 0x1a2a22, roughness: .08 }), 'hg-water', {
   uniforms: { tWave: { value: null } }, fPars: 'uniform sampler2D tWave;',

@@ -41,7 +41,7 @@ export function applyLight() {
   sun.setRGB(c.r * k, c.g * k * (1 - .12 * d), c.b * k * (1 - .35 * d));
   const q = U.uDustCol.value; amb.setRGB(a.r + (q.r * .8 - a.r) * lift, a.g + (q.g * .8 - a.g) * lift, a.b + (q.b * .8 - a.b) * lift);
   // the sun rakes a band at the top of one wall; that band lights everything below it
-  const across = Math.abs(s.z), depth = Math.min(500, 48 * Math.max(s.y, 0) / Math.max(across, .02)), g = .06 * (across * .9 + Math.max(s.y, 0) * .25);
+  const across = Math.abs(s.z), depth = Math.min(500, 48 * Math.max(s.y, 0) / Math.max(across, .02)), g = .11 * (across * .9 + Math.max(s.y, 0) * .25);
   U.uBounce.value.set(sun.r * g, sun.g * g * .93, sun.b * g * .84, 500 - depth);
 }
 
@@ -99,7 +99,7 @@ float lnSkyVis(vec3 p){ vec3 v=lnSlot(p); return mix(1., clamp(length(v)*1.1+.03
 // mean radiance of the canyon walls at a height: the glow that fills shade and haze
 vec3 lnGlow(float y){
   float up=max(500.-y,0.);
-  return uNight*vec3(.005,.0085,.016)*(.4+.6*exp(-up/220.)) + uSkyAmb*(.035+.42*exp(-up/115.)) + uBounce.rgb*(.05+.95*exp(-max(uBounce.w-y,0.)/85.)); }
+  return uNight*vec3(.022,.036,.062)*(.5+.5*exp(-up/220.)) + uSkyAmb*(.03+.42*exp(-up/115.)) + uBounce.rgb*(.04+.96*exp(-max(uBounce.w-y,0.)/110.)); }
 // the outer wall seen from inside: sky and bright desert through tinted glass, sunny on one side
 vec3 lnSideLight(vec3 p, vec3 n){
   float az=abs(p.z), sg=p.z<0.?-1.:1., f=exp(-max(97.5-az,0.)/17.)*(.42+.58*n.z*sg);
@@ -108,13 +108,15 @@ vec3 lnSideLight(vec3 p, vec3 n){
 // indirect light in the canyon, as mean incoming radiance for a surface facing n
 vec3 lnAmbient(vec3 p, vec3 n){
   float deep=exp(-max(abs(p.z)-40.,0.)/26.), sg=p.z<0.?-1.:1.;
-  vec3 c=uSkyAmb*1.15*max(dot(n,lnSlot(p)),0.);
+  // sky light reaching a floor has mostly struck the cream and bronze walls on the way down
+  float up=max(n.y,0.); vec3 sk=uSkyAmb*1.15; sk=mix(sk,dot(sk,vec3(.3,.6,.1))*vec3(1.13,1.,.84),up*(.62-.4*uNight));
+  vec3 c=sk*max(dot(n,lnSlot(p)),0.)+uNight*vec3(.026,.043,.072)*(.45+.55*up);
   c+=lnGlow(p.y)*(.45-.05*n.y+.27*(-n.z*sg))*deep;                                 // walls opposite, floor below
   c+=lnSideLight(p,n);
   float dk=mod(p.y+.5,100.), art=lnArt(p);
   float walk=smoothstep(20.,1.,dk)*smoothstep(14.,30.,abs(p.z))*step(-2.,p.y);      // lamps under the canopies and along the walks
   float fl=max(n.y,0.), pool=1.-.62*fl*(1.-pow(.5+.5*cos(p.x*.62831853),1.6)*(.45+.55*smoothstep(13.,5.,abs(abs(p.z)-37.))));
-  c+=art*vec3(1.,.75,.52)*(0.018+.135*walk*pool*(.7+.3*n.y)+.05*smoothstep(60.,0.,p.y)*(1.-walk));
+  c+=art*vec3(1.,.78,.57)*(0.018+.135*walk*pool*(.7+.3*n.y)+.05*smoothstep(60.,0.,p.y)*(1.-walk));
   return c; }
 // what a reflection ray sees from inside the canyon: sky through the slot, or lit walls
 vec3 lnEnvR(vec3 p, vec3 r, float rough, vec3 skyc){
@@ -141,6 +143,9 @@ float lnSunFar(vec3 p){
   vec3 s=uSunDir; float up=max(500.-p.y,0.), t=up/max(s.y,.01), z=p.z+s.z*t, ins=lnInside(p);
   float slot=smoothstep(30.,22.,abs(z))*smoothstep(46.,34.,abs(p.z))+smoothstep(6.,0.,up)
     +smoothstep(70.,92.,abs(p.z))*step(0.,s.z*p.z);                                // straight in through the outer glass
+  // the west end is open: low evening sun runs down the canyon through the portal
+  if(s.x<-.02&&slot<1.){ float a=(p.x+uOriginX+70.)/-s.x, w=5.+a*.03; vec3 e=p+s*a;
+    slot=max(slot,step(0.,a)*smoothstep(57.+w,57.-w,abs(e.z))*smoothstep(410.+w,410.-w,e.y)*smoothstep(-w,w,e.y)); }
   return mix(1.,min(slot,1.),ins); }
 float lnWallShade(vec3 p){
   vec3 s=uSunDir; float sg=p.z<0.?-1.:1.; if(s.z*sg>=-1e-4) return 1.;
@@ -151,7 +156,7 @@ float lnWallShade(vec3 p){
 vec3 lnGlassSun(vec3 p){
   vec3 s=uSunDir; float t=max(500.-p.y,0.)/max(s.y,.01);
   return mix(vec3(1.),vec3(.50,.47,.42),lnInside(p)*smoothstep(97.,101.,abs(p.z+s.z*t))); }
-${cascade(0, 12, .045, .26, 14)}${cascade(1, 9, .24, .5, 30)}${cascade(2, 7, 1.2, 1.4, 60)}
+${cascade(0, 12, .06, .42, 14)}${cascade(1, 9, .36, .85, 30)}${cascade(2, 7, 1.2, 1.4, 60)}
 float lnEdge(vec3 q){ vec2 d=abs(q.xy-.5); return q.z<=0.||q.z>=1.?1.:max(d.x,d.y); }
 // one hard tap for ray marching through haze
 float lnSunTap(vec3 p){
@@ -161,37 +166,57 @@ float lnSunTap(vec3 p){
   return lnSunFar(p); }
 // share of the sun that reaches a surface point: maps near by, blended into each other, then geometry
 float lnSunShadow(vec3 p, vec3 n){
-  float s=lnSunFar(p); 
+  if(dot(n,uSunDir)<=0.) return 0.;                                                // turned away: no lookups needed
+  float ws=lnWallShade(p); if(ws<=0.) return 0.;
+  float s=lnSunFar(p);
   if(uShN>.5){
     float a=lnIGN(gl_FragCoord.xy);
     float e0=lnEdge((uShM0*vec4(p,1.)).xyz), e1=uShN>1.5?lnEdge((uShM1*vec4(p,1.)).xyz):1., e2=uShN>2.5?lnEdge((uShM2*vec4(p,1.)).xyz):1.;
     float k0=smoothstep(.49,.40,e0), k1=smoothstep(.49,.42,e1), k2=smoothstep(.49,.42,e2);
     if(k0<1.){ if(k1<1.&&k2>0.) s=mix(s,lnSh2(p,n,a),k2); if(k1>0.) s=mix(s,lnSh1(p,n,a),k1); }
     if(k0>0.) s=mix(s,lnSh0(p,n,a),k0); }
-  return min(s,lnWallShade(p)); }
+  return min(s,ws); }
 /** Irradiance of direct sun on a surface point, shadows included. Handy in custom shaders. */
 vec3 lnSunLight(vec3 p, vec3 n){ return uSunColor*lnGlassSun(p)*max(dot(n,uSunDir),0.)*lnSunShadow(p,n); }
 
 // --- haze ---------------------------------------------------------------------
+// Metres of a view ray that run through canyon air: x where it enters the envelope, y where it leaves
+// (roof slot, outer glass or the open ends). Works from inside, from above and from the sea.
+vec2 lnCanyonSpan(vec3 ro, vec3 V, float dist){
+  vec3 o=vec3(ro.x+uOriginX,ro.yz), iv=1./(V+vec3(equal(V,vec3(0.)))*1e-6+sign(V)*1e-6);
+  vec3 a=(vec3(-70.,-60.,-99.5)-o)*iv, b=(vec3(170030.,500.,99.5)-o)*iv, lo=min(a,b), hi=max(a,b);
+  float t0=max(max(lo.x,lo.y),max(lo.z,0.)), t1=min(min(hi.x,hi.y),min(hi.z,dist)); return vec2(t0,max(t1,t0)); }
+// Mist over the forest floor: almost none at the ground, thickest from 4 to 15 m, gone by 60. This is its integral over height.
+float lnMistF(float y){ y=max(y,0.); return 16.*(1.-exp(-y/16.))-2.5*(1.-exp(-y/2.5)); }
+// Air inside the canyon. Far air is brighter than near air: over a few hundred metres the eye looks
+// through many places where sun comes down the slot, and light scatters on along the axis.
+vec3 lnAirIn(vec3 col, vec3 ro, vec3 V, float dist){
+  vec2 sp=lnCanyonSpan(ro,V,dist); float L=sp.y-sp.x; if(L<.5) return col;
+  vec3 a=ro+V*sp.x, b=ro+V*sp.y, m=.5*(a+b); float mu=max(dot(V,uSunDir),0.), d2=uDust*uDust, my=clamp(m.y,0.,500.), day=1.-uNight, ax=abs(V.x);
+  float air=L*(1./900.+d2*(.25+.75*my/500.)/330.), dy=b.y-a.y;
+  float mist=max(abs(dy)<.5?exp(-max(m.y,0.)/16.)-exp(-max(m.y,0.)/2.5):(lnMistF(b.y)-lnMistF(a.y))/dy,0.);
+  if(mist*L>.4){ vec2 q=vec2(b.x+uOriginX,b.z)+uTime*vec2(.5,.12); float n=.62*lnNoise(q/73.)+.38*lnNoise(q.yx/29.+5.); mist*=.12+1.9*smoothstep(.30,.74,n); }
+  mist*=L*mix(.0088,.0060,uNight);
+  float far=1.-exp(-L/340.); far*=far;
+  vec3 glow=lnGlow(my), airC=glow*(.80+far*(5.2*ax*(1.-.65*smoothstep(.2,.9,mu)*smoothstep(.7,.3,uSunDir.y))+1.2*pow(mu,3.))*mix(.45,1.,day))*mix(vec3(.90,1.,1.16),vec3(1.07,1.,.89),far)
+    +lnArt(vec3(b.x,my,0.))*mix(vec3(.080,.064,.048),vec3(.055,.060,.066),uNight*.6);
+  airC+=(1.-uVol)*uSunColor*(.006+.05*pow(mu,8.))*exp(-max(uBounce.w-my,0.)/60.);
+  airC=mix(airC,uDustCol*(.10+.9*exp(-(500.-my)/160.)),uDust*.8);
+  vec3 mistC=(lnGlow(120.)*(1.5+1.2*mu)+uSkyAmb*.07*vec3(1.05,1.05,.86))*(.75+2.2*day*(1.-exp(-L/110.)))+lnArt(vec3(b.x,8.,0.))*vec3(.062,.058,.050);
+  return mix((air*airC+mist*mistC)/max(air+mist,1e-5),col,exp(-air-mist)); }
+// Desert air: thin, blue-grey away from the sun, gold towards a low one
+vec3 lnAirOut(vec3 col, vec3 ro, vec3 V, float dist){
+  float my=max(ro.y+V.y*dist*.5,0.), mu=dot(V,uSunDir), low=smoothstep(.42,.10,uSunDir.y)*(1.-uNight);
+  float b=1./30000.*exp(-my/1500.); vec3 outC=mix(lineSky(normalize(vec3(V.x,max(V.y,.015),V.z))),uSkyAmb,.2);
+  outC*=mix(vec3(1.),mix(vec3(.80,.88,.98),vec3(1.16,1.,.80),smoothstep(-.1,.85,mu)),low);
+  if(uDust>.01){ // sheets of sand racing along the ground under a brown sky
+    vec2 q=(ro.xz+V.xz*dist+vec2(uOriginX,0.)-uWind.xz*uTime*1.2); float g=lnNoise(q*vec2(.006,.006))*.6+lnNoise(q*.021)*.4;
+    b+=uDust*uDust*(1./420.+(.4+1.6*g)*exp(-my/14.)/160.); outC=mix(outC,uDustCol*(.8+.35*g),uDust); }
+  return mix(outC,col,exp(-dist*b)); }
 vec3 lnHaze(vec3 col, vec3 wp, float dist){
-  vec3 V=(wp-cameraPosition)/max(dist,1e-3); float mu=dot(V,uSunDir), d2=uDust*uDust;
-  if(uInside>.001){
-    float my=clamp(mix(cameraPosition.y,wp.y,.5),0.,500.);
-    float tau=dist*(1./1250.+d2*(.25+.75*my/500.)/330.);
-    // damp air pooling over the forest floor
-    float y0=max(cameraPosition.y,0.)/26., y1=max(wp.y,0.)/26., dy=y1-y0; tau+=dist/1100.*(abs(dy)<.01?exp(-y0):(exp(-y0)-exp(-y1))/dy);
-    vec3 inC=lnGlow(my)*(1.75+1.1*pow(max(mu,0.),6.))+lnArt(vec3(wp.x,my,0.))*vec3(.085,.064,.044);
-    inC+=(1.-uVol)*uSunColor*(.006+.05*pow(max(mu,0.),8.))*exp(-max(uBounce.w-my,0.)/60.);
-    inC=mix(inC,uDustCol*(.10+.9*exp(-(500.-my)/160.)),uDust*.8);
-    col=mix(col,inC,(1.-exp(-tau))*uInside); }
-  if(uInside<.999){
-    float my=max(mix(cameraPosition.y,wp.y,.5),0.), b=1./24000.*exp(-my/1500.);
-    vec3 outC=mix(lineSky(normalize(vec3(V.x,max(V.y,.015),V.z))),uSkyAmb,.2);
-    if(uDust>.01){ // sheets of sand racing along the ground under a brown sky
-      vec2 q=(wp.xz+vec2(uOriginX,0.)-uWind.xz*uTime*1.2); float g=lnNoise(q*vec2(.006,.006))*.6+lnNoise(q*.021)*.4;
-      b+=d2*(1./420.+(.4+1.6*g)*exp(-my/14.)/160.); outC=mix(outC,uDustCol*(.8+.35*g),uDust); }
-    col=mix(col,outC,(1.-exp(-dist*b))*(1.-uInside)); }
-  return col; }
+  vec3 V=(wp-cameraPosition)/max(dist,1e-3); vec2 sp=lnCanyonSpan(cameraPosition,V,dist); float out0=dist-(sp.y-sp.x);
+  if(out0>20.) col=lnAirOut(col,cameraPosition,V,out0);
+  return sp.y-sp.x>.5?lnAirIn(col,cameraPosition,V,dist):col; }
 #endif
 `;
 

@@ -21,10 +21,14 @@ class Buf {
 }
 
 export class Kit {
-  constructor() { this.b = new Map(); this.walk = { 40: [], 41: [], 42: [] }; this.solid = { 40: [], 41: [], 42: [] }; this.home = null; }
+  constructor() { this.b = new Map(); this.walk = { 40: [], 41: [], 42: [] }; this.solid = { 40: [], 41: [], 42: [] }; this.home = null; this.zone = ''; this.mirrored = false; }
+  /** What follows is seen in the pool's mirror picture (or not) */
+  over(on = true) { this.mirrored = on; return this; }
+  /** What follows is fine detail: drawn only while the visitor is within reach metres of heights y0..y1 (no arguments: always drawn) */
+  near(y0, y1, reach) { this.zone = y0 === undefined ? '' : `${y0},${y1},${reach}`; return this; }
   /** Keep everything that follows in the bay that contains s (null: decide per polygon) */
   in(s) { this.home = s === null ? null : bayOf(s); return this; }
-  buf(mat, bay) { const k = mat + '|' + bay; let b = this.b.get(k); if (!b) this.b.set(k, b = new Buf()); return b; }
+  buf(mat, bay) { const k = mat + '|' + bay + '|' + this.zone; let b = this.b.get(k); if (!b) this.b.set(k, b = new Buf()); return b; }
   /** Convex polygon, counter-clockwise from the front. u: direction of the pattern's u axis; o: uv origin */
   poly(pts, st, u = null, o = null) {
     let nx = 0, ny = 0, nz = 0, cs = 0; const n = pts.length;
@@ -33,7 +37,7 @@ export class Kit {
     if (!u) u = Math.abs(ny) > .8 ? [1, 0, 0] : Math.abs(nx) > .8 ? [0, 0, 1] : [1, 0, 0];
     const d = u[0] * nx + u[1] * ny + u[2] * nz; let ux = u[0] - d * nx, uy = u[1] - d * ny, uz = u[2] - d * nz; const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
     let vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux; if (vy < -.05) { vx = -vx; vy = -vy; vz = -vz; }
-    const bay = this.home ?? bayOf(cs), dx = (bay - BAY0) * 140, B = this.buf(st.m || 'clad', bay), k0 = B.p.length / 3, c = rgb(st.c ?? 0xffffff), q = o || [0, 0, 0];
+    const bay = this.home ?? bayOf(cs), dx = (bay - BAY0) * 140, B = this.buf((st.m || 'clad') + (this.mirrored && (!st.m || st.m === 'glow' || st.m === 'clad') ? '+' : ''), bay), k0 = B.p.length / 3, c = rgb(st.c ?? 0xffffff), q = o || [0, 0, 0];
     for (const t of pts) {
       const x = t[0] - q[0], y = t[1] - q[1], z = t[2] - q[2];
       B.p.push(t[0] - dx, t[1], t[2]); B.n.push(nx, ny, nz); B.u.push(x * ux + y * uy + z * uz, x * vx + y * vy + z * vz); B.c.push(c[0], c[1], c[2]); B.f.push(st.p || 0, st.moss || 0, st.a || 0, st.g || 0);
@@ -54,6 +58,15 @@ export class Kit {
     };
     for (let k = 0; k < n; k++) { const j = (k + 1) % n, st = Array.isArray(sides) ? sides[k] : sides; out([A[k], A[j], B[j], B[k]], st, [B[k][0] - A[k][0], B[k][1] - A[k][1], B[k][2] - A[k][2]], A[k]); }
     out(A.slice(), capA); out(B.slice(), capB); return this;
+  }
+  /**
+   * Box on a slanted run: along the axis from metre u0 to u1 of run R = { p, d, n, y(u) }, offset o0..o1 along its
+   * normal, height h0..h1 above y(u). st: a style, or { out, in, top, bottom, a, b } (null leaves a face out).
+   */
+  run(R, u0, u1, o0, o1, h0, h1, st) {
+    const S = st.c !== undefined ? { out: st, in: st, top: st, bottom: st, a: st, b: st } : { a: st.out, b: st.out, in: st.out, ...st };
+    const at = (u, o, h) => [R.p[0] + R.d[0] * u + R.n[0] * o, R.y(u) + h, R.p[1] + R.d[1] * u + R.n[1] * o], L = u => [at(u, o1, h0), at(u, o1, h1), at(u, o0, h1), at(u, o0, h0)];
+    return this.loft(L(u0), L(u1), [S.out, S.top, S.in, S.bottom], S.a, S.b);
   }
   /** Upright prism over a footprint [[s, z], ...]; top may be another footprint (taper), y values may be arrays (sloping top) */
   up(foot, y0, y1, sides, top, bottom, foot1 = foot) {
@@ -79,24 +92,27 @@ export class Kit {
   }
   block(s0, s1, y0, y1, z0, z1) { if (z0 > z1) [z0, z1] = [z1, z0]; for (const [a, b] of spans(s0, s1)) { const i = bayOf((a + b) / 2), d = (i - BAY0) * 140; this.solid[i].push({ x0: a - d, x1: b - d, y0, y1, z0, z1 }); } return this; }
   meshes(bay, mats) {
-    const out = []; for (const [k, b] of this.b) { const [m, i] = k.split('|'); if (+i !== bay || !b.i.length) continue; const M = mats[m]; out.push({ geometry: b.geometry(), material: M.material || M, cast: M.cast ?? true, receive: M.receive ?? true, order: M.order || 0 }); }
+    const out = []; for (const [k, b] of this.b) { const [m, i, zone] = k.split('|'); if (+i !== bay || !b.i.length) continue; const M = mats[m]; out.push({ geometry: b.geometry(), material: M.material || M, cast: (M.cast ?? true) && !zone, receive: M.receive ?? true, order: M.order || 0, ...band(zone) }); }
     return out;
   }
 }
+const band = zone => { if (!zone) return {}; const [y0, y1, reach] = zone.split(',').map(Number); return { y0, y1, reach }; };
 export function spans(s0, s1) { const out = []; for (let a = -210; a < 210; a += 140) { const p = Math.max(s0, a), q = Math.min(s1, a + 140); if (q > p + 1e-6) out.push([p, q]); } return out; }
 
 const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), e3 = new THREE.Euler(), v3 = new THREE.Vector3(), k3 = new THREE.Vector3();
 /** Instance lists per bay: add(geometryKey, s, y, z, { yaw, k, ky, tilt, c }) */
 export class Scatter {
-  constructor() { this.b = new Map(); }
+  constructor() { this.b = new Map(); this.zone = ''; }
+  near(y0, y1, reach) { this.zone = y0 === undefined ? '' : `${y0},${y1},${reach}`; return this; }
+  /** Heavy or widespread kinds are split by bay so they can be culled; the rest share the middle bay and cost one draw */
   add(key, s, y, z, o = {}) {
-    const bay = o.bay ?? bayOf(s), id = key + '|' + bay; let b = this.b.get(id); if (!b) this.b.set(id, b = { m: [], c: [] });
+    const bay = o.bay ?? (/^(broad|gum|oak|vine|blob|bush)/.test(key) ? bayOf(s) : BAY0), id = key + '|' + bay + '|' + this.zone; let b = this.b.get(id); if (!b) this.b.set(id, b = { m: [], c: [] });
     const k = o.k ?? 1; m4.compose(v3.set(s - (bay - BAY0) * 140, y, z), q4.setFromEuler(e3.set(o.tilt || 0, o.yaw || 0, o.roll || 0, 'YXZ')), k3.set(k * (o.kx ?? 1), k * (o.ky ?? 1), k * (o.kz ?? 1)));
     for (let i = 0; i < 16; i++) b.m.push(m4.elements[i]); const c = o.c || [1, 1, 1]; b.c.push(c[0], c[1], c[2]);
   }
   meshes(bay, protos) {
-    const out = []; for (const [id, b] of this.b) { const [key, i] = id.split('|'); if (+i !== bay) continue; const P = protos(key); if (!P) continue; const matrices = new Float32Array(b.m), colors = new Float32Array(b.c);
-      for (const p of [].concat(P)) out.push({ geometry: p.geometry, material: p.material, depthMaterial: p.depthMaterial, matrices, colors, cast: p.cast ?? true, receive: p.receive ?? true, order: p.order || 0 }); }
+    const out = []; for (const [id, b] of this.b) { const [key, i, zone] = id.split('|'); if (+i !== bay) continue; const P = protos(key); if (!P) continue; const matrices = new Float32Array(b.m), colors = new Float32Array(b.c);
+      for (const p of [].concat(P)) out.push({ geometry: p.geometry, material: p.material, depthMaterial: p.depthMaterial, matrices, colors, cast: p.cast ?? true, receive: p.receive ?? true, order: p.order || 0, ...band(zone) }); }
     return out;
   }
 }

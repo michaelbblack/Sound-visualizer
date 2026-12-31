@@ -1,27 +1,30 @@
 // Crowd characters prepared for instancing. At load every rigged figure is merged
 // into one geometry with one texture atlas, its clips are baked to a shared
-// bone-matrix texture, a decimated copy is made for middle distances, and an
-// 8-angle sprite atlas is rendered for the far field.
+// bone-matrix texture, two thinned copies are made for the middle distances (the
+// coarser one also casts every shadow), and an 8-angle sprite atlas is rendered
+// for the far field.
 import * as THREE from 'three';
 import { patch } from '../core/shared.js';
 import { glb } from '../core/assets.js';
 
 // [file, sex, share of the crowd, garment tints, length of step (1 = as captured)]
 const WHITE = [1, 1, 1];
+// multiplied into dark photographed cloth, so mostly above 1; the shader caps the result at white cotton
+const BLUE = [.8, 1.05, 1.6], SAND = [1.7, 1.42, 1.05], ROSE = [1.75, 1.05, .9], SAGE = [1.05, 1.35, .95], SLATE = [.62, .66, .75], TEAL = [.7, 1.55, 1.5], PALE = [2.3, 2.25, 2.1];
 const CAST = [
-  ['Female_Adult_02', 'f', 1.0, [WHITE, [.55, .62, .85], [.9, .72, .62], [.5, .5, .52]]],
-  ['Female_Adult_06', 'f', 1.3, [WHITE, [.55, .7, .95], [1, .62, .55], [.62, .62, .66], [.95, .85, .7]]],
-  ['Female_Adult_10', 'f', 1.5, [WHITE, WHITE, WHITE, [2.6, 1.3, 1.5], [1.3, 1.9, 2.8], [2.2, 1.9, 1.4]], .62],   // abaya: short steps
-  ['Female_Adult_11', 'f', .9, [WHITE, [.6, .75, 1.1], [1.2, .8, .7], [.7, .9, .7]]],
-  ['Male_Adult_02', 'm', 1.0, [WHITE, [.55, .65, .85], [.7, .8, .6], [.5, .5, .5]]],
-  ['Male_Adult_08', 'm', 1.1, [WHITE, [1, .75, .65], [.55, .6, .7], [1.05, 1.05, 1.05]]],
-  ['Male_Adult_12', 'm', .8, [WHITE, [.6, .6, .65], [.85, .7, .6]]],
+  ['Female_Adult_02', 'f', 1.2, [WHITE, BLUE, SAND, SLATE, TEAL, PALE]],
+  ['Female_Adult_06', 'f', 1.5, [WHITE, BLUE, ROSE, SAND, SAGE, PALE]],
+  ['Female_Adult_10', 'f', .7, [WHITE, [2.6, 1.3, 1.5], [1.3, 1.9, 2.8], [2.2, 1.9, 1.4], [3.4, 3.2, 2.9], [1.6, 2.2, 1.7]], .62],   // abaya: short steps
+  ['Female_Adult_11', 'f', 1.3, [WHITE, BLUE, ROSE, SAGE, PALE, TEAL]],
+  ['Male_Adult_02', 'm', 1.3, [WHITE, BLUE, SAGE, SLATE, SAND, PALE]],
+  ['Male_Adult_08', 'm', 1.4, [WHITE, ROSE, SLATE, TEAL, PALE]],
+  ['Male_Adult_12', 'm', 1, [WHITE, SLATE, SAND, BLUE, PALE]],
   ['Male_Adult_15', 'm', 1.1, [WHITE, [.82, .86, .95], [.95, .9, .8]]],
-  ['Male_Adult_19', 'm', 1.9, [WHITE, WHITE, [.94, .92, .86], [.82, .85, .92]]],
+  ['Male_Adult_19', 'm', .75, [WHITE, [.94, .92, .86], [.82, .85, .92], [.8, .72, .6]]],
 ];
 export const WALK_FRAMES = 32, IDLE_FRAMES = 64;
-const ROWS = WALK_FRAMES + IDLE_FRAMES + 1;               // + one leaning pose
-export const CLIP = { walk: 0, idle: WALK_FRAMES, lean: WALK_FRAMES + IDLE_FRAMES };
+const ROWS = WALK_FRAMES + IDLE_FRAMES + 2;               // + leaning and sitting poses
+export const CLIP = { walk: 0, idle: WALK_FRAMES, lean: WALK_FRAMES + IDLE_FRAMES, sit: WALK_FRAMES + IDLE_FRAMES + 1 };
 export const STRIDE = { m: 1.187, f: 1.412 };             // metres per walk cycle
 export const IDLE_TIME = { m: 2.708, f: 2.667 };
 const BONES = 80, TEXW = BONES * 3;
@@ -52,7 +55,7 @@ function skinned(mat, key, uniforms, lit) {
     uniforms, vPars: SKIN_PARS,
     vertex: (lit ? '' : 'lnSkin();') + POSITION,
     fPars: 'varying float vFade; varying vec3 vTint;',
-    color: 'diffuseColor.rgb *= vTint;' + DITHER,
+    color: 'diffuseColor.rgb = min(diffuseColor.rgb * vTint, max(diffuseColor.rgb, vec3(.78)));' + DITHER,
   });
   if (lit) {
     const base = mat.onBeforeCompile;
@@ -109,11 +112,11 @@ function geometryOf(d) {
 }
 
 /** Vertex clustering: cells of side `cell`, never merging across bones, textures or distant uv. */
-function decimate(d, cell, group) {
+function decimate(d, cell, group, tex = 10) {
   const map = new Map(), remap = new Uint32Array(d.pos.length / 3), rep = [], sum = [];
   for (let i = 0; i < remap.length; i++) {
     let b = 0; for (let j = 1; j < 4; j++) if (d.wgt[i * 4 + j] > d.wgt[i * 4 + b]) b = j;
-    const key = `${Math.floor(d.pos[i * 3] / cell)},${Math.floor(d.pos[i * 3 + 1] / cell)},${Math.floor(d.pos[i * 3 + 2] / cell)},${group[d.bone[i * 4 + b]]},${d.quad[i]},${Math.floor(d.uv[i * 2] * 10)},${Math.floor(d.uv[i * 2 + 1] * 10)}`;
+    const key = `${Math.floor(d.pos[i * 3] / cell)},${Math.floor(d.pos[i * 3 + 1] / cell)},${Math.floor(d.pos[i * 3 + 2] / cell)},${group[d.bone[i * 4 + b]]},${d.quad[i]},${Math.floor(d.uv[i * 2] * tex)},${Math.floor(d.uv[i * 2 + 1] * tex)}`;
     let k = map.get(key);
     if (k === undefined) { k = rep.length; map.set(key, k); rep.push(i); sum.push([0, 0, 0, 0]); }
     remap[i] = k; const s = sum[k]; s[0] += d.pos[i * 3]; s[1] += d.pos[i * 3 + 1]; s[2] += d.pos[i * 3 + 2]; s[3]++;
@@ -143,6 +146,14 @@ function leanPose(root, bones) {
   }
 }
 
+function sitPose(root, bones) {
+  turn(root, bones, 'Bip01 Spine', X, .12); turn(root, bones, 'Bip01 Neck', X, -.10);
+  for (const [s, k] of [['L', 1], ['R', -1]]) {
+    turn(root, bones, `Bip01 ${s} Thigh`, X, -1.48); turn(root, bones, `Bip01 ${s} Calf`, X, 1.36);
+    turn(root, bones, `Bip01 ${s} UpperArm`, X, -.42); turn(root, bones, `Bip01 ${s} Forearm`, X, -.55); turn(root, bones, `Bip01 ${s} Forearm`, Y, -.4 * k);
+  }
+}
+
 function bake(scene, clips, sex, bones, inverses, data, row0, step) {
   const mixer = new THREE.AnimationMixer(scene), m = new THREE.Matrix4();
   const rest = bones.map(b => [b.position.clone(), b.quaternion.clone()]);
@@ -159,14 +170,14 @@ function bake(scene, clips, sex, bones, inverses, data, row0, step) {
     for (let f = 0; f < frames; f++) { mixer.setTime(clip.duration * f / frames); after?.(); write(row0 + offset + f); }
   };
   const legs = step < 1 ? bones.map((b, i) => [b, rest[i][1]]).filter(([b]) => /Thigh|Calf|Foot/.test(b.name)) : [];
-  run('walk', WALK_FRAMES, CLIP.walk, () => { for (const [b, q] of legs) b.quaternion.slerpQuaternions(q, qa.copy(b.quaternion), step); }); run('idle', IDLE_FRAMES, CLIP.idle); run('idle', 1, CLIP.lean, () => leanPose(scene, bones));
+  run('walk', WALK_FRAMES, CLIP.walk, () => { for (const [b, q] of legs) b.quaternion.slerpQuaternions(q, qa.copy(b.quaternion), step); }); run('idle', IDLE_FRAMES, CLIP.idle); run('idle', 1, CLIP.lean, () => leanPose(scene, bones)); run('idle', 1, CLIP.sit, () => sitPose(scene, bones));
 }
 
-/** Height of the lowest point of the figure over a walk cycle, to stand feet on the floor. */
-function footLevel(d, data, row0) {
+/** Height of the lowest point of the figure over `frames` rows, to stand feet on the floor. */
+function footLevel(d, data, row0, frames = WALK_FRAMES) {
   let low = 1e9; const n = d.pos.length / 3;
   const feet = []; for (let i = 0; i < n; i++) if (d.pos[i * 3 + 1] < .2 || i % 7 === 0) feet.push(i);
-  for (let f = 0; f < WALK_FRAMES; f += 2) for (const i of feet) {
+  for (let f = 0; f < frames; f += 2) for (const i of feet) {
     let y = 0;
     for (let j = 0; j < 4; j++) { const w = d.wgt[i * 4 + j]; if (!w) continue; const o = ((row0 + f) * TEXW + d.bone[i * 4 + j] * 3 + 1) * 4; y += w * (data[o] * d.pos[i * 3] + data[o + 1] * d.pos[i * 3 + 1] + data[o + 2] * d.pos[i * 3 + 2] + data[o + 3]); }
     if (y < low) low = y;
@@ -176,7 +187,7 @@ function footLevel(d, data, row0) {
 
 /* ---------- sprite atlas ---------- */
 
-export const SPRITE = { cols: 32, rows: 12, poses: 5, angles: 8, w: 1.15, h: 2.1, cw: 64, ch: 128 };
+export const SPRITE = { cols: 32, rows: 14, poses: 6, angles: 8, w: 1.15, h: 2.1, cw: 64, ch: 128 };
 
 function sprites(renderer, chars, bonesTex) {
   const { cols, rows, poses, angles, w, h, cw, ch } = SPRITE;
@@ -192,12 +203,12 @@ function sprites(renderer, chars, bonesTex) {
     const anim = new Float32Array(4), tint = new Float32Array([1, 1, 1]);
     geo.setAttribute('iAnim', new THREE.InstancedBufferAttribute(anim, 4)); geo.setAttribute('iTint', new THREE.InstancedBufferAttribute(tint, 3));
     const mat = skinned(new THREE.MeshBasicMaterial({ map: c.map, alphaTest: .35, side: THREE.DoubleSide, fog: false }), 'ppl-sprite', { tBones: { value: bonesTex } }, false);
-    const mesh = new THREE.InstancedMesh(geo, mat, 1); mesh.frustumCulled = false; mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, -c.foot, 0)); scene.add(mesh);
+    const mesh = new THREE.InstancedMesh(geo, mat, 1); mesh.frustumCulled = false; const lift = new THREE.Matrix4(); scene.add(mesh);
     for (let p = 0; p < poses; p++) for (let a = 0; a < angles; a++) {
       const cell = ci * poses * angles + p * angles + a, x = (cell % cols) * cw, y = Math.floor(cell / cols) * ch;
-      anim[0] = anim[1] = c.row + (p < 4 ? CLIP.walk + p * WALK_FRAMES / 4 : CLIP.idle); anim[2] = 0; anim[3] = 1; geo.attributes.iAnim.needsUpdate = true;
+      anim[0] = anim[1] = c.row + (p < 4 ? CLIP.walk + p * WALK_FRAMES / 4 : p < 5 ? CLIP.idle : CLIP.sit); anim[2] = 0; anim[3] = 1; geo.attributes.iAnim.needsUpdate = true;
       // angle a: the viewer is a*45 degrees round from the figure's front, towards its left
-      mesh.rotation.y = -a * Math.PI / 4; mesh.updateMatrixWorld();
+      mesh.rotation.y = -a * Math.PI / 4; mesh.setMatrixAt(0, lift.makeTranslation(0, p < 5 ? -c.foot : -c.seat, 0)); mesh.instanceMatrix.needsUpdate = true; mesh.updateMatrixWorld();
       rt.viewport.set(x, y, cw, ch); rt.scissor.set(x, y, cw, ch); rt.scissorTest = true; renderer.setRenderTarget(rt); renderer.render(scene, cam);
     }
     scene.remove(mesh); mat.dispose(); geo.dispose();
@@ -222,8 +233,8 @@ export async function loadCast(ctx) {
     for (const m of meshes) { m.geometry.dispose(); m.material.map?.dispose(); m.material.dispose(); }
     // fingers move with the hand and face bones with the head at this distance
     const group = bones.map((b, i) => { let n = b; while (/Finger|Nub|Eye|Jaw|Lip|Mouth|Cheek|Nose|brow|Masseter|Caninus|Tongue|Toe/.test(n.name) && n.parent?.isBone) n = n.parent; return bones.indexOf(n) < 0 ? i : bones.indexOf(n); });
-    const mid = decimate(data2, .065, group);
-    return { name, sex, share, tints, row, map, stride: STRIDE[sex] * step, idle: IDLE_TIME[sex], foot: footLevel(data2, data, row), near: geometryOf(data2), mid: geometryOf(mid), tris: [data2.idx.length / 3, mid.idx.length / 3] };
+    const mid = decimate(data2, .034, group), low = decimate(data2, .085, group, 5);
+    return { name, sex, share, tints, row, map, stride: STRIDE[sex] * step, idle: IDLE_TIME[sex], foot: footLevel(data2, data, row), seat: footLevel(data2, data, row + CLIP.sit, 1), near: geometryOf(data2), mid: geometryOf(mid), low: geometryOf(low), caster: geometryOf(low), tris: [data2, mid, low].map(d => d.idx.length / 3) };
   });
   const bonesTex = new THREE.DataTexture(data, TEXW, ROWS * CAST.length, THREE.RGBAFormat, THREE.FloatType);
   bonesTex.needsUpdate = true;

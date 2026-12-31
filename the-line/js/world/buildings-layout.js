@@ -10,7 +10,7 @@ import { FACE, GLASS_IN, EDGE, CORE_HALF_X, CORE_BACK } from '../config.js';
 
 export const BASE = 14, TOP = 84, FLOOR = 3.5;
 const CLEAR = 11;                       // lift lobby half width: nothing juts out in front of the core
-export const USE = { CLAD: 0, HOME: 1, OFFICE: 2, STUDIO: 3, HALL: 4, LIBRARY: 5, CLASS: 6, SPORT: 7, GLASS: 8, BLIND: 9, SHOP: 10, PORTAL: 11, VOID: 12 };
+export const USE = { CLAD: 0, HOME: 1, OFFICE: 2, STUDIO: 3, HALL: 4, LIBRARY: 5, CLASS: 6, SPORT: 7, GLASS: 8, BLIND: 9, SHOP: 10, PORTAL: 11, VOID: 12, METAL: 13 };
 // Character of each variant: V vertical pixels, H horizontal pixels, O oblique and faceted, T terraced garden, B blobs and lattice
 const CHARACTER = ['V', 'H', 'O', 'T', 'V', 'O', 'H', 'T', 'B', 'V', 'O', 'T'];
 const lerp = (a, b, t) => a + (b - a) * t, clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -42,20 +42,25 @@ function relief(st, h, k) {
   return 47 + 4 * t;
 }
 const PALETTES = {                       // weights for [steel, blue steel, bronze, stone, sand, terracotta]
-  V: [44, 20, 20, 10, 4, 2], H: [32, 15, 19, 24, 7, 3], O: [30, 18, 26, 14, 5, 7], T: [22, 10, 18, 33, 14, 3], B: [24, 14, 14, 36, 9, 3],
+  V: [42, 24, 25, 5, 2, 2], H: [38, 20, 27, 10, 3, 2], O: [32, 21, 30, 9, 3, 5], T: [32, 16, 26, 16, 7, 3], B: [32, 17, 20, 23, 5, 3],
 };
 const weighted = (ws, t) => { let s = ws.reduce((a, b) => a + b) * t; for (let i = 0; i < ws.length; i++) if ((s -= ws[i]) < 0) return i; return ws.length - 1; };
 
+// What fills a cuboid. CLAD is blank metal or stone that greenery.js may drape; METAL is the same skin with a few
+// large glowing openings; HALL, SPORT and LIBRARY are one great opening in a thick frame. Only a few cuboids
+// keep ordinary storeys of rooms. Shares in percent: CLAD, METAL, HOME, OFFICE, GLASS, STUDIO, then CLASS.
+const SHARES = { V: [38, 44, 5, 3, 5, 3], O: [36, 44, 6, 4, 6, 2], H: [20, 56, 7, 5, 5, 3], T: [14, 34, 26, 0, 6, 10], B: [18, 48, 14, 5, 5, 5] };
+const FILL = [USE.CLAD, USE.METAL, USE.HOME, USE.OFFICE, USE.GLASS, USE.STUDIO, USE.CLASS];
 function programme(c, r) {
   const w = c.x1 - c.x0, h = c.y1 - c.y0;
-  if (w < 5) return r.chance(.72) ? USE.CLAD : USE.GLASS;
-  const t = r();
-  if (w >= 16 && h >= 10 && w <= 30 && h <= 18 && t < .22) return USE.SPORT;
-  if (w >= 7 && w <= 26 && h >= 6.9 && h <= 15 && t < .34) return USE.HALL;
-  if (c.style === 'V') return t < .56 ? USE.CLAD : t < .74 ? USE.HOME : t < .85 ? USE.OFFICE : t < .95 ? USE.STUDIO : USE.LIBRARY;
-  if (c.style === 'T') return t < .60 ? USE.HOME : t < .74 ? USE.STUDIO : t < .86 ? USE.CLASS : USE.CLAD;
-  if (c.style === 'O') return t < .50 ? USE.CLAD : t < .72 ? USE.OFFICE : t < .94 ? USE.HOME : USE.LIBRARY;
-  return t < .24 ? USE.CLAD : t < .62 ? USE.HOME : t < .76 ? USE.OFFICE : t < .88 ? USE.CLASS : USE.STUDIO;
+  if (w < 5) return r.chance(.86) ? USE.CLAD : USE.GLASS;
+  let t = r();
+  if (w >= 16 && h >= 10 && w <= 30 && h <= 18 && t < .10) return USE.SPORT;
+  if (w >= 7 && w <= 26 && h >= 6.9 && h <= 15 && t < .20) return USE.HALL;
+  if (w >= 5 && w <= 14 && h >= 9 && h <= 26 && t > .94) return USE.LIBRARY;
+  t = t * 997 % 1 * 100; const S = SHARES[c.style];
+  for (let i = 0; i < S.length; i++) if ((t -= S[i]) < 0) return FILL[i];
+  return USE.CLASS;
 }
 
 /** One level on one side: { cells, tops, soffits, sides, solids, pods } */

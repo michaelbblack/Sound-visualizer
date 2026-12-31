@@ -24,12 +24,12 @@ float bSeam(float x, float p, float w, float f){ return bLine(abs(fract(x / p + 
 vec3 bPalette(float id, float sd){
   float t = fract(sd * .6180339), u = fract(sd * .7548777);
   vec3 c = vec3(.50, .54, .59);                                              // pale steel
-  if (id < .5) c = mix(vec3(.50, .55, .61), vec3(.72, .745, .77), t);
-  else if (id < 1.5) c = mix(vec3(.13, .165, .21), vec3(.26, .31, .37), t);  // blued steel
-  else if (id < 2.5) c = mix(vec3(.15, .105, .074), vec3(.30, .21, .145), t); // weathered bronze
+  if (id < .5) c = mix(vec3(.60, .635, .665), vec3(.80, .81, .815), t);
+  else if (id < 1.5) c = mix(vec3(.15, .175, .20), vec3(.30, .335, .37), t);  // dark, slightly blued steel
+  else if (id < 2.5) c = mix(vec3(.165, .122, .092), vec3(.33, .24, .172), t);  // weathered bronze to copper
   else if (id < 3.5) c = mix(vec3(.74, .70, .63), vec3(.86, .84, .80), t);   // pale stone
   else if (id < 4.5) c = mix(vec3(.45, .36, .26), vec3(.60, .51, .39), t);   // warm concrete
-  else if (id < 5.5) c = mix(vec3(.34, .185, .105), vec3(.46, .30, .18), t);   // terracotta boards
+  else if (id < 5.5) c = mix(vec3(.30, .18, .11), vec3(.42, .28, .18), t);   // terracotta boards
   return c * (.88 + .24 * u); }
 // orthogonal maze of incised joints; returns coverage, and the slope towards the joint
 float bMaze(vec2 m, float p, float s, float f, out vec2 g){
@@ -37,26 +37,50 @@ float bMaze(vec2 m, float p, float s, float f, out vec2 g){
   if (bH(c, s) > .52) { if (p - e.x < d) { d = p - e.x; g = vec2(1., 0.); } } else if (p - e.y < d) { d = p - e.y; g = vec2(0., 1.); }
   if (bH(c - vec2(1., 0.), s) > .52 && e.x < d) { d = e.x; g = vec2(-1., 0.); }
   if (bH(c - vec2(0., 1.), s) <= .52 && e.y < d) { d = e.y; g = vec2(0., -1.); }
-  g *= smoothstep(.09, .03, d) * smoothstep(.06, .02, f);
-  return bLine(d, .022, f); }
-void bClad(float id, float sd, vec2 m, float f, vec2 dx, vec2 dy, out vec3 col){
-  col = bPalette(id, sd); bBump = vec3(0.); vec2 g = vec2(0.); float X = mod(vBay * 140., 1400.);
+  g *= smoothstep(.045, .015, d) * smoothstep(.04, .012, f);
+  return bLine(d, .013, f); }
+/* The small cuboids of buildings-relief.js drawn on a flat face, for distances and heights where they are not built.
+   up: 1 upright, 2 lying. Returns brightness; tilt is each front's own slight lean. */
+float bCuboids(vec2 m, float up, float s, float f, out vec2 tilt, out float id){
+  if (up > 1.5) m = m.yx; float c = floor(m.x / 7.), e = m.x - c * 7., k = mix(2.4, 4.6, bH(vec2(c, 3.), s)), left = step(e, k); float w = mix(7. - k, k, left); e = mix(e - k, e, left);
+  vec2 col = vec2(c * 2. + left, 7.); float L = mix(5., 13., bH(col, s)), y = m.y / L + bH(col, s + 1.) * 9., r = floor(y), v = (y - r) * L;
+  id = bH(vec2(col.x, r), s + 2.); float d = id * id * 2.2, d2 = fract(id * 37.7), a = fract(id * 91.3); tilt = (vec2(d2, a) - .5) * .09;
+  // shade in the steps: wide where this front lies deep, a thin dark edge where it stands proud
+  float q = .10 + (2.2 - d) * .27, sh = max(smoothstep(q + f, q * .35, e), smoothstep(q * 1.3 + f, q * .4, L - v)) * min(1., q * 1.6 / (f + .01));
+  float hi = bLine(min(w - e, v), .05, f) * step(.6, d);
+  return (.56 + .50 * smoothstep(0., 1.3, d)) * (1. - .80 * sh) * (1. + .35 * hi); }
+/* What sheet metal reflects inside the canyon: a soft gradient from the shaded floor to the sky slot, bright along the
+   axis. The shared reflection is made of 7 m squares, right for glass but a chequerboard on steel. */
+vec3 bSheen(vec3 p, vec3 r, float rough){
+  float az = abs(p.z), dir = r.z < 0. ? -1. : 1.; bool outw = dir * p.z > 38.; float rz = max(abs(r.z), .12 + rough * .45);
+  float t = clamp((outw ? max(97.5 - az, 0.) : 36. + az) / rz, 1., 320.), hy = p.y + r.y * t, soft = 8. + rough * 110., esc = smoothstep(500. - soft, 500. + soft * .35, hy);
+  vec3 sky = mix(uSkyAmb, vec3(dot(uSkyAmb, vec3(.3, .5, .2))), .6), g = lnGlow(clamp(hy, 0., 500.)), w = g * (.62 + 1.3 * pow(abs(r.x), 3.)) + uSunColor * abs(uSunDir.z) * .06 * smoothstep(uBounce.w - 30., uBounce.w + 30., hy) * step(uSunDir.z * dir, 0.);
+  w += lnArt(vec3(p.x, clamp(hy, 0., 500.), 60.)) * vec3(1., .72, .46) * (.07 + .10 * smoothstep(16., 4., abs(mod(hy, 100.) - 4.)));
+  w *= mix(.45, 1., smoothstep(-.7, .15, r.y)); if (outw) w = mix(w, sky * .6, smoothstep(56., 72., az + 4.));
+  return mix(w, sky * 1.2, esc); }
+void bClad(float id, float sd, vec2 m, float f, vec2 dx, vec2 dy, float up, out vec3 col){
+  float lit = 1.; bBump = vec3((vec2(fract(sd * .4142), fract(sd * .7321)) - .5) * .085, 0.); float sd0 = sd;       // every cuboid leans a degree or two its own way
+  if (up > .5 && f < 6.) { vec2 tl; float ci; lit = bCuboids(m, up, sd, f, tl, ci); lit = mix(lit, .8, smoothstep(2.5, 6., f)); bBump.xy = tl; if (ci > .92) id = id < .5 ? 1. : id < 1.5 ? 2. : id < 2.5 ? 0. : id; sd += floor(ci * 60.); }
+  col = bPalette(id, sd) * lit; vec2 g = vec2(0.); float X = mod(vBay * 140., 1400.);
   float streak = lnNoise(vec2(m.x * 1.7 + sd, m.y * .10)) * .6 + lnNoise(vec2(m.x * 6.1, m.y * .3 + sd)) * .4;
   float blot = lnFbm(m * .21 + sd * 3.7 + X);
   if (id < 2.5 || id > 5.5) {
-    // brushed or weathered sheet: large plates, some engraved with a maze of joints
-    vec2 pl = id > 1.5 && id < 2.5 ? vec2(3.2, 7.) : vec2(2.4, 7.); vec2 pc = floor(m / pl);
-    float ph = bH(pc, sd), seam = max(bSeam(m.x, pl.x, .018, f), bSeam(m.y, pl.y, .018, f));
-    float mz = 0.; if (bH(floor(m / vec2(4.8, 7.)), sd + 5.) > (id < .5 ? .42 : id < 1.5 ? .5 : .74)) mz = bMaze(m, bH(pc, sd + 8.) > .5 ? .62 : 1.05, sd, f, g);
-    bBump.xy = g * .55 + (vec2(ph, fract(ph * 7.3)) - .5) * .05;
-    vec3 t = textureGrad(tMetal, m * .37, dx * .37, dy * .37).rgb;
-    col *= .90 + .17 * ph; col *= .72 + .5 * streak; col *= .75 + .5 * t.g / .5 * .5;
-    bRough = .22 + .24 * blot + .10 * streak; bMetal = .82;
-    if (id > 1.5 && id < 2.5) { float ox = smoothstep(.42, .72, blot + .25 * streak); col = mix(col, vec3(.30, .20, .125), ox * .6); col = mix(col, vec3(.155, .20, .185), smoothstep(.62, .9, blot * .8 + ph * .35) * .5); bRough = .42 + .3 * ox; bMetal = .62 - .3 * ox; }
-    col *= 1. - .72 * max(seam, mz);
+    // brushed or weathered sheet in large plates; most plates are engraved with a maze of fine joints
+    vec2 pl = id > 1.5 ? vec2(3.2, 5.6) : vec2(2.8, 5.2); vec2 pc = floor(m / pl + sd * .37); vec2 pq = fract(m / pl + sd * .37); pq = min(pq, 1. - pq) * pl;
+    float ph = bH(pc, sd), seam = bLine(min(pq.x, pq.y), .011, f), mz = 0.;
+    if (ph > (id < .5 ? .42 : id < 1.5 ? .48 : .66)) mz = bMaze(m, fract(ph * 31.) > .5 ? .58 : .94, sd, f, g);
+    // each plate is very slightly dished, so light slides across it as on rolled sheet
+    vec2 dish = fract(m / pl + sd * .37) - .5; bBump.xy += g * .22 + dish * vec2(.05, .16) + (vec2(fract(ph * 17.), fract(ph * 7.3)) - .5) * .03;
+    col *= 1. + (fract(sd * .271) - .5) * .5 * dish.y;
+    float t = textureGrad(tMetal, m * .37, dx * .37, dy * .37).g, own = fract(sd * .5497);
+    col *= .97 + .06 * ph; col *= .80 + .36 * streak; col *= .86 + .28 * t;
+    // kept above .31: below that the canyon's reflection breaks into large squares
+    bRough = .33 + .20 * own + .10 * blot; bMetal = id < .5 ? .50 : .62;
+    if (id > 1.5) { float ox = smoothstep(.40, .70, blot + .25 * streak); col = mix(col, vec3(.29, .20, .14), ox * .3); col = mix(col, vec3(.17, .20, .18), smoothstep(.66, .92, blot * .8 + ph * .35) * .4); bRough = .40 + .22 * ox; bMetal = .58 - .25 * ox; }
+    col *= 1. - .68 * max(seam, mz);
   } else if (id < 3.5) {
-    vec2 pl = vec2(1.75, 3.5); float ph = bH(floor(m / pl), sd), seam = max(bSeam(m.x, pl.x, .012, f), bSeam(m.y, pl.y, .012, f));
-    col *= .55 + .45 * textureGrad(tStone, m * .23 + ph, dx * .23, dy * .23).rgb / vec3(.62, .55, .47); col *= .90 + .16 * ph; col *= .84 + .24 * streak; col *= 1. - .5 * seam; bRough = .62; bMetal = 0.;
+    vec2 pl = vec2(3.6, 6.3); float ph = bH(floor(m / pl), sd), seam = max(bSeam(m.x, pl.x, .012, f), bSeam(m.y, pl.y, .012, f));
+    col *= .55 + .45 * textureGrad(tStone, m * .23 + ph, dx * .23, dy * .23).rgb / vec3(.62, .55, .47); col *= .96 + .06 * ph; col *= .84 + .24 * streak; col *= 1. - .5 * seam; bRough = .62; bMetal = 0.;
   } else if (id < 4.5) {
     float seam = max(bSeam(m.x, 4., .014, f), bSeam(m.y, 3.5, .014, f)); vec2 q = abs(fract(m / vec2(2., 1.75)) - .5) * vec2(2., 1.75);
     col *= .5 + .5 * textureGrad(tConcrete, m * .25, dx * .25, dy * .25).rgb / .55; col *= .74 + .36 * streak; col *= 1. - .5 * seam; col *= 1. - .5 * bLine(length(q), .035, f); bRough = .84; bMetal = 0.;
@@ -140,8 +164,9 @@ void bWindow(vec3 V, vec3 N, vec3 T, float sd, float paint, float ao, float f1, 
     // facade drawn on one flat face: slab edges, piers and shadowed reveals
     float sl = kind > 5.5 && kind < 6.5 ? .10 : mix(.15, .30, fract(sd * .37)), pr = fract(sd * .731) > .45 ? .13 : .03; float ff = f / max(dim.y, .1);
     float band = clamp(smoothstep(sl + ff, sl - ff, q.y) + smoothstep(1. - .05 - ff, 1. - .05 + ff, q.y), 0., 1.), pier = smoothstep(pr + ff, pr - ff, min(q.x, 1. - q.x));
-    float blank = step(.86, bH(c + 31., sd)); float s = max(max(band, pier), blank); s = mix(s, sl + .05 + pr * 1.5, smoothstep(.35, 1.2, ff));
-    vec3 cc; float gR = bRough; vec3 bb = bBump; bClad(paint - 1., sd, m, f, dx * dim.xy, dy * dim.xy, cc); bBump = mix(bb, bBump, step(.5, s));
+    // about three in five stay blank, whole patches at a time
+    float blank = step(.42, lnNoise(c * vec2(.55, .62) + sd * 3.1 + mod(vBay, 97.)) * .8 + .2 * bH(c + 31., sd)); float s = max(max(band, pier), blank); s = mix(s, sl + .05 + pr * 1.5, smoothstep(.35, 1.2, ff));
+    vec3 cc; float gR = bRough; vec3 bb = bBump; bClad(paint - 1., sd, m, f, dx * dim.xy, dy * dim.xy, mix(0., 1. + step(.5, fract(sd * .618)), blank), cc); bBump = mix(bb, bBump, step(.5, s));
     float shade = 1. - .55 * smoothstep(.65, .95, q.y) * (1. - s); bEmit *= (1. - s) * shade; bGlass = 1. - s;
     col = mix(col * shade, cc, s); bRough = mix(gR, bRough, s); bMetal = mix(1., bMetal, s); fr *= 1. - s;
   }
@@ -153,7 +178,7 @@ const color = /* glsl */`
   bRough = .7; bMetal = 0.; bEmit = vec3(0.); bBump = vec3(0.); bGlass = 0.; vec3 col = vec3(.5);
   vec2 dx = dFdx(vST), dy = dFdy(vST); vec3 V = normalize(vWP - cameraPosition), N = normalize(vWN), T = normalize(vWT);
   vec2 sc = id > 9.5 && id < 10.5 ? vRoom.xy * .1 : vec2(1.); float f = sqrt(max(dot(dx * sc, dx * sc), dot(dy * sc, dy * sc))) * .8;
-  if (id < 5.5) bClad(id, sd, vST, f, dx, dy, col);
+  if (id < 5.5) bClad(id, sd, vST, f, dx, dy, pa, col);
   else if (id < 6.5) { col = vec3(.052, .050, .050); bRough = .42; bMetal = .6; }
   else if (id < 7.5) {
     // timber soffits, battens running away from the canyon, with long light slots
@@ -168,9 +193,9 @@ const color = /* glsl */`
   else if (id < 13.5) {
     // very distant bays: the relief itself becomes a pattern
     vec2 c = floor(vST / vec2(9., 10.5) + vec2(0., .5 * step(.5, lnHash(floor(vST.xx / 9.) + sd)))); float h = bH(c, sd), h2 = fract(h * 13.7);
-    col = bPalette(floor(h * 5.99), floor(h2 * 255.)) * (.55 + .5 * h2); bMetal = .3; bRough = .5;
-    float win = step(.42, h2); vec2 q = fract(vST / vec2(4.5, 3.5)); float on = step(lnHash(floor(vST / vec2(4.5, 3.5)) + sd), .45);
-    float g = win * mix(step(.25, q.y), .75, smoothstep(.4, 1.5, f)); col = mix(col, vec3(.09, .10, .11), g * .8); bEmit = g * mix(on, .45, smoothstep(.8, 3., f)) * vec3(1., .7, .42) * (.03 + .42 * lnArt(vWP)); }
+    col = bPalette(floor(h * 5.99), floor(h2 * 255.)) * (.55 + .5 * h2); { vec2 tl; float ci; col *= .4 + .9 * bCuboids(vST * .7, 1., sd, f, tl, ci); } bMetal = .3; bRough = .5;
+    float win = step(.66, h2); vec2 q = fract(vST / vec2(4.5, 3.5)); float on = step(lnHash(floor(vST / vec2(4.5, 3.5)) + sd), .45);
+    float g = win * mix(step(.25, q.y), .75, smoothstep(.4, 1.5, f)); col = mix(col, vec3(.09, .10, .11), g * .8); bEmit = g * mix(on, .45, smoothstep(.8, 3., f)) * vec3(1., .7, .42) * (.04 + .62 * lnArt(vWP)); }
   else { col = vec3(.70, .67, .61) * (.92 + .1 * lnNoise(vST * .8)); bRough = .7; }
   float oc = mix(1., ao, id > 9.5 && id < 10.5 ? .6 : 1.);
   diffuseColor.rgb = col * oc;
@@ -188,6 +213,8 @@ export function facadeMaterial() {
     uniforms: { tTimber: T('timber_deck_albedo', S), tConcrete: T('concrete_light_albedo', S), tStone: T('travertine_banded_albedo', S), tMetal: T('metal_brushed_albedo', S), tGrass: T('grass_albedo', S) },
     vPars, vertex, fPars, color, rough, normal, emissive: 'totalEmissiveRadiance = bEmit;',
   });
+  const base = mat.onBeforeCompile; mat.onBeforeCompile = sh => { base(sh); sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+    radiance = mix(radiance, bSheen(vWP, inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix), material.roughness), lnInside(vWP) * (1. - .45 * bGlass));`); };
   mat.shadowSide = THREE.DoubleSide; return mat;
 }
 

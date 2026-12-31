@@ -9,20 +9,25 @@ import { createUI } from './ui/ui.js';
 import { ORIGIN_STEP, BAY, BAYS, X_WEST, X_EAST, HALF } from './config.js';
 import { VARIANTS } from './layout.js';
 import { idle } from './core/assets.js';
+import { createPace } from './core/pace.js';
 import { MODULES } from './modules.js';
 
 const Q = new URLSearchParams(location.search), SHOT = Q.has('shot');
 const TIERS = {
-  low: { name: 'low', dpr: .8, msaa: 0, ao: false, shadowMap: 1024, shadowRadii: [50, 260], lod: [1, 2, 7, 26], density: .4 },
-  medium: { name: 'medium', dpr: 1, msaa: 2, ao: true, shadowMap: 2048, shadowRadii: [45, 240], lod: [1, 3, 11, 44], density: .7 },
-  high: { name: 'high', dpr: 1.5, msaa: 4, ao: true, shadowMap: 2048, shadowRadii: [40, 200, 1000], lod: [1, 4, 14, 58], density: 1 },
+  low: { name: 'low', dpr: .8, msaa: 0, ao: false, maxPixels: 1.2e6, shadowMap: 1024, shadowRadii: [50, 260], lod: [1, 2, 7, 26], density: .4 },
+  medium: { name: 'medium', dpr: 1.25, maxPixels: 2.1e6, msaa: 2, ao: true, shadowMap: 2048, shadowRadii: [45, 240], lod: [1, 3, 11, 44], density: .7 },
+  high: { name: 'high', dpr: 1.5, maxPixels: 4.5e6, msaa: 4, ao: true, shadowMap: 2048, shadowRadii: [40, 200, 1000], lod: [1, 4, 14, 58], density: 1 },
 };
 const phone = matchMedia('(pointer:coarse)').matches;
 let saved = null; try { saved = localStorage.getItem('line-quality'); } catch {}
-const q = { ...TIERS[Q.get('q') || saved] || TIERS[phone ? 'low' : 'high'] };
 
 const canvas = document.getElementById('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true });
+const gl = renderer.getContext(), gpuInfo = gl.getExtension('WEBGL_debug_renderer_info');
+const gpu = String(gl.getParameter(gpuInfo ? gpuInfo.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+// Plain Apple chips (the fanless MacBook Air is the design target) start on medium; Safari only says "Apple GPU".
+const modest = /apple/i.test(gpu) && !/\b(pro|max|ultra)\b/i.test(gpu);
+const q = { ...TIERS[Q.get('q') || saved] || TIERS[phone ? 'low' : modest ? 'medium' : 'high'] };
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;     // the pipeline writes display values itself
 renderer.toneMapping = THREE.NoToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.info.autoReset = false;
 const reversed = renderer.capabilities.reversedDepthBuffer === true;
@@ -31,7 +36,7 @@ const camera = new THREE.PerspectiveCamera(68, 1, reversed ? .12 : .35, 160000);
 
 const subs = {};
 const ctx = {
-  THREE, scene, camera, renderer, U, q, canvas, shot: SHOT, params: Q, originX: 0,
+  THREE, scene, camera, renderer, U, q, gpu, canvas, problems: [], shot: SHOT, params: Q, originX: 0,
   /** absolute X -> render-space x */ rx: X => X - ctx.originX,
   on: (e, f) => { (subs[e] ??= []).push(f); }, emit: (e, ...a) => { for (const f of subs[e] || []) f(...a); },
   systems: {},
@@ -43,7 +48,7 @@ ctx.player = createPlayer(ctx); ctx.chunks = createChunks(ctx); ctx.ui = createU
 ctx.setHour = h => { ctx.sky.set(h); ctx.shadows.invalidate(); ctx.emit('hour', ctx.env.hour); };
 
 const only = Q.get('only')?.split(','), skip = Q.get('skip')?.split(',') || [];
-const updaters = [], problems = [];
+const updaters = [], problems = ctx.problems;
 ctx.problem = (who, e) => { const t = who + ': ' + e.message; if (problems.length < 20 && !problems.includes(t)) { problems.push(t); console.error(who, e); } };
 async function boot() {
   const names = Object.keys(MODULES).filter(n => (!only || only.includes(n)) && !skip.includes(n));
@@ -60,15 +65,23 @@ async function boot() {
   else ctx.emit('start');
   resize(); rebase(true);
   for (let n = 0; n < 4000; n++) { const ok = ctx.chunks.update(p.X, SHOT ? 1e9 : 30); ctx.ui.progress(.5 + .5 * Math.min(1, ctx.chunks.live.size / (ctx.q.lod[3] + 8)), 'Building the canyon'); if (ok) break; await new Promise(r => setTimeout(r)); }
-  await idle(); ctx.ready = true; ctx.ui.ready(); ctx.emit('ready');
+  await idle(); await warm(); ctx.ready = true; ctx.ui.ready(); ctx.emit('ready');
   if (SHOT) {
     const n = +(Q.get('frames') || 3), dt = +(Q.get('dt') || 1 / 30);
     for (let i = 0; i < n; i++) frame(dt, i === 0);
     const inf = renderer.info; window.__shot = { calls: inf.render.calls, tris: inf.render.triangles, geoms: inf.memory.geometries, textures: inf.memory.textures, problems, reversed };
-  } else requestAnimationFrame(loop);
+  } else { requestAnimationFrame(loop); if (Q.has('bench')) import('./bench.js').then(m => m.run(ctx)); }
 }
+/** Compile shaders behind the title, not on first sight of each thing. Then one real frame for shadows and the picture passes. */
+async function warm() {
+  if (SHOT) return; renderer.debug.checkShaderErrors = Q.has('debug'); ctx.ui.progress(.99, 'Preparing the light');
+  renderer.setRenderTarget(ctx.pipeline.main);
+  try { await Promise.race([renderer.compileAsync(scene, camera), new Promise(r => setTimeout(r, 20000))]); } catch (e) { ctx.problem('warm', e); }
+  renderer.setRenderTarget(null); frame(1 / 60, true);
+}
+canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); ctx.paused = true; ctx.problem('graphics', new Error('context lost')); alert('The graphics system was reset, usually because memory ran low. Reload the page to carry on.'); });
 function resize() {
-  const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, d = SHOT ? 1 : Math.min(devicePixelRatio, q.dpr) * (ctx.scale || 1);
+  const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, d = SHOT ? 1 : Math.min(devicePixelRatio, q.dpr, Math.sqrt(q.maxPixels / (w * h))) * (ctx.scale || 1);
   renderer.setPixelRatio(d); renderer.setSize(w, h, false); const s = renderer.getDrawingBufferSize(new THREE.Vector2()); ctx.pipeline.resize(s.x, s.y); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); ctx.resize = resize;
@@ -96,8 +109,8 @@ function frame(dt, first) {
   ctx.ui.update?.(dt); renderer.info.reset(); ctx.pipeline.render(dt);
 }
 ctx.frame = frame;                                       // lets the test tools step time by hand
-let last = 0;
-function loop(t) { requestAnimationFrame(loop); const dt = Math.min(.06, (t - last) / 1000 || .016); last = t; if (!ctx.paused) frame(dt, false); }
+const pace = createPace(ctx); let last = 0;
+function loop(t) { requestAnimationFrame(loop); const dt = Math.min(.06, (t - last) / 1000 || .016); const ms = t - last; last = t; if (!ctx.paused) { if (ctx.ready && !Q.has('bench')) pace(ms); frame(dt, false); } }
 /** The nearest thing the player can use right now, or null. */
 ctx.nearest = () => { const p = ctx.player; let best = null, bd = 1e9; for (const s of Object.values(ctx.systems)) for (const a of s.interactables?.(p) || []) { const d = Math.hypot(a.X - p.X, (a.y - p.y) * 1.5, a.z - p.z); if (d < (a.r || 3) && d < bd) { bd = d; best = a; } } return best; };
 window.LINE = ctx;

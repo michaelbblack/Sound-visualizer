@@ -24,29 +24,40 @@ vec3 march(vec3 d){ vec3 o=vec3(0.,Rg+60.,0.); float L=sph(o,d,Rt).y; vec2 g=sph
     vec3 sR=bR*den.x, sM=vec3(bM*den.y); vec3 ext=sR+sM*1.1; vec3 Ts=exp(-ext*dt);
     vec3 w=T*(1.-Ts)/max(ext,vec3(1e-9));
     s+=w*(sR*pR+sM*pM)*st; ms+=w*(sR+sM)*.079*(.35+.65*smoothstep(-.12,.35,uSun.y))*exp(-h/9000.)*smoothstep(-.2,.12,uSun.y)*mix(vec3(1.,.62,.5),vec3(1.),smoothstep(-.05,.3,uSun.y)); T*=Ts; }
-  return (s+ms*.55)*uE; }
+  return (s+ms*.8)*uE; }
 void main(){ float ph=(vUv.x-.5)*6.2831853, th=(vUv.y-.5)*3.1415927; vec3 d=vec3(cos(th)*cos(ph),sin(th),cos(th)*sin(ph));
   vec3 c;
   if(d.y<0.){ vec3 hz=march(normalize(vec3(d.x,.012,d.z))); vec3 up=march(normalize(vec3(.05,1.,.05)));
     vec3 E=trans(vec3(0.,Rg+60.,0.),uSun)*uE*max(uSun.y,0.)+up*3.14*1.3;
     vec3 sand=vec3(.46,.355,.25)*E/3.14159; c=mix(hz,sand,1.-exp(d.y*14.)); }
   else c=march(d);
+  // low sun: light scattered many times fills the high sky with a paler, greyer blue, and the
+  // earth's shadow is edged by a pink band opposite the sun (Belt of Venus)
+  float low=smoothstep(.32,.09,uSun.y)*smoothstep(-.16,-.02,uSun.y);
+  if(low>0.&&d.y>-.02){ float l=dot(c,vec3(.25,.6,.15)), away=.5-.5*dot(normalize(d.xz+1e-5),normalize(uSun.xz+1e-5)), y=max(d.y,0.);
+    c=mix(c,l*vec3(1.04,.97,1.11),.74*low*smoothstep(-.02,.3,d.y)*smoothstep(-.05,.55,away)); c+=l*low*smoothstep(.15,.9,away)*smoothstep(.02,.16,y)*smoothstep(.52,.2,y)*vec3(.34,.10,.20); }
   c+=uNightSky*vec3(.010,.013,.022)*(1.+1.5*exp(-max(d.y,0.)*5.));
   gl_FragColor=vec4(c,1.); }`;
 
 // Cirrus streaks and a few flat mackerel patches, lit by the same sky. Painted into the
 // texture so the mirror wall and the water reflect the clouds one sees.
 const cloudFS = /* glsl */`
-varying vec2 vUv; uniform sampler2D t; uniform vec3 uSun,uLit; uniform float uNightSky;
+varying vec2 vUv; uniform sampler2D t; uniform vec3 uSun,uLit,uLitC; uniform float uNightSky;
 float h(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 float n(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
 float fbm(vec2 p){ float a=.5,s=0.; for(int i=0;i<6;i++){ s+=a*n(p); p=mat2(.8,-.6,.6,.8)*p*2.05+9.7; a*=.5; } return s; }
 void main(){ vec3 c=texture2D(t,vUv).rgb; float ph=(vUv.x-.5)*6.2831853, th=(vUv.y-.5)*3.1415927; vec3 d=vec3(cos(th)*cos(ph),sin(th),cos(th)*sin(ph));
   if(d.y>.02){ vec2 p=d.xz/(d.y+.12); vec2 q=mat2(.86,-.5,.5,.86)*p; vec2 w=vec2(fbm(q*.7+3.),fbm(q*.7+11.))-.5;
     float a=smoothstep(.50,.92,fbm(vec2(q.x*.55,q.y*2.1)+w*1.8)*1.18)*.55;
-    float b=smoothstep(.60,.85,fbm(q*1.05+20.+w*.6))*smoothstep(.30,.7,fbm(q*7.+w*4.))*.45;
+    float b=smoothstep(.56,.85,fbm(q*1.35+20.+w*.9))*smoothstep(.30,.7,fbm(q*7.+w*4.))*.5;
+    float det=fbm(vec2(q.x*2.1,q.y*4.3)+w*3.5+31.); a*=mix(1.,smoothstep(.28,.66,det)*1.35,.7);
     float k=(1.-(1.-a)*(1.-b))*smoothstep(.02,.22,d.y); float mu=max(dot(d,uSun),0.);
-    vec3 lit=uLit*(.19+.2*pow(mu,6.)+.5*pow(mu,40.))+c*1.15; c=mix(c,lit,k*(1.-.5*uNightSky)); }
+    // clouds stand higher than we do, so they keep the sun a little longer; their undersides take the reddest light
+    float low=smoothstep(.32,.10,uSun.y), away=1.-smoothstep(-.3,.75,dot(d,uSun)); vec3 L=mix(uLit,uLitC*mix(vec3(1.),vec3(1.,.70,.72),.9*smoothstep(.2,.7,det)),low);
+    vec3 lit=L*(.19+.2*pow(mu,6.)+.5*pow(mu,40.))+c*mix(1.15,.72,low);
+    vec3 zen=texture2D(t,vec2(.5,.97)).rgb; float lz=dot(zen,vec3(.25,.6,.15));
+    lit=mix(lit,lz*vec3(.62,.50,.62)+L*.035,low*smoothstep(.22,.62,k)*(.35+.5*away)*smoothstep(.62,.40,det));   // thick parts in shade: mauve
+    c=mix(c,lit,min(k*mix(1.,1.35,low),1.)*(1.-.5*uNightSky)); }
   gl_FragColor=vec4(c,1.); }`;
 
 export function createSky(renderer, scene) {
@@ -54,7 +65,7 @@ export function createSky(renderer, scene) {
   rt.texture.mapping = THREE.EquirectangularReflectionMapping;
   const rt2 = rt.clone(); rt2.setSize(2048, 1024);
   const m = new THREE.ShaderMaterial({ vertexShader: quadVS, fragmentShader: skyFS, depthTest: false, depthWrite: false, uniforms: { uSun: { value: new THREE.Vector3() }, uE: { value: 12 }, uNightSky: { value: 0 } } });
-  const cm = new THREE.ShaderMaterial({ vertexShader: quadVS, fragmentShader: cloudFS, depthTest: false, depthWrite: false, uniforms: { t: { value: rt.texture }, uSun: m.uniforms.uSun, uLit: { value: new THREE.Color() }, uNightSky: m.uniforms.uNightSky } });
+  const cm = new THREE.ShaderMaterial({ vertexShader: quadVS, fragmentShader: cloudFS, depthTest: false, depthWrite: false, uniforms: { t: { value: rt.texture }, uSun: m.uniforms.uSun, uLit: { value: new THREE.Color() }, uLitC: { value: new THREE.Color() }, uNightSky: m.uniforms.uNightSky } });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m); quad.frustumCulled = false;
   const qs = new THREE.Scene(); qs.add(quad); const qc = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const pmrem = new THREE.PMREMGenerator(renderer); let env = null;
@@ -69,7 +80,7 @@ export function createSky(renderer, scene) {
         c+=uDisc*(smoothstep(.99996,.999985,mu)+.0012*exp(-(1.-mu)*900.))*step(0.,d.y+.005)*exp(-7.*uDust);
         if(uStars>0.&&d.y>0.){ vec3 g=d*260.; vec3 i=floor(g); float r=h3(i); if(r>.9965){ float s=smoothstep(.55,.0,length(fract(g)-.5)); c+=clr*uStars*s*s*(r-.9965)*90.*vec3(.8,.9,1.)*smoothstep(0.,.25,d.y); } }
         // from inside the canyon the low sky is seen through kilometres of its own air
-        if(uInside>.01&&uCamY<500.&&uCamY>-10.){ float L=min(min((500.-uCamY)/max(d.y,1e-3),60./max(abs(d.z),1e-3)),9000.); if(d.y<0.) L=min(9000.,60./max(abs(d.z),1e-3)); c=lnHaze(c,cameraPosition+d*L,L); }
+        c=lnAirIn(c,cameraPosition,d,9000.);
         gl_FragColor=vec4(c,1.); }` }));
   dome.frustumCulled = false; dome.renderOrder = -1000; dome.scale.setScalar(1);
   scene.add(dome);
@@ -94,7 +105,8 @@ export function createSky(renderer, scene) {
   function set(hour, day = state.day) {
     state.hour = ((hour % 24) + 24) % 24; state.day = day;
     const el = direction(state.hour, sun); state.elevation = el;
-    const night = THREE.MathUtils.smoothstep(-el, -.06, .12); state.night = night; U.uNight.value = night;
+    const night = THREE.MathUtils.smoothstep(-el, -.06, .12);    // stars
+    const lamps = THREE.MathUtils.smoothstep(-el, -.15, .05); state.night = lamps; U.uNight.value = lamps;   // lamps come on before sunset
     const lit = THREE.MathUtils.smoothstep(el, -.035, .03);
     if (el > -.05) { light.copy(sun); clear.sun.copy(T(el)).multiplyScalar(12 * lit); }
     else { light.set(.25, .78, .57).normalize(); clear.sun.set(.045, .058, .085); }   // moonlight
@@ -107,7 +119,7 @@ export function createSky(renderer, scene) {
     const a = clear.amb.set(0, 0, 0), pts = [[60, 200], [190, 180], [320, 200], [450, 180], [256, 235], [100, 150], [380, 150]];
     for (const [x, y] of pts) { renderer.readRenderTargetPixels(rt, x, y, 1, 1, buf); a.r += half(buf[0]); a.g += half(buf[1]); a.b += half(buf[2]); }
     a.multiplyScalar(1 / pts.length);
-    cm.uniforms.uLit.value.copy(clear.sun); quad.material = cm; renderer.setRenderTarget(rt2); renderer.render(qs, qc); quad.material = m;
+    cm.uniforms.uLit.value.copy(clear.sun); cm.uniforms.uLitC.value.copy(T(el + .055)).multiplyScalar(12 * THREE.MathUtils.smoothstep(el, -.09, -.02)); quad.material = cm; renderer.setRenderTarget(rt2); renderer.render(qs, qc); quad.material = m;
     renderer.setRenderTarget(prev); applyLight();
     U.tSky.value = rt2.texture;
     env?.dispose(); env = pmrem.fromEquirectangular(rt.texture); scene.environment = env.texture;

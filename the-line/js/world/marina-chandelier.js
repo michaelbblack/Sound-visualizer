@@ -7,36 +7,42 @@ import { Batch, addMeshes, ROOM_GLSL } from './marina-kit.js';
 
 export const CH = { X: 30, root: 400, tip: 270, z: 19, pivot: 404 };
 const S = 4;                                         // storey height
-// Mean width of a tower at height y: slender steps down to a small tip
-const width = y => y > 352 ? 24 : y > 330 ? 21.5 : y > 312 ? 18 : y > 298 ? 14 : y > 286 ? 10.5 : 8;
+// Width of a tower at height y: nearly full for most of its length, then two small tip blocks
+const width = y => y > 300 ? 24 : y > 287 ? 21.5 : y > 278 ? 12.5 : 8;
 
 /* Emerald glass takes two order-independent passes: panes multiply what is behind them, then add reflections and glow. */
 const VP = /* glsl */`varying vec3 vWP, vN, vL; void main(){ vec4 w=modelMatrix*vec4(position,1.); vWP=w.xyz; vL=position; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*w; }`;
-const tintMat = shaderMaterial({ vertexShader: VP, fragmentShader: /* glsl */`varying vec3 vWP,vN,vL;
+// One pane, the same for both passes: k 0 clear .. 1 emerald .. 2 nearly opaque, h a shade, ml mullions 1 m apart
+const PANE = /* glsl */`
+  struct Pane { float k, h, ml, ledge; };
+  Pane pane(vec3 L, vec3 n){ vec2 q=vec2(abs(n.x)>.5?L.z:L.x,L.y); float f=floor(L.z*.07)*3.+floor(L.x*.07); Pane p; vec2 id=floor(q/vec2(2.,4.)), big=floor(q/vec2(6.,12.));
+    float a=lnHash(id+f), b=lnHash(big+f+11.); p.h=lnHash(id+f+5.)*.35+b*.65; p.k=1.+.45*(b-.5); if(a<.07||b<.06) p.k=.12; else if(a>.90) p.k=1.9;
+    vec2 px=vec2(fwidth(q.x),fwidth(q.y))+1e-4, d=vec2(abs(fract(q.x+.5)-.5),abs(fract(q.y/4.+.5)-.5)*4.);
+    p.ml=smoothstep(.03+px.x,.03,d.x)*min(1.,.07/px.x); p.ledge=smoothstep(.16+px.y,.16,d.y)*min(1.,.36/px.y); return p; }`;
+const tintMat = shaderMaterial({ vertexShader: VP, fragmentShader: PANE + /* glsl */`varying vec3 vWP,vN,vL;
   void main(){ float d=distance(cameraPosition,vWP); vec3 V=(vWP-cameraPosition)/d; float c=abs(dot(V,normalize(vN))); float path=1./max(sqrt(1.-(1.-c*c)*.43),.3);
-    vec2 q=vec2(abs(vN.x)>.5?vL.z:vL.x,vL.y); float pn=lnHash(floor(q/vec2(2.,4.))+floor(vL.z*.05));
-    vec3 t=pow(mix(vec3(.30,.86,.60),vec3(.50,.93,.74),pn*pn),vec3(path)); t*=1.-.9*pow(1.-c,5.);
+    Pane p=pane(vL,vN); float low=smoothstep(-20.,-125.,vL.y);                     // deeper towards the root, yellower towards the low sun
+    vec3 g=mix(vec3(.15,.67,.48),vec3(.38,.87,.69),p.h*.75+.25*low); g=mix(g,vec3(.31,.86,.52),low*.5*smoothstep(.55,.05,uSunDir.y));
+    vec3 t=pow(g,vec3(path*p.k)); t*=1.-.9*pow(1.-c,5.); t*=1.-.72*max(p.ml,p.ledge*.8);
     float hz=1.-exp(-d*mix(1./26000.,1./2600.,uInside)); gl_FragColor=vec4(mix(t,vec3(1.),hz),1.); }`,
   side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
-const glowMat = shaderMaterial({ vertexShader: VP, fragmentShader: /* glsl */`varying vec3 vWP,vN,vL;
-  void main(){ float d=distance(cameraPosition,vWP); vec3 V=(vWP-cameraPosition)/d, N=normalize(vN); if(dot(N,V)>0.) N=-N; float c=-dot(V,N);
-    vec2 q=vec2(abs(vN.x)>.5?vL.z:vL.x,vL.y); vec2 id=floor(q/vec2(2.,4.)); float pn=lnHash(id+floor(vL.z*.05)); N=normalize(N+(vec3(pn,lnHash(id+4.),lnHash(id+8.))-.5)*.03);
+const glowMat = shaderMaterial({ vertexShader: VP, fragmentShader: PANE + /* glsl */`varying vec3 vWP,vN,vL;
+  void main(){ float d=distance(cameraPosition,vWP); vec3 V=(vWP-cameraPosition)/d, N=normalize(vN); if(dot(N,V)>0.) N=-N; float c=-dot(V,N); Pane p=pane(vL,vN);
+    N=normalize(N+(vec3(p.h,fract(p.h*7.3),fract(p.h*17.7))-.5)*.03);
     vec3 R=reflect(V,N), e=lnCanyonEnv(vWP,R,lineSky(R)); float F=.045+.955*pow(1.-c,5.);
     float sp=pow(max(dot(R,uSunDir),0.),1800.)*60.;
-    // light scattered in the glass: backlit panes shine, and the building glows softly by itself
-    float fwd=pow(max(dot(V,uSunDir),0.),3.); float px=fwidth(q.x)+fwidth(q.y);
-    vec3 em=vec3(.045,.62,.30)*(.25+1.35*pn); vec3 g=em*(uSkyAmb*.05+uSunColor*(.004+.040*fwd+.015*max(-uSunDir.x,0.)*abs(dot(N,uSunDir)))+vec3(.012)+uNight*vec3(.13));
-    // etched bands: each pane carries a fine louvre
-    float lv=step(.5,fract(q.y*2.)); g*=mix(.85+.4*lv,1.05,smoothstep(.1,.6,px));
-    vec3 col=e*F+uSunColor*sp*F*.4+g; float hz=1.-exp(-d*mix(1./26000.,1./2600.,uInside)); gl_FragColor=vec4(col*(1.-hz),1.); }`,
+    // light scattered in the glass: backlit panes shine and turn yellow-green, sunlit fronts glow emerald
+    float fwd=pow(max(dot(V,uSunDir),0.),3.); vec3 hue=mix(vec3(.028,.58,.35),vec3(.10,.60,.22),fwd*.8);
+    vec3 g=hue*(.14+.85*p.h*p.h)*min(p.k*1.6,1.)*(p.k>1.6?.3:1.)*(uSkyAmb*.020+uSunColor*(.0012+.018*fwd+.055*max(-uSunDir.x,0.)*(.35+abs(dot(N,uSunDir)))*(1.-fwd))+uSkyAmb*.03+vec3(.004)+uNight*vec3(.11));
+    float bar=max(p.ml,p.ledge*.8); vec3 col=e*F*(1.-.6*bar)+uSunColor*sp*F*.4+g*(1.-.85*bar); float hz=1.-exp(-d*mix(1./26000.,1./2600.,uInside)); gl_FragColor=vec4(col*(1.-hz),1.); }`,
   side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor });
-// Floors: pale slabs with warm light strips on the ceilings and people-scaled glow
+// Floors: slabs with near-black edges, warm light strips on the ceilings
 const slabMat = patch(new THREE.MeshStandardMaterial({ color: 0xd8d2c4, roughness: .7 }), 'marina-chslab', {
   vPars: 'varying vec3 vOL, vON;', vertex: 'vOL=position; vON=normal;', fPars: 'varying vec3 vOL, vON;',
-  color: 'if(vON.y>.5) diffuseColor.rgb=mix(vec3(.30,.19,.11),vec3(.36,.24,.14),lnHash(floor(vOL.xz*vec2(4.,.4))));',
-  emissive: 'if(vON.y<-.5){ float w=fwidth(vOL.x)+1e-3; float s=smoothstep(.09+w,.07,abs(fract(vOL.x/3.)-.5)*3.)*min(1.,.18/w); totalEmissiveRadiance+=vec3(1.,.74,.42)*(.10+s*1.8)*(.45+1.3*uNight); } else totalEmissiveRadiance+=vec3(1.,.72,.42)*(.03+.12*uNight);',
+  color: 'if(vON.y>.5) diffuseColor.rgb=mix(vec3(.22,.15,.09),vec3(.28,.19,.12),lnHash(floor(vOL.xz*vec2(4.,.4)))); else if(vON.y>-.5) diffuseColor.rgb=vec3(.018,.024,.022); else diffuseColor.rgb*=.35;',
+  emissive: 'if(vON.y<-.5){ float w=fwidth(vOL.x)+1e-3; float s=smoothstep(.09+w,.07,abs(fract(vOL.x/3.)-.5)*3.)*min(1.,.18/w); totalEmissiveRadiance+=vec3(1.,.74,.42)*(.03+s*1.3)*(.35+1.4*uNight); } ',
 });
-const coreMat = patch(new THREE.MeshStandardMaterial({ color: 0x2c3230, roughness: .5, metalness: .5 }), 'marina-chcore', {
+const coreMat = patch(new THREE.MeshStandardMaterial({ color: 0x161a19, roughness: .5, metalness: .4 }), 'marina-chcore', {
   vPars: 'varying vec3 vOL, vON;', vertex: 'vOL=position; vON=normal;', fPars: `varying vec3 vOL, vON; ${ROOM_GLSL}`,
   emissive: `{ vec2 q=vec2(abs(vON.x)>.5?vOL.z:vOL.x,vOL.y); vec2 cs=vec2(3.,4.), id=floor(q/cs), f=q-id*cs; float h=lnHash(id+floor(vOL.z*.07)); mrW=fwidth(q.x)+fwidth(q.y); if(abs(vON.y)<.5&&h>.3&&f.y>.4&&f.y<3.2){ vec3 V=normalize(vWP-cameraPosition), T=abs(vON.x)>.5?vec3(0,0,1):vec3(1,0,0); totalEmissiveRadiance+=mrRoom(vec2(f.x,f.y-.4),vec2(3.,2.8),4.,vec3(dot(V,T),V.y,max(-dot(V,vON),.05)),h)*(.5+1.1*uNight); } }`,
 });
@@ -56,29 +62,26 @@ export function createChandelier(ctx, walk) {
     const t = .13; for (const x of [x0, x1]) for (const z of [z0, z1]) b.box(frame, x - t, x + t, Y(y0), Y(y1), z - t, z + t);
     for (const y of [y0, y1]) { for (const z of [z0, z1]) b.box(frame, x0, x1, Y(y) - t, Y(y) + t, z - t, z + t); for (const x of [x0, x1]) b.box(frame, x - t, x + t, Y(y) - t, Y(y) + t, z0, z1); }
     for (let y = Math.ceil(y0 / S) * S; y < y1 - .1; y += S) { if (floors && y > CH.tip && !(y === 404 && x1 - x0 > 12)) slab(x0 + .25, x1 - .25, y, z0 + .25, z1 - .25);
-      for (const z of [z0, z1]) b.box(frame, x0, x1, Y(y) - .1, Y(y) + .1, z - .06, z + .06); for (const x of [x0, x1]) b.box(frame, x - .06, x + .06, Y(y) - .1, Y(y) + .1, z0, z1); }
-    // mullions every 4 m
-    for (let x = x0 + 4; x < x1 - 1.5; x += 4) for (const z of [z0, z1]) b.box(frame, x - .04, x + .04, Y(y0), Y(y1), z - .05, z + .05);
-    for (let z = z0 + 4; z < z1 - 1.5; z += 4) for (const x of [x0, x1]) b.box(frame, x - .05, x + .05, Y(y0), Y(y1), z - .04, z + .04);
+    }   // floor lines and mullions are drawn on the glass
     const V = (x1 - x0) * (y1 - y0) * (z1 - z0); mass.push([V, CH.pivot - (y0 + y1) / 2]);
   };
   for (const s of [-1, 1]) {
-    let y = 412; const zc = s * CH.z;
+    let y = 412, n = s > 0 ? 1 : 0; const zc = s * CH.z, shift = [0, 1.7, -.9, 1.2, -1.8, .6, 1.9, -1.4];
+    // groups of three to five floors, each pushed a little to one side: a ragged outline, not a cone
     while (y > CH.tip + 1) {
-      const w = width(y - 2), left = y - CH.tip; let h = Math.min(left, left < 60 ? r.pick([8, 12, 12]) : r.pick([12, 16, 20, 24])); if (y === 412) h = 16; if (left - h < 6) h = left; h = Math.round(h / S) * S; const y0 = Math.max(CH.tip, y - h), last = y0 <= CH.tip;
-      const hw = w / 2, ox = last ? 0 : r.range(-.9, .9), oz = last ? 0 : r.range(-.8, .8), inner = 12;
-      const za = Math.min(inner, hw);                                      // inner side faces the other tower
-      cell(ox - hw * r.range(.92, 1.04), ox + hw * r.range(.92, 1.04), y0, y, zc + oz - za, zc + oz + za);
-      // stepped side boxes that start and stop on other floors
-      if (y0 > CH.tip + 6) for (const [dx, dz] of [[1, 0], [-1, 0], [0, s], [1, s], [-1, s]]) if (r.chance(.62)) {
-        const low = y0 < 310, bw = Math.min(hw * 1.5, r.range(4, 9)), d = low ? r.range(1.2, 2.4) : r.range(1.6, 4.4), hh = low ? r.pick([4, 8]) : r.pick([8, 12, 16, 20]), yb = y0 + r.pick([-8, -4, 0, 4, 8]); if (yb < CH.tip + 6) continue;
-        const cx = dx ? dx * (hw + d / 2 - .4) : r.range(-hw + bw / 2, hw - bw / 2), cz = dz ? dz * (za + d / 2 - .4) : r.range(-za + bw / 2, za - bw / 2);
-        const lx = dx ? d : bw, lz = dz ? d : bw; cell(ox + cx - lx / 2, ox + cx + lx / 2, yb, Math.min(yb + hh, 412), zc + oz + cz - lz / 2, zc + oz + cz + lz / 2);
+      const left = y - CH.tip; let h = y > 284 ? r.pick([12, 16, 16, 20]) : 8; if (y === 412) h = 16; if (y > 286 && y - h < 286) h = Math.max(8, y - 286); if (left - h < 6) h = left; h = Math.max(S, Math.round(h / S) * S); const y0 = Math.max(CH.tip, y - h), tip = y0 < 284;
+      const hw = width((y + y0) / 2) / 2, za = Math.min(12, hw), ox = tip ? 0 : shift[n++ % 8], out = tip ? 0 : r.range(0, 2.4);
+      cell(ox - hw, ox + hw, y0, y, Math.min(zc - s * za, zc + s * (za + out)), Math.max(zc - s * za, zc + s * (za + out)));
+      // smaller boxes riding on the outline
+      if (!tip) for (const [dx, dz] of [[1, 0], [-1, 0], [0, s], [1, s], [-1, s]]) if (r.chance(.66)) {
+        const bw = r.range(5, 11), d = r.range(1.4, 3), hh = r.pick([4, 8, 8, 12]), yb = y0 + r.pick([-4, 0, 4, 8]); if (yb < 288) continue;
+        const cx = dx ? dx * (hw + d / 2 - .3) : r.range(-hw + bw / 2, hw - bw / 2), cz = dz ? s * (za + out + d / 2 - .3) : s * r.range(-za + bw / 2, za - bw / 2), lx = dx ? d : bw, lz = dz ? d : bw;
+        cell(ox + cx - lx / 2, ox + cx + lx / 2, yb, Math.min(yb + hh, 412), zc + cz - lz / 2, zc + cz + lz / 2, false);
       }
       y = y0;
     }
     // service core inside, tapering with the tower; the south tower has the glass lift shaft instead beside it
-    b.box(coreMat, -4, -.5 - 1.6, Y(300), Y(412), zc - 3.5, zc + 3.5); b.box(coreMat, -3, -2.1, Y(282), Y(300), zc - 2, zc + 2);
+    b.box(coreMat, -4, -.5 - 1.6, Y(290), Y(412), zc - 3.5, zc + 3.5); b.box(coreMat, -3, -2.1, Y(280), Y(290), zc - 2, zc + 2);
     // hangers up into the head
     for (const x of [-9, 0, 9]) for (const z of [-8, 8]) b.box(frame, x - .5, x + .5, Y(404), Y(440), zc + z - .5, zc + z + .5);
     for (let y = 412; y < 430; y += 6) b.box(frame, -10, 10, Y(y), Y(y) + .8, zc - 9, zc + 9);
@@ -86,7 +89,7 @@ export function createChandelier(ctx, walk) {
   // sky lobby and link floors between the towers
   b.box(slabMat, -12, 12, Y(400) - .5, Y(400), -8, 8); b.box(M.paving, -11.8, 13, Y(400), Y(400) + .03, -7.5, 7.5); b.box(slabMat, -12, 12, Y(407.6), Y(408), -8, 8);
   for (const s of [-1, 1]) b.box(M.paving, -10.4, 10.4, Y(400), Y(400) + .03, s * 8.2, s * 29);
-  for (const [y, a, c, h] of [[384, -7, 7, 8], [364, -9, 5, 4], [356, -4, 6, 4], [340, -5, 5, 4]]) { cell(a, c, y, y + h, -7.6, 7.6); b.box(slabMat, a + .2, c - .2, Y(y) - .3, Y(y), -7.6, 7.6); }
+  for (const [y, a, c, h] of [[380, -8, 8, 12], [360, -9, 6, 4], [348, -5, 7, 4]]) { cell(a, c, y, y + h, -7.6, 7.6); b.box(slabMat, a + .2, c - .2, Y(y) - .3, Y(y), -7.6, 7.6); }
   // lobby furniture: benches, planters, a reception desk, lamps
   for (const z of [-22, -15, 15.5, 23]) for (const x of [6, -7.5]) { b.box(M.timber, x - 1.2, x + 1.2, Y(400) + .32, Y(400) + .42, z - .3, z + .3); b.box(M.metalDark, x - 1, x + 1, Y(400), Y(400) + .32, z - .2, z + .2); }
   b.box(M.bronze, -11, -9.8, Y(400), Y(401.05), -3, 3); for (const x of [-8, 0, 8]) b.box(M.lamp, x - .06, x + .06, Y(407.4), Y(407.55), -7, 7);

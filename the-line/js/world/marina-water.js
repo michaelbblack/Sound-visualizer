@@ -5,6 +5,22 @@ import { patch, shaderMaterial } from '../core/shared.js';
 import { waterNormal } from '../materials.js';
 import { WATER_Y } from '../config.js';
 
+/** The outer basin in front of the portal: open water between the quays, absolute X. */
+export const BASIN = { x0: -1000, x1: -112, z: 320 };
+
+/**
+ * Haze for things outside the portal seen from inside it: thin desert air first, then only the
+ * canyon air between the eye and the portal. Put it last in fPars of a patched material.
+ */
+export const PORTAL_HAZE = /* glsl */`
+  vec3 mwHaze(vec3 col, vec3 wp, float dist){
+    float Xw=wp.x+uOriginX, Xc=cameraPosition.x+uOriginX; if(uInside<.001||Xw>-72.||Xc<-70.) return lnHaze(col,wp,dist);
+    float t=dist*(Xc+70.)/(Xc-Xw); vec3 V=(wp-cameraPosition)/dist; float my=max(mix(cameraPosition.y,wp.y,.5),0.);
+    vec3 outC=mix(lineSky(normalize(vec3(V.x,max(V.y,.015),V.z))),uSkyAmb,.2); col=mix(col,outC,(1.-exp(-(dist-t)*exp(-my/1500.)/16000.))*(1.-uDust)+uDust*(1.-exp(-(dist-t)/900.)));
+    return lnHaze(col,cameraPosition+V*t,t*.55); }
+  #define lnHaze mwHaze
+`;
+
 const R = { tMir: { value: null }, uMir: { value: new THREE.Matrix4() }, uMirOn: { value: 0 }, tWN: waterNormal || { value: null } };
 const mat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .07 }), 'marina-water', {
   uniforms: R,
@@ -12,30 +28,47 @@ const mat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .
     uniform sampler2D tMir, tWN; uniform mat4 uMir; uniform float uMirOn; vec3 mwN; float mwFar;
     vec3 mwEnv(vec3 p, vec3 r, float ro, vec3 s){
       // waves tip some facets towards the ground: never look below the horizon
-      r.y=abs(r.y)+.004; r=normalize(r); vec3 e=lnEnvR(p,r,.08,lineSky(r)); if(uMirOn<.01) return e;
+      r.y=abs(r.y)+.004; r=normalize(r); vec3 e=lnEnvR(p,r,.6,lineSky(r));
+      // looking out through the portal the water carries the sky of the gate
+      { float X=p.x+uOriginX, t=(X+70.)/max(-r.x,.02), z=p.z+r.z*t; e=mix(e,lineSky(r),step(r.x,-.02)*smoothstep(62.,50.,abs(z))*smoothstep(400.,380.,p.y+r.y*t)*step(-70.,X)); } if(uMirOn<.01) return e;
       vec4 c=uMir*vec4(p,1.); vec2 u=c.xy/c.w; float d=distance(cameraPosition,p); vec2 k=mwN.xz*vec2(.30,.62)*min(1.,30./d+.3);
       vec3 V=normalize(p-cameraPosition); vec2 f=vec2(-V.z,V.x), g=vec2(V.x,V.z); vec2 o=vec2(dot(k,normalize(f)),dot(k,normalize(g)));
       // rough water smears images along the line of sight
       vec4 m=vec4(0.); float w=0., sp=.012+.030*mwFar; for(int i=0;i<7;i++){ float t=(float(i)-3.)*.67; vec2 q=u+o+vec2(0.,t*sp*.8); q=clamp(q,vec2(.002),vec2(.998)); float a=1.-abs(t)*.28; vec4 x=textureLod(tMir,q,0.); m+=vec4(min(x.rgb,vec3(30.))*x.a,x.a)*a; w+=a; }
       m/=w; return mix(e,m.rgb+lineSky(r)*(1.-m.a),uMirOn); }              // open sky (alpha 0) comes from the analytic one
     #define lnEnvR mwEnv                     // shared.js asks this for every reflection
-  `,
+    float mwSp; ${PORTAL_HAZE}`,
   color: /* glsl */`
-    { vec2 p=vWP.xz+vec2(uOriginX,0.); float d=distance(cameraPosition,vWP), t=uTime; float out1=smoothstep(-60.,-260.,p.x), ws=clamp(length(uWind.xz)/9.,.35,2.2); float chop=mix(.42,.95,out1)*ws;
+    { vec2 p=vWP.xz+vec2(uOriginX,0.); float d=distance(cameraPosition,vWP), t=uTime; float out1=smoothstep(-60.,-200.,p.x), ws=clamp(length(uWind.xz)/8.,.8,2.2), chop=mix(.40,1.,out1)*ws;
       vec2 a=texture2D(tWN,p/28.+vec2(t*.013,-t*.009)).xy*2.-1., b=texture2D(tWN,p.yx/9.1+vec2(-t*.031,t*.024)).xy*2.-1., c=texture2D(tWN,p/2.9+vec2(t*.07,t*.05)).xy*2.-1., e=texture2D(tWN,p/97.+vec2(-t*.004,t*.003)).xy*2.-1.;
-      float gust=.55+.9*lnNoise(p*.018+t*.03); mwFar=smoothstep(40.,700.,d);
-      vec2 n=(e*.55+a*.75+b.yx*.55*(1.-mwFar*.6)+c*.4*(1.-smoothstep(20.,140.,d)))*.17*chop*gust; mwN=normalize(vec3(-n.x,1.,-n.y));
-      float vis=lnSkyVis(vWP); vec3 V=normalize(cameraPosition-vWP); float facing=max(dot(mwN,V),0.);
-      diffuseColor.rgb=mix(vec3(.010,.060,.085),vec3(.004,.026,.050),facing); 
-      // sunlit shallows by the embankments, slicks and flecks of foam against the walls
-      float edge=smoothstep(4.,0.,60.-abs(vWP.z))*step(p.x,-70.); diffuseColor.rgb+=edge*vec3(.03,.06,.055); }`,
-  rough: 'roughnessFactor=mix(.06,.20,mwFar); metalnessFactor=0.;',
+      // swell rolling in from the sea: long crests across the fairway, 15 to 30 m apart
+      vec2 s1=texture2D(tWN,p/vec2(74.,290.)+vec2(t*.021,t*.002)).xy*2.-1., s2=texture2D(tWN,p/vec2(41.,170.)+vec2(t*.030,-t*.003)+.37).xy*2.-1.;
+      float gust=.6+.8*lnNoise(p*vec2(.012,.005)+t*.03); mwFar=smoothstep(60.,900.,d);
+      vec2 sw=(s1+s2*.7)*vec2(1.25,.35)*out1;
+      vec2 n=(sw+e*.45+a*.8+b.yx*.6+c*.2*(1.-smoothstep(20.,140.,d)))*.13*chop*gust; mwN=normalize(vec3(-n.x,1.,-n.y));
+      vec3 V=normalize(cameraPosition-vWP); float facing=max(dot(mwN,V),0.);
+      diffuseColor.rgb=mix(vec3(.004,.030,.052),vec3(.002,.014,.032),facing); diffuseColor.rgb=mix(vec3(.006,.044,.070),diffuseColor.rgb,out1);
+      // glitter: the share of wave facets that turn the sun to the eye, broken into sparks where they are a pixel wide
+      vec3 H=normalize(uSunDir+V); vec2 sl=H.xz/max(H.y,.05)+n*.8; float D=exp(-dot(sl,sl)/.05)/.157, spk=lnHash(floor(p/max(.35,d*.0012))+floor(t*5.)); 
+      mwSp=D*(.02+.98*pow(1.-max(dot(H,V),0.),5.))/(4.*max(V.y,.08))*(.35+7.*smoothstep(.90,1.,spk))*lnSunFar(vWP)*step(0.,uSunDir.y);
+      // sunlit shallows by the embankments
+      float edge=smoothstep(4.,0.,60.-abs(vWP.z))*step(p.x,-1000.); diffuseColor.rgb+=edge*vec3(.03,.06,.055); }`,
+  rough: 'roughnessFactor=mix(.07,.24,mwFar); metalnessFactor=0.;',
   normal: 'normal=normalize((viewMatrix*vec4(mwN,0.)).xyz);',
   // light entering the water and coming back out, so shaded water stays deep blue rather than black
-  emissive: 'totalEmissiveRadiance+=vec3(.004,.021,.030)*(uSkyAmb*lnSkyVis(vWP)*1.3+lnArt(vWP)*vec3(.55,.45,.35));',
+  emissive: 'totalEmissiveRadiance+=uSunColor*min(mwSp,3.)*.5+vec3(.003,.017,.030)*(uSkyAmb*lnSkyVis(vWP)*1.3+lnArt(vWP)*vec3(.55,.45,.35));',
 });
 
-export function createWater(ctx, extents) {
+/** Opens the terrain, its scrub and its stones over the basin. The land shaders belong to the exterior module, so this adds one test to them. */
+export function openBasin(ctx) {
+  const root = ctx.scene.getObjectByName('exterior'); if (!root) return true; let n = 0; const B = BASIN;
+  root.traverse(o => { const m = o.material; if (!m?.isShaderMaterial || !/varying vec3 vP\b/.test(m.fragmentShader) || !/ground\(|groundVis\(/.test(m.fragmentShader.slice(-1600)) || m.userData.basin) return;
+    const f = m.fragmentShader.replace(/void main\(\)\s*\{/, `void main(){ if(vP.x+uOriginX>${(B.x0 - 14).toFixed(1)}&&vP.x+uOriginX<=-70.&&abs(vP.z)<${(B.z + 14).toFixed(1)}) discard;`); if (f === m.fragmentShader) return; m.fragmentShader = f; m.userData.basin = true; m.needsUpdate = true; n++; });
+  return n > 0;
+}
+
+/** keep: loose instanced meshes that belong in the reflection (others, such as people, are left out). */
+export function createWater(ctx, extents, keep = []) {
   const group = new THREE.Group(); ctx.scene.add(group);
   for (const [x0, x1, hz] of extents) { const g = new THREE.PlaneGeometry(x1 - x0, hz * 2, Math.ceil((x1 - x0) / 140), 2); g.rotateX(-Math.PI / 2); g.translate((x0 + x1) / 2, 0, 0); const m = new THREE.Mesh(g, mat); m.castShadow = false; m.receiveShadow = true; m.raycast = () => {}; group.add(m); }
   const wakes = new THREE.Group(); ctx.scene.add(wakes);
@@ -61,7 +94,7 @@ export function createWater(ctx, extents) {
     else { const k = 2 / s; e[2] = k * cl.x; e[6] = k * cl.y; e[10] = k * cl.z + 1; e[14] = k * cl.w; }
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     r.getDrawingBufferSize(size); const k = ctx.q.name === 'high' ? .5 : .36, w = Math.max(8, Math.round(size.x * k)), h = Math.max(8, Math.round(size.y * k)); if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
-    hidden.length = 0; const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } }; hide(group); hide(wakes); if (ctx.sky.dome) hide(ctx.sky.dome); for (const [, c] of ctx.chunks.live) if (c.lod > 2) hide(c.group);
+    hidden.length = 0; const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } }; hide(group); hide(wakes); if (ctx.sky.dome) hide(ctx.sky.dome); for (const o of ctx.scene.children) if (o.isInstancedMesh && !keep.includes(o)) hide(o); for (const [, c] of ctx.chunks.live) { if (c.lod > 1) hide(c.group); else for (const o of c.group.children) if (o.material.alphaTest > 0 && c.lod || o.material.transparent || o.geometry.userData.small) hide(o); }
     const oldT = r.getRenderTarget(), auto = r.shadowMap.autoUpdate, need = r.shadowMap.needsUpdate, xr = r.info.autoReset; r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = false;
     const ca = r.getClearAlpha(); r.setClearAlpha(0);
     r.setRenderTarget(rt); r.clear(); r.render(ctx.scene, cam); r.setRenderTarget(oldT); r.setClearAlpha(ca); r.shadowMap.autoUpdate = auto; r.shadowMap.needsUpdate = need; r.info.autoReset = xr;

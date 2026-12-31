@@ -68,16 +68,33 @@ export function createCar(scene) {
     },
   };
 }
-export function createFleet(scene, max, leavesMax) {
-  const { kit } = materials(), P = cabinParts(0), L = leafParts(), g = M.glassClear;
-  const car = pool(P.frame, kit, max), pane = pool(P.glass, g, max, { order: 5 }), leaf = pool(L.frame, kit, leavesMax), lp = pool(L.glass, g, leavesMax, { order: 5 });
-  pane.instanceMatrix = car.instanceMatrix; lp.instanceMatrix = leaf.instanceMatrix; scene.add(car, pane, leaf, lp);
-  let n = 0, m = 0; const A = car.instanceMatrix, B = leaf.instanceMatrix;
+/** A cabin more than NEAR metres away: floor, roof with its light, back wall, corner posts, closed doors. */
+function farCabin() {
+  const K = new Geo(), G = new Geo(), p = .09;
+  K.box(-hx, hx, -.16, 0, -hz, hz, F.steelDark); K.box(-hx, hx, h - .2, h + .1, -hz, hz, F.steelDark, 'y'); K.quad([-hx, h - .2, -hz], [hx, h - .2, -hz], [hx, h - .2, hz], [-hx, h - .2, hz], lit(F.soft, 2.4)); K.box(-.86, .86, 0, h - .2, hz - .05, hz, lit(F.bronze, .5), 'xXyY');
+  for (const x of [-1, 1]) for (const z of [-1, 1]) K.box(Math.min(x * hx, x * (hx - p)), Math.max(x * hx, x * (hx - p)), 0, h - .2, Math.min(z * hz, z * (hz - p)), Math.max(z * hz, z * (hz - p)), F.bronze, 'yY' + (x > 0 ? 'x' : 'X') + (z > 0 ? 'z' : 'Z'));
+  K.box(-.03, .03, 0, h - .2, -hz, -hz + .02, F.steelDark, 'xXyYZ');
+  G.quad([hx, 0, -hz], [-hx, 0, -hz], [-hx, h - .2, -hz], [hx, h - .2, -hz]); for (const e of [-1, 1]) G.quad([e * hx, 0, e * hz], [e * hx, 0, -e * hz], [e * hx, h - .2, -e * hz], [e * hx, h - .2, e * hz]);
+  return { frame: K.build(), glass: G.build() };
+}
+/** Door leaf from a distance: stile and rails as flat strips seen from both sides. */
+function farLeaf() {
+  const K = new Geo(), G = new Geo(), w = LEAF / 2, H = 2.32; for (const [x0, x1, y0, y1] of [[-w, w, 0, .08], [-w, w, H - .07, H], [-w, -w + .05, .08, H - .07], [w - .05, w, .08, H - .07]]) K.box(x0, x1, y0, y1, -.015, .015, F.steelDark, 'xXyY');
+  G.quad([w, .07, 0], [-w, .07, 0], [-w, H - .06, 0], [w, H - .06, 0]); return { frame: K.build(), glass: G.build() };
+}
+const NEAR = 70, NEAR_LEAF = 34;
+
+/** Ambient cabins and doors, instanced, in a detailed set near the camera and a plain one beyond. */
+export function createFleet(scene, camera, max, leavesMax) {
+  const { kit } = materials(), glass = M.glassClear, sets = [];
+  const set = (P, n) => { const a = pool(P.frame, kit, n), b = pool(P.glass, glass, n, { order: 5 }); b.instanceMatrix = a.instanceMatrix; scene.add(a, b); const s = { a, b, n: 0, max: n }; sets.push(s); return s; };
+  const near = set(cabinParts(0), 48), far = set(farCabin(), max), leafN = set(leafParts(), 160), leafF = set(farLeaf(), leavesMax), c = camera.position;
+  const add = (s, x, y, z, yaw) => { if (s.n < s.max) put(s.a.instanceMatrix.array, s.n++, x, y, z, yaw); }, d2 = (x, y, z) => (x - c.x) ** 2 + (y - c.y) ** 2 + (z - c.z) ** 2;
   return {
-    begin() { n = m = 0; },
-    car(x, y, z, yaw) { if (n < max) put(A.array, n++, x, y, z, yaw); },
-    leaf(x, y, z, yaw, open = 0) { for (const e of [-1, 1]) if (m < leavesMax) { const o = e * (LEAF / 2 + open * .48); put(B.array, m++, x + Math.cos(yaw) * o, y, z - Math.sin(yaw) * o, yaw); } },
-    end() { car.count = pane.count = n; leaf.count = lp.count = m; A.needsUpdate = B.needsUpdate = true; },
-    set visible(v) { car.visible = pane.visible = leaf.visible = lp.visible = v; },
+    begin() { for (const s of sets) s.n = 0; },
+    /** Draws a cabin; returns true if it is close enough to need door leaves of its own. */
+    car(x, y, z, yaw) { const q = d2(x, y, z) < NEAR * NEAR && near.n < near.max; add(q ? near : far, x, y, z, yaw); return q; },
+    leaf(x, y, z, yaw, open = 0) { const s = d2(x, y, z) < NEAR_LEAF * NEAR_LEAF ? leafN : leafF; for (const e of [-1, 1]) { const o = e * (LEAF / 2 + open * .48); add(s, x + Math.cos(yaw) * o, y, z - Math.sin(yaw) * o, yaw); } },
+    end() { for (const s of sets) { s.a.count = s.b.count = s.n; s.a.visible = s.b.visible = s.n > 0; s.a.instanceMatrix.needsUpdate = true; } },
   };
 }

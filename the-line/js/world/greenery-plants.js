@@ -39,59 +39,79 @@ export function builder() {
 }
 
 // Crown: centre height cy, radii rx (across) and ry; lean moves it towards +z.
+// lumps: leaf masses on branch tips, of radius `lump` (metres); size: half width of a spray.
 export const SPECIES = {
-  ficus:    { cy: 6.2, rx: 4.2, ry: 3.4, cells: ['ficus', 'ficus', 'round'], cards: 170, size: 1.24, trunk: .2, stems: 1 },
-  broad:    { cy: 9.6, rx: 4.6, ry: 4.6, cells: ['ficus', 'round', 'ficus'], cards: 200, size: 1.4, trunk: .25, stems: 1 },
-  tall:     { cy: 10.4, rx: 2.7, ry: 6.4, cells: ['glossy', 'ficus'], cards: 175, size: 1.2, trunk: .2, stems: 1 },
-  olive:    { cy: 4.3, rx: 2.9, ry: 2.1, cells: ['olive'], cards: 170, size: .82, trunk: .22, stems: 3 },
-  lean:     { cy: 7.0, rx: 3.1, ry: 3.4, cells: ['ficus', 'round'], cards: 150, size: 1.04, trunk: .14, stems: 1, lean: 2.6 },
-  small:    { cy: 3.2, rx: 1.75, ry: 1.55, cells: ['olive', 'round'], cards: 100, size: .62, trunk: .1, stems: 2 },
-  acacia:   { cy: 5.7, rx: 4.5, ry: 1.15, cells: ['acacia'], cards: 170, size: 1.1, trunk: .24, stems: 3, flat: true },
-  mangrove: { cy: 2.9, rx: 3.0, ry: 2.1, cells: ['glossy'], cards: 160, size: .85, trunk: .12, stems: 6 },
+  big:      { cy: 12.2, rx: 6.4, ry: 5.2, lumps: 23, lump: 2.05, cells: ['ficus', 'round', 'ficus'], cards: 44, size: .74, trunk: .34, stems: 1 },
+  broad:    { cy: 9.4, rx: 4.5, ry: 4.3, lumps: 19, lump: 1.5, cells: ['ficus', 'round', 'ficus'], cards: 40, size: .62, trunk: .24, stems: 1 },
+  ficus:    { cy: 6.2, rx: 3.9, ry: 3.2, lumps: 17, lump: 1.3, cells: ['round', 'ficus'], cards: 38, size: .55, trunk: .2, stems: 1 },
+  tall:     { cy: 10.6, rx: 2.8, ry: 6.2, lumps: 21, lump: 1.25, cells: ['glossy', 'round'], cards: 38, size: .56, trunk: .2, stems: 1 },
+  olive:    { cy: 4.3, rx: 2.9, ry: 2.1, lumps: 16, lump: .95, cells: ['olive'], cards: 34, size: .46, trunk: .2, stems: 3 },
+  lean:     { cy: 7.0, rx: 3.0, ry: 3.2, lumps: 15, lump: 1.1, cells: ['round', 'ficus'], cards: 36, size: .5, trunk: .14, stems: 1, lean: 2.6 },
+  small:    { cy: 3.2, rx: 1.75, ry: 1.5, lumps: 12, lump: .62, cells: ['olive', 'round'], cards: 28, size: .36, trunk: .09, stems: 2 },
+  acacia:   { cy: 5.7, rx: 4.5, ry: 1.1, lumps: 19, lump: 1.05, cells: ['acacia'], cards: 26, size: .62, trunk: .22, stems: 3, flat: true },
+  mangrove: { cy: 2.9, rx: 3.0, ry: 2.0, lumps: 15, lump: .95, cells: ['glossy'], cards: 32, size: .46, trunk: .1, stems: 6 },
+  // a shrub, or the leafy mass that sits on a ledge: about 1 m high and 2.2 m across
+  bush:     { cy: .62, rx: .92, ry: .55, lumps: 7, lump: .42, cells: ['round', 'glossy', 'round'], cards: 15, size: .33, trunk: 0, stems: 0, foot: true },
+  bloom:    { cy: .62, rx: .92, ry: .55, lumps: 7, lump: .42, cells: ['magenta', 'magenta', 'round'], cards: 15, size: .33, trunk: 0, stems: 0, foot: true },
+  autumn:   { cy: .62, rx: .92, ry: .55, lumps: 7, lump: .42, cells: ['amber', 'amber', 'round'], cards: 15, size: .33, trunk: 0, stems: 0, foot: true },
+  white:    { cy: .62, rx: .92, ry: .55, lumps: 7, lump: .42, cells: ['white', 'round'], cards: 15, size: .33, trunk: 0, stems: 0, foot: true },
+  maple:    { cy: 5.2, rx: 3.4, ry: 2.7, lumps: 17, lump: 1.1, cells: ['amber'], cards: 34, size: .5, trunk: .16, stems: 2 },
 };
 
-function crownPoint(r, s, out) {
-  const a = r() * Math.PI * 2, u = r.range(-1, 1), rad = out ? r.range(.7, .96) : r.range(.3, .75), h = Math.sqrt(1 - u * u);
-  return V(Math.cos(a) * h * s.rx * rad, u * s.ry * rad, Math.sin(a) * h * s.rx * rad);
-}
-/** lod 0: many small sprays and branches; lod 1: fewer, larger sprays and a trunk. */
+/** Lod 0: hundreds of fine sprays gathered in lumps on real branch tips, with gaps between the lumps; lod 1: the same tree with fewer, larger sprays. */
 export function tree(name, lod, density) {
   const s = SPECIES[name], r = rng(77, name.length, name.charCodeAt(0), name.charCodeAt(1)), b = builder();
-  const lean = s.lean || 0, C = V(0, s.cy, lean), H = s.cy + s.ry;
+  const lean = s.lean || 0, C = V(0, s.cy, lean), H = s.cy + s.ry, full = .5 + .5 * density;
   const swayAt = y => .55 * Math.pow(Math.max(0, y) / H, 2) * Math.min(1.4, H / 8);
-  const n = Math.round(s.cards * (lod ? .26 : .55 + .45 * density)), size = s.size * (lod ? 1.9 : Math.sqrt(1 / (.55 + .45 * density)));
+  // lumps: an uneven golden spiral over the upper part of the crown, plus a few inside
+  const lumps = [];
+  for (let i = 0; i < s.lumps; i++) {
+    const inner = i >= s.lumps - Math.ceil(s.lumps * .14), t = (i + .5) / s.lumps, u = s.flat ? r.range(-.5, .8) : 1 - t * 1.55, a = i * 2.39996 + r.range(-.35, .35);
+    const h = Math.sqrt(Math.max(0, 1 - u * u)), k = inner ? r.range(.1, .4) : r.range(.56, .9) * (1 - .3 * s.lump / s.rx);
+    const R = s.lump * r.range(.78, 1.22), rad = s.flat ? Math.sqrt(t) * .92 : h * k;
+    lumps.push({ p: V(C.x + Math.cos(a) * rad * s.rx, C.y + (s.flat ? u * s.ry * .6 - rad * rad * .5 : (inner ? 0 : u) * k * s.ry * 1.05), C.z + Math.sin(a) * rad * s.rx), R, tint: r.range(-.1, .1), dark: r.range(.82, 1.1) });
+  }
   // wood
-  const stems = lod ? Math.min(2, s.stems) : s.stems, sides = lod ? 4 : 6;
+  const stems = lod ? Math.min(2, s.stems) : s.stems, sides = lod ? 5 : 8;
   for (let i = 0; i < stems; i++) {
     const a = i * 2.4 + 1, spread = s.stems > 1 ? 1 : 0;
     const foot = V(Math.cos(a) * s.trunk * 1.4 * spread, -.25, Math.sin(a) * s.trunk * 1.4 * spread);
-    const fork = V(Math.cos(a) * s.rx * .2 * spread, (s.cy - s.ry * .7) * (s.stems > 3 ? .45 : .85), lean * .45 + Math.sin(a) * s.rx * .2 * spread);
-    const rad = s.trunk / Math.sqrt(Math.max(1, s.stems * .6));
-    const knee = foot.clone().lerp(fork, .5); knee.z -= lean * .14; knee.x += r.range(-.15, .15);
-    b.limb(foot, knee, rad * 1.25, rad, sides, 0, swayAt(knee.y)); b.limb(knee, fork, rad, rad * .75, sides, swayAt(knee.y), swayAt(fork.y));
-    const limbs = lod ? 2 : Math.ceil(6 / stems);
-    for (let j = 0; j < limbs; j++) { const tip = C.clone().add(crownPoint(r, s, false)); b.limb(fork, tip, rad * .6, rad * .12, lod ? 3 : 4, swayAt(fork.y), swayAt(tip.y)); }
+    const fork = V(Math.cos(a) * s.rx * .2 * spread, (s.cy - s.ry * .75) * (s.stems > 3 ? .45 : .85), lean * .45 + Math.sin(a) * s.rx * .2 * spread);
+    const rad = s.trunk / Math.sqrt(Math.max(1, s.stems * .6)), knee = foot.clone().lerp(fork, .5); knee.z -= lean * .14; knee.x += r.range(-.18, .18) * Math.min(1, s.trunk * 4);
+    if (!lod) b.limb(foot, foot.clone().lerp(knee, .16), rad * 1.7, rad * 1.12, sides, 0, 0);
+    b.limb(foot, knee, rad * 1.15, rad, sides, 0, swayAt(knee.y)); b.limb(knee, fork, rad, rad * .75, sides, swayAt(knee.y), swayAt(fork.y));
+    // a leader carries on up through the crown; limbs leave it for the lumps
+    const top = C.clone().add(V(Math.cos(a) * s.rx * .25 * spread, s.ry * (s.flat ? 0 : .45), Math.sin(a) * s.rx * .25 * spread)), leader = y => fork.clone().lerp(top, y);
+    if (!s.flat) b.limb(fork, top, rad * .72, rad * .2, lod ? 4 : 6, swayAt(fork.y), swayAt(top.y));
+    lumps.forEach((l, j) => {
+      if (j % stems !== i || (lod && j % 2)) return;
+      const from = s.flat ? fork : leader(Math.min(.8, Math.max(0, (l.p.y - fork.y - l.R) / Math.max(1, top.y - fork.y) * .7))), mid = from.clone().lerp(l.p, .55); mid.y += s.flat ? .3 : -.05 * from.distanceTo(l.p);
+      const w = rad * (s.flat ? .5 : .36);
+      if (lod) return b.limb(from, l.p, w, w * .3, 3, swayAt(from.y), swayAt(l.p.y));
+      b.limb(from, mid, w, w * .6, 5, swayAt(from.y), swayAt(mid.y)); b.limb(mid, l.p, w * .6, w * .22, 4, swayAt(mid.y), swayAt(l.p.y));
+      for (let q = 0; q < 3; q++) { const e = l.p.clone().add(V(r.range(-1, 1), r.range(-.3, 1), r.range(-1, 1)).normalize().multiplyScalar(l.R * .8)); b.limb(mid.clone().lerp(l.p, .7), e, w * .3, w * .08, 3, swayAt(l.p.y), swayAt(e.y)); }
+    });
   }
-  // leaves: sprays over the crown shell and some inside, lumpy rather than a smooth ball
-  const lumps = Array.from({ length: 9 }, () => crownPoint(r, s, true));
-  for (let i = 0; i < n; i++) {
-    const rel = i % 4 === 3 ? crownPoint(r, s, false) : crownPoint(r, s, true);
-    if (i % 3 === 0) { const l = lumps[r.int(0, 8)]; rel.lerp(l, .55).multiplyScalar(1.1); }
-    const p = C.clone().add(rel);
-    const out = V(rel.x / s.rx, rel.y / s.ry, rel.z / s.rx);
-    const nn = out.clone().normalize().addScaledVector(UP, .45).add(V(r.range(-.5, .5), r.range(-.3, .5), r.range(-.5, .5))).normalize();
-    const a = V(r.range(-1, 1), r.range(-.25, .25), r.range(-1, 1)).cross(nn).normalize(), u = nn.clone().cross(a);
-    if (s.flat) { nn.set(rel.x / s.rx * .35, 1, rel.z / s.rx * .35).normalize(); a.set(r.range(-1, 1), 0, r.range(-1, 1)).normalize(); u.crossVectors(a, nn).add(V(0, r.range(-.35, .35), 0)); }
-    const depth = Math.min(1, out.length()), h = THREE.MathUtils.clamp(out.y * .5 + .5, 0, 1);
-    const k = (.5 + .5 * h) * (.55 + .5 * depth) * r.range(.85, 1.15);
-    const half = size * r.range(.75, 1.2) * .72;
-    const bent = q => V((q.x - C.x) / s.rx, (q.y - C.y) / s.ry + .35, (q.z - C.z) / s.rx).normalize();
-    b.card(CELL[s.cells[i % s.cells.length]], p, a.multiplyScalar(half), u.multiplyScalar(half), bent, [k * 1.02, k * 1.05, k * .95], swayAt(p.y), lod ? .5 : 1);
+  const per = lod ? Math.max(3, Math.round(s.cards * .2)) : Math.round(s.cards * full), size = lod ? s.lump * .62 : s.size / Math.sqrt(full);
+  let c = 0;
+  for (const l of lumps) for (let i = 0; i < per; i++, c++) {
+    const y = 1 - 2 * (i + .5) / per, a = i * 2.39996 + r.range(-.5, .5), h = Math.sqrt(1 - y * y), rad = lod ? r.range(.35, .72) : i % 5 === 4 ? r.range(.15, .5) : r.range(.6, 1);
+    const dir = V(Math.cos(a) * h, y * (s.flat ? .42 : .82), Math.sin(a) * h), p = l.p.clone().addScaledVector(dir, l.R * rad);
+    if (s.foot && p.y < .05) p.y = r.range(.05, .3);
+    const n = dir.clone().multiplyScalar(.8).add(V(r.range(-.8, .8), r.range(-.3, .9), r.range(-.8, .8))).normalize();
+    if (s.flat) n.set(dir.x * .3 + r.range(-.25, .25), 1, dir.z * .3 + r.range(-.25, .25)).normalize();
+    const ax = V(r.range(-1, 1), r.range(-.5, .5), r.range(-1, 1)).cross(n).normalize(), up = n.clone().cross(ax), half = size * r.range(.78, 1.2);
+    // occlusion: dark between and under the lumps and deep in the crown, open on the outside and on top
+    const e = V((p.x - C.x) / s.rx, (p.y - C.y) / s.ry, (p.z - C.z) / s.rx), depth = THREE.MathUtils.smoothstep(e.length(), .2, .95), sky = THREE.MathUtils.clamp(e.y * .5 + .55, 0, 1);
+    const own = .22 + .9 * THREE.MathUtils.smoothstep(rad * (.5 + .5 * y), -.2, .85);
+    const k = Math.max(.14, own * (.3 + .7 * depth) * (.5 + .55 * sky)) * l.dark * r.range(.84, 1.18), tip = own * depth * sky;
+    const bent = q => V(q.x - l.p.x, q.y - l.p.y, q.z - l.p.z).multiplyScalar(.9 / l.R).add(V((q.x - C.x) / s.rx * .6, (q.y - C.y) / s.ry * .6 + .3, (q.z - C.z) / s.rx * .6)).normalize();
+    b.card(CELL[lod && s.cells[0] !== 'acacia' && s.cells[0] !== 'olive' && s.cells[c % s.cells.length] === 'ficus' ? 'umbrella' : s.cells[c % s.cells.length]], p, ax.multiplyScalar(half), up.multiplyScalar(half), bent, [k * (1 + .28 * tip + l.tint), k * (1 + .22 * tip), k * (1 - .12 * tip - l.tint)], swayAt(p.y), lod ? .5 : 1);
   }
   return b.build();
 }
 
-/** Unit crown for the far levels: crossed cards of radius 1 about the origin. */
+/** Unit crown: crossed cards of radius 1 about the origin (used by districts that draw their own far trees). */
 export function blob(cell, horizontal = true) {
   const b = builder(), bent = q => V(q.x, q.y + .55, q.z).normalize();
   for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3 + .3; b.card(CELL[cell], V(0, 0, 0), V(Math.cos(a) * 1.12, 0, Math.sin(a) * 1.12), V(0, 1.12, 0), bent, [.95, .97, .9], .12, .4); }
@@ -101,13 +121,13 @@ export function blob(cell, horizontal = true) {
 
 /** A soft mound of sprays about 1 m high and 1.4 m across. */
 export function shrub(cell, seed, cards, size = .5) {
-  const r = rng(seed, 5), b = builder();
-  for (let i = 0; i < cards; i++) {
-    const a = r() * 6.283, d = i ? Math.sqrt(r()) * .55 : 0, p = V(Math.cos(a) * d, r.range(.2, .75) * (1 - d * .5), Math.sin(a) * d);
-    const n = V(p.x * 1.4, .75, p.z * 1.4).add(V(r.range(-.4, .4), 0, r.range(-.4, .4))).normalize();
-    const u = V(r.range(-1, 1), r.range(-.2, .2), r.range(-1, 1)).cross(n).normalize(), v = n.clone().cross(u);
-    const k = r.range(.75, 1.1) * (.7 + p.y * .45), h = size * r.range(.8, 1.2);
-    b.card(CELL[cell], p, u.multiplyScalar(h), v.multiplyScalar(h), q => V(q.x, .9, q.z).normalize(), [k, k, k], .06 * p.y, 1);
+  const r = rng(seed, 5), b = builder(), n = Math.round(cards * 1.8), h0 = size * .74;
+  for (let i = 0; i < n; i++) {
+    const a = r() * 6.283, d = i ? Math.sqrt(r()) * .6 : 0, top = (1 - d * .55), t = i % 4 === 3 ? r.range(.15, .5) : r.range(.6, 1), p = V(Math.cos(a) * d, .1 + .72 * top * t, Math.sin(a) * d);
+    const nn = V(p.x * 1.4, .75, p.z * 1.4).add(V(r.range(-.6, .6), r.range(-.3, .3), r.range(-.6, .6))).normalize();
+    const u = V(r.range(-1, 1), r.range(-.2, .2), r.range(-1, 1)).cross(nn).normalize(), v = nn.clone().cross(u);
+    const k = r.range(.8, 1.15) * (.25 + .8 * t * (.5 + .5 * p.y)), h = h0 * r.range(.8, 1.2);
+    b.card(CELL[cell], p, u.multiplyScalar(h), v.multiplyScalar(h), q => V(q.x, .7, q.z).normalize(), [k, k, k], .06 * p.y, 1);
   }
   return b.build();
 }
@@ -119,49 +139,30 @@ export function tuft(cell, w, h) {
   return b.build();
 }
 
-/** Ground cover: two low, slightly tilted mats, about 2.2 m across. */
-export function mat(cell) {
-  const b = builder(), n = V(0, 1, 0);
-  b.card(CELL[cell], V(0, .1, 0), V(1.15, .14, 0), V(0, -.08, -1.15), n, [1, 1, 1], 0, .12);
-  b.card(CELL[cell], V(.35, .24, -.25), V(.5, -.16, .5), V(.5, .2, -.5), n, [1.12, 1.15, 1], 0, .2);
+/** Ground cover close to the eye: low upright sprays .15-.4 m high over a metre and a half. */
+export function sprigs(seed) {
+  const r = rng(seed, 61), b = builder();
+  for (let i = 0; i < 8; i++) {
+    const a = i * 2.4 + r(), d = Math.sqrt((i + .5) / 8) * .72, h = r.range(.09, .2), w = r.range(.13, .27), t = r() * 6.283, k = r.range(.7, 1.1);
+    b.card(CELL.cover, V(Math.cos(a) * d, h - .04, Math.sin(a) * d), V(Math.cos(t) * w, 0, Math.sin(t) * w), V(r.range(-.09, .09), h, r.range(-.09, .09)), V(0, 1, 0), [k, k, k], .02, .3, 0);
+  }
   return b.build();
 }
 
-/** A length of trailing growth hanging below y = 0, `len` deep, in a plane facing +z. */
+/** A length of trailing growth hanging below y = 0, `len` deep, in a plane facing +z: strands of very mixed length under a leafy head. */
 export function vine(seed, len, width, strands, lod = 0) {
-  const r = rng(seed, 91), b = builder();
-  for (let i = 0; i < strands; i++) {
-    const x = ((i + .5) / strands - .5) * width + r.range(-.35, .35), L = len * r.range(.45, 1), w = width / strands * r.range(.75, 1.15) * (lod ? 1.2 : 1);
-    const z = r.range(-.18, .3), yaw = r.range(-.45, .45), k = r.range(.75, 1.15);
-    const seg = lod ? 1 : L > 4 ? 2 : 1;
+  const r = rng(seed, 91), b = builder(), n = lod ? strands : Math.round(strands * 1.6);
+  for (let i = 0; i < n; i++) {
+    const x = ((i + .5) / n - .5) * width + r.range(-.4, .4), L = len * r.range(.16, 1) * (.75 + .25 * Math.sin(i * 1.7)), w = Math.min(1.1, width / n * r.range(.7, 1.1)) * (lod ? 1.5 : 1);
+    const z = r.range(-.25, .45), yaw = r.range(-.6, .6), k = r.range(.55, 1.1), seg = lod ? 1 : Math.max(1, Math.min(3, Math.round(L / 2.6)));
     for (let j = 0; j < seg; j++) {
-      const y0 = .25 - L * j / seg, y1 = .25 - L * (j + 1) / seg;
-      b.card(CELL.vine, V(x + j * .2, (y0 + y1) / 2, z - j * .06), V(Math.cos(yaw) * w, 0, Math.sin(yaw) * w), V(0, (y0 - y1) / 2 + .1, 0), V(0, .45, 1).normalize(), [k, k, k * .9], .3 * Math.min(1, -y0 / 5), 1.2, .3 * Math.min(1, -y1 / 4));
+      const y0 = .25 - L * j / seg, y1 = .25 - L * (j + 1) / seg - (j < seg - 1 ? .9 : 0), nrm = V(Math.sin(yaw) * -.6, .4, 1).normalize();
+      b.card(CELL.vine, V(x + j * r.range(-.15, .15), (y0 + y1) / 2, z - j * .06), V(Math.cos(yaw) * w, 0, Math.sin(yaw) * w), V(0, (y0 - y1) / 2, 0), nrm, [k, k, k * .95], .3 * Math.min(1, -y0 / 5), 1, .3 * Math.min(1, -y1 / 4));
     }
   }
-  // a leafy head where it spills over the edge
-  if (!lod) for (let i = 0; i < strands; i++) { const x = ((i + .5) / strands - .5) * width, h = r.range(.45, .75); b.card(CELL.round, V(x, r.range(-.2, .3), .22), V(h, r.range(-.2, .2), 0), V(0, h * .8, -.15), V(0, .6, .8), [1, 1.05, .9], .05, 1); }
-  return b.build();
-}
-
-/** Living wall: a ragged 4 x 4 m mat of sprays on a face looking +z, centred on the origin. */
-export function wallPatch(seed, lod = 0) {
-  const r = rng(seed, 23), b = builder(), n = lod ? 2 : 4;
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-    const p = V(((i + r.range(.1, .9)) / n - .5) * 4, ((j + r.range(.1, .9)) / n - .5) * 4, r.range(.08, .5));
-    const h = 2.9 / n * r.range(.8, 1.15), a = r.range(-.5, .5), k = r.range(.7, 1.15) * (1 + p.y * .08);
-    b.card(CELL[r() < .6 ? 'ficus' : r() < .5 ? 'round' : 'olive'], p, V(Math.cos(a) * h, Math.sin(a) * h, r.range(-.2, .2)), V(-Math.sin(a) * h, Math.cos(a) * h, r.range(-.35, .05)), V(r.range(-.3, .3), r.range(.1, .7), 1).normalize(), [k, k, k * .9], .05, 1);
-  }
-  if (!lod) for (let i = 0; i < 3; i++) b.card(CELL.vine, V(r.range(-1.6, 1.6), r.range(-2.6, -1.2), r.range(.2, .45)), V(r.range(.5, .8), 0, 0), V(0, r.range(1.2, 1.8), 0), V(0, .4, 1).normalize(), [1, 1.05, .9], .12, 1.2, .25);
-  return b.build();
-}
-
-/** Trimmed-but-loose hedge, 3 m long, .9 m high. */
-export function hedge(seed) {
-  const r = rng(seed, 17), b = builder();
-  for (let i = 0; i < 30; i++) {
-    const p = V(r.range(-1.45, 1.45), r.range(.2, .7), r.range(-.22, .22)), a = r.range(-.6, .6), h = r.range(.3, .5), k = .65 + p.y * .6;
-    b.card(CELL[i % 5 ? 'round' : 'glossy'], p, V(Math.cos(a) * h, r.range(-.1, .1), Math.sin(a) * h), V(0, h * .85, r.range(-.3, .3)), q => V(0, .8, q.z * 3).normalize(), [k, k, k], .03, 1);
+  if (!lod) for (let i = 0; i < strands * 3; i++) {
+    const x = (r() - .5) * width, h = r.range(.3, .5), y = r.range(-.7, .45), z = r.range(0, .6), k = .4 + .6 * THREE.MathUtils.clamp(z + y * .6 + .2, 0, 1), a = r.range(-.7, .7);
+    b.card(CELL[i % 3 ? 'round' : 'glossy'], V(x, y, z), V(Math.cos(a) * h, r.range(-.2, .2), Math.sin(a) * h), V(0, h * .9, r.range(-.25, .1)), V(Math.sin(a) * -.7, .5, .8).normalize(), [k, k, k * .95], .05, 1);
   }
   return b.build();
 }
