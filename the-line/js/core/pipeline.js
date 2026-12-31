@@ -27,13 +27,15 @@ export function createPipeline(renderer, scene, camera, q) {
   const near = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter };
   let ex0 = mk(1, 1, near), ex1 = mk(1, 1, near);
 
+  // how far the eye is in canyon light: gone by the time one stands on the open roof
+  const uIn = { value: 1 };
   const depthGLSL = /* glsl */`
     uniform sampler2D tDepth; uniform mat4 uPI; uniform float uRev;
     vec3 vpos(vec2 uv){ float d=texture2D(tDepth,uv).r; vec4 c=vec4(uv*2.-1.,uRev>.5?max(d,1e-7):d*2.-1.,1.); vec4 v=uPI*c; return v.xyz/v.w; }`;
   const uPI = { value: new THREE.Matrix4() }, tDepth = { value: main.depthTexture }, uRev = { value: reversed ? 1 : 0 }, uCW = { value: new THREE.Matrix4() };
   const D = { tDepth, uPI, uRev }, v2 = () => ({ value: new THREE.Vector2() });
 
-  // Occlusion: horizon search along three screen directions, half resolution
+  // Occlusion: horizon search along two or three screen directions, half resolution
   const aoM = mat(/* glsl */`varying vec2 vUv; ${depthGLSL} uniform vec2 uPx; uniform float uProj,uAsp;
     float ign(vec2 p){ return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715)))); }
     void main(){ vec2 uv=(floor(vUv/uPx-.25)+.5)*uPx; vec3 P=vpos(uv); float zz=-P.z; if(zz>700.){ gl_FragColor=vec4(1.); return; }
@@ -41,12 +43,12 @@ export function createPipeline(renderer, scene, camera, q) {
       vec3 dx=abs(l.z-P.z)<abs(r.z-P.z)?P-l:r-P, dy=abs(b.z-P.z)<abs(t.z-P.z)?P-b:t-P; vec3 N=normalize(cross(dx,dy)), V=normalize(-P);
       float R=clamp(zz*.10,.8,10.), rs=min(R*uProj/zz,.22), n=ign(gl_FragCoord.xy), n2=fract(n*7.13+.37), occ=0.;
       P+=N*zz*.0012;
-      for(int d=0;d<3;d++){ float a=(float(d)+n)*1.0471976; vec2 o=vec2(cos(a)/uAsp,sin(a))*rs;
+      for(int d=0;d<DIRS;d++){ float a=(float(d)+n)*3.1415927/float(DIRS); vec2 o=vec2(cos(a)/uAsp,sin(a))*rs;
         for(int s=0;s<2;s++){ float h=0.; vec2 dir=s==0?o:-o;
-          for(int i=0;i<5;i++){ float f=(float(i)+n2+.15)/5.; f*=f; vec2 u2=uv+dir*max(f,uPx.y*1.5/rs); float on=step(0.,u2.x)*step(0.,u2.y)*step(u2.x,1.)*step(u2.y,1.);
+          for(int i=0;i<TAPS;i++){ float f=(float(i)+n2+.15)/float(TAPS); f*=f; vec2 u2=uv+dir*max(f,uPx.y*1.5/rs); float on=step(0.,u2.x)*step(0.,u2.y)*step(u2.x,1.)*step(u2.y,1.);
             vec3 v=vpos(u2)-P; float L=length(v); float c=dot(v,N)/max(L,1e-3); h=max(h,on*c*(1.-smoothstep(R*.35,R*1.3,L))); }
           occ+=h*h*.55+h*.45; } }
-      float ao=1.-occ/6.*1.45; gl_FragColor=vec4(vec3(clamp(ao,0.,1.)),1.); }`, { ...D, uPx: v2(), uProj: { value: 1 }, uAsp: { value: 1 } });
+      float ao=1.-occ/float(2*DIRS)*1.45; gl_FragColor=vec4(vec3(clamp(ao,0.,1.)),1.); }`, { ...D, uPx: v2(), uProj: { value: 1 }, uAsp: { value: 1 } }, q.name === 'high' ? { DIRS: 3, TAPS: 5 } : { DIRS: 2, TAPS: 4 });
 
   // Sun shafts: march the haze, asking the wide shadow maps (then the shape of the canyon) what is lit
   const volM = mat(GLSL + /* glsl */`varying vec2 vUv; ${depthGLSL} uniform mat4 uCW; uniform float uFrame;
@@ -57,7 +59,7 @@ export function createPipeline(renderer, scene, camera, q) {
         float b=(1./1500.+1./700.*exp(-max(p.y,0.)/26.)+uDust*uDust/260.)*(.75+.5*lnNoise(vec2(p.x*.021+uTime*.03,p.y*.03+p.z*.02)));
         float v=lnSunTap(p); if(v>0.) s+=v*lnGlassSun(p)*b*dt*exp(-t*(1./1300.+uDust*uDust/300.))*I; }
       vec3 sc=mix(uSunColor,vec3(dot(uSunColor,vec3(.3,.6,.1))),.40*smoothstep(.40,.12,uSunDir.y)); // looking straight into a low sun the raw phase function would white out the frame; the eye and a print hold it back
-      gl_FragColor=vec4(s*sc*ph*mix(4.6,.42,smoothstep(.2,.9,mu)*smoothstep(.70,.30,uSunDir.y)),1.); }`, { ...U, ...D, uCW, uFrame: { value: 0 } }, { STEPS: q.name === 'high' ? 28 : 16 });
+      gl_FragColor=vec4(s*sc*ph*mix(4.6,.34,smoothstep(.2,.9,mu)*smoothstep(.70,.30,uSunDir.y)),1.); }`, { ...U, ...D, uCW, uFrame: { value: 0 } }, { STEPS: q.name === 'high' ? 24 : 14 });
 
   const blur = mat(/* glsl */`varying vec2 vUv; ${depthGLSL} uniform sampler2D t; uniform vec2 uD;
     void main(){ float z=vpos(vUv).z,w=0.; vec3 s=vec3(0.); for(int i=-RAD;i<=RAD;i++){ vec2 u=vUv+uD*float(i); float k=exp(-float(i*i)/float(RAD*RAD)*1.6)*exp(-abs(vpos(u).z-z)/(.02*-z+.05)); s+=texture2D(t,u).rgb*k; w+=k; } gl_FragColor=vec4(s/max(w,1e-4),1.); }`, { ...D, t: { value: null }, uD: v2() }, { RAD: 3 });
@@ -70,6 +72,7 @@ export function createPipeline(renderer, scene, camera, q) {
       if(uAO>.5&&-z<700.){ float a=fetch(tAO,uA,z).r; a=mix(1.,a,exp(z/330.)); float e=dot(c,vec3(.3,.6,.1))*texture2D(tExp,vec2(.5)).r;
         a=mix(a,1.,.65*smoothstep(.12,.8,e)); c*=mix(vec3(a),vec3(1.),(1.-a)*a*vec3(.45,.28,.18)); }   // light bounces warm in corners; sunlit and glowing things stay clean
       if(uVolOn>.5) c+=fetch(tVol,uV,z);
+      if(isnan(c.r)||isnan(c.g)||isnan(c.b)||isinf(c.r)||isinf(c.g)||isinf(c.b)) c=vec3(0.);   // one bad pixel must not reach the bloom
       gl_FragColor=vec4(min(max(c,0.),vec3(900.)),1.); }`, { ...D, t: { value: main.texture }, tAO: { value: aoA.texture }, tVol: { value: volA.texture }, tExp: { value: null }, uA: v2(), uV: v2(), uAO: { value: q.ao ? 1 : 0 }, uVolOn: { value: 0 } });
 
   const down = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t; uniform vec2 uPx; uniform float uFirst;
@@ -83,8 +86,8 @@ export function createPipeline(renderer, scene, camera, q) {
   const expM = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tPrev; uniform float uK,uGiven,uAuto,uNight,uInside;
     void main(){ float s=0.,w=0.; for(int y=0;y<9;y++)for(int x=0;x<16;x++){ vec2 u=(vec2(float(x),float(y))+.5)/vec2(16.,9.), d=(u-vec2(.5,.45))*vec2(1.3,1.5); float k=exp(-dot(d,d)*2.2);
         float l=dot(texture2D(t,u).rgb,vec3(.2126,.7152,.0722)); s+=log(clamp(l,.0015,6.))*k; w+=k; }
-      float L=exp(s/w), e=clamp(mix(.41*pow(L,-.70),KEY*pow(L,-.50),max(uInside,uNight)),.09,14.)*(1.+.18*uNight); e=exp(mix(log(max(uGiven,1e-3)),log(e),uAuto));
-      float p=texture2D(tPrev,vec2(.5)).r; gl_FragColor=vec4(vec3(p>0.?exp(mix(log(p),log(e),e<p?min(1.,uK*1.7):uK)):e),1.); }`, { t: { value: null }, tPrev: { value: null }, uK: { value: 1 }, uGiven: { value: .4 }, uAuto: { value: 1 }, uNight: U.uNight, uInside: U.uInside }, { KEY: '.70' });
+      float L=exp(s/w), e=clamp(mix(.39*pow(L,-.70),KEY*pow(L,-.50),max(uInside,uNight)),.09,14.)*(1.+.18*uNight); e=exp(mix(log(max(uGiven,1e-3)),log(e),uAuto));
+      float p=texture2D(tPrev,vec2(.5)).r; if(isnan(e)||isinf(e)) e=uGiven; bool ok=!(isnan(p)||isinf(p))&&p>0.; gl_FragColor=vec4(vec3(ok?exp(mix(log(p),log(e),e<p?min(1.,uK*1.7):uK)):e),1.); }`, { t: { value: null }, tPrev: { value: null }, uK: { value: 1 }, uGiven: { value: .4 }, uAuto: { value: 1 }, uNight: U.uNight, uInside: uIn }, { KEY: '.70' });
 
   const final = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t,tBloom,tExp; uniform float uNight,uInside;
     vec3 agx(vec3 c){ const mat3 A=mat3(.842479062253094,.0423282422610123,.0423756549057051,.0784335999999992,.878468636469772,.0784336,.0792237451477643,.0791661274605434,.879142973793104);
@@ -100,8 +103,9 @@ export function createPipeline(renderer, scene, camera, q) {
       // cool shade, warm sun; the canyon's shade is lit by its own warm walls, so it is cooled less
       float l=dot(c,vec3(.2126,.7152,.0722)); c=max(l+(c-l)*mix(.90,.94,uInside)*(1.-.22*uNight),0.);
       float gn=max(c.g-max(c.r,c.b),0.); c+=gn*vec3(.06,-.10,.02);        // print greens: leaves lean to olive, never neon
+      float bn=max(c.b-max(c.r,c.g),0.)*(1.-uInside)*(1.-uNight); c+=bn*vec3(.34,.20,-.04);   // and open sky to a paler, milkier blue
       c*=mix(mix(vec3(.965,1.,1.045),vec3(.955,.995,1.055),uInside),vec3(1.018,1.,.978),smoothstep(.08,.72,l));
-      gl_FragColor=vec4(clamp(c,0.,1.),1.); }`, { t: { value: comp.texture }, tBloom: { value: up[0].texture }, tExp: { value: null }, uNight: U.uNight, uInside: U.uInside });
+      gl_FragColor=vec4(clamp(c,0.,1.),1.); }`, { t: { value: comp.texture }, tBloom: { value: up[0].texture }, tExp: { value: null }, uNight: U.uNight, uInside: uIn });
 
   // Edge smoothing on the finished picture: catches sun-bright edges that multisampling cannot average, and alpha-tested leaves
   const fxaa = mat(/* glsl */`varying vec2 vUv; uniform sampler2D t; uniform vec2 uPx; uniform float uT;
@@ -125,7 +129,7 @@ export function createPipeline(renderer, scene, camera, q) {
     W = w; H = h; for (const r of [main, comp, ldr]) r.setSize(w, h);
     const aw = Math.max(1, w >> 1), ah = Math.max(1, h >> 1), k = .36, vw = Math.max(1, Math.round(w * k)), vh = Math.max(1, Math.round(h * k));
     aoA.setSize(aw, ah); aoB.setSize(aw, ah); volA.setSize(vw, vh); volB.setSize(vw, vh);
-    bl.forEach((r, i) => r.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1)))); up.forEach((r, i) => r.setSize(bl[i].width, bl[i].height)); fresh = true;
+    bl.forEach((r, i) => r.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1)))); up.forEach((r, i) => r.setSize(bl[i].width, bl[i].height));   // no cut: exposure carries on through a change of resolution
   }
   function render(dt) {
     const shaftsOn = shafts && U.uInside.value > .01 && U.uCamY.value > -8 && U.uNight.value < .98; U.uVol.value = shaftsOn ? 1 : 0;
@@ -140,6 +144,7 @@ export function createPipeline(renderer, scene, camera, q) {
     // a jump in place or time is a cut: expose for the new view at once
     const cut = fresh || dt <= 0 || lastPos.distanceTo(camera.position) > 60 && lastPos.distanceTo(camera.position) < 1300 || sunWas.distanceTo(U.uSunDir.value) > .03 || tick < 2;
     fresh = false; tick++; lastPos.copy(camera.position); sunWas.copy(U.uSunDir.value);
+    uIn.value = U.uInside.value * (1 - THREE.MathUtils.smoothstep(U.uCamY.value, 465, 500));
     const e = expM.uniforms; e.t.value = bl[3].texture; e.tPrev.value = ex0.texture; e.uK.value = cut ? 1 : 1 - Math.exp(-dt * 1.3); e.uGiven.value = api.exposure;
     e.uAuto.value = THREE.MathUtils.smoothstep(U.uCamY.value, -14, -4); pass(expM, ex1); [ex0, ex1] = [ex1, ex0];
     final.uniforms.tExp.value = ex0.texture; pass(final, ldr);

@@ -1,7 +1,7 @@
 // Public realm: surfaces that only this module uses. All are built-in lit
 // materials customised through patch(), so haze, sky light and shadows match.
 import * as THREE from 'three';
-import { patch } from '../core/shared.js';
+import { patch, GLSL } from '../core/shared.js';
 import { tex } from '../core/assets.js';
 import { M } from '../materials.js';
 
@@ -24,17 +24,17 @@ const POOLS = /* glsl */`
 float pbPools(vec3 p){ float az=abs(p.z), dx=abs(fract(p.x/14.)-.5)*14., k;
   if(p.y>450.){ float bx=abs(fract(p.x/7.)-.5)*7., a=az-46., b=az-90.6; k=exp(-(dx*dx+a*a)/9.)+exp(-(dx*dx+b*b)/9.);
     float q=min(min(abs(az-32.5),abs(az-42.3)),abs(az-65.5)); return k*1.25+.8*exp(-(bx*bx+q*q)/2.2)+.35*smoothstep(9.,3.,abs(az-55.)); }
-  vec2 l=vec2(dx,az-37.4); k=exp(-dot(l,l)/11.); if(az>44.) k=.3; return k*.95+.10*exp(-pow(az-33.4,2.)/3.); }
+  vec2 l=vec2(dx,az-37.4); k=exp(-dot(l,l)/11.); if(az>44.) k=.3; if(p.y<50.) k*=.6; return k*.95+.10*exp(-(az-33.4)*(az-33.4)/3.); }
 `;
 // Warm rooms behind the shopfronts at |z| = 44, seen in polished stone
 const SHOPS = /* glsl */`
 vec3 pbShops(vec3 p, vec3 v, float ro, vec2 tilt){
-  vec3 r=normalize(vec3(v.x+tilt.x,-v.y,v.z+tilt.y)); float sg=p.z<0.?-1.:1., t=(44.-abs(p.z)*sign(r.z*sg))/max(abs(r.z),.02); vec3 h=p+r*t; float y=mod(p.y+.5,100.)-.5+r.y*t, b=.12+t*ro*.12;
+  vec3 r=normalize(vec3(v.x+tilt.x*.35,-v.y,v.z+tilt.y*.35)); float sg=p.z<0.?-1.:1., t=(44.-abs(p.z)*sign(r.z*sg))/max(abs(r.z),.02); vec3 h=p+r*t; float y=mod(p.y+.5,100.)-.5+r.y*t, b=.45+t*ro*.22;
   float X=h.x/7., id=floor(X), on=step(.30,lnHash(vec2(mod(id,20.)+9.*floor(p.y/100.+.5),sign(r.z)))), e=abs(fract(X)-.5)*7.;
   float win=smoothstep(3.1+b,3.1-b,e)*smoothstep(.25-b,.25+b,y)*smoothstep(4.6+b,4.6-b,y);
   float F=.04+.96*pow(1.-max(-v.y,0.),5.); return vec3(1.,.66,.36)*win*on*F*exp(-t/45.); }
 `;
-const LAMPS = 'totalEmissiveRadiance+=diffuseColor.rgb*lnArt(vWP)*vec3(1.,.74,.46)*pbPools(vWP);';
+const LAMPS = 'totalEmissiveRadiance+=diffuseColor.rgb*lnArt(vWP)*vec3(1.,.78,.55)*pbPools(vWP);';
 const texU = { tStone: { value: tex('textures/travertine_cream_albedo.webp', { srgb: true }) }, tStoneB: { value: tex('textures/travertine_banded_albedo.webp', { srgb: true }) },
   tGravel: { value: tex('textures/gravel_light_albedo.webp', { srgb: true }) }, tGrass: { value: tex('textures/grass_albedo.webp', { srgb: true }) },
   tSoil: { value: tex('textures/desert_sand_albedo.webp', { srgb: true }) }, tWood: { value: tex('textures/timber_deck_albedo.webp', { srgb: true }) } };
@@ -113,7 +113,7 @@ const ground = patch(S({ color: 0xffffff, roughness: .95 }), 'pb-ground', {
     float r0=pbHash(floor(p/vec2(1.,.5)+vec2(.5*mod(floor(p.y/.5),2.),0.)));
     vec2 q=p; q.x+=.5*mod(floor(p.y/.5),2.); float j=pbJoint(q,vec2(1.,.5),.008);
     float az=abs(p.y);
-    vec3 st=mix(vec3(.42,.315,.215),vec3(.56,.455,.34),fract(r0*5.3))*(.60+.36*r0)*(.6+1.1*texture2D(tStoneB,p/2.5+r0).g); if(r0>.92) st*=vec3(.72,.52,.42);
+    vec3 st=mix(vec3(.41,.335,.26),vec3(.53,.455,.37),fract(r0*5.3))*(.60+.36*r0)*(.6+1.1*texture2D(tStoneB,p/2.5+r0).g); if(r0>.92) st*=vec3(.72,.52,.42);
     float bx=1.-smoothstep(.22,.22+pbW(p.x),abs(fract(p.x/7.+.5)-.5)*7.), ln=1.-smoothstep(.25,.25+pbW(p.y),min(abs(az-32.3),abs(az-38.3)));
     st=mix(st,vec3(.20,.185,.165),.85*max(bx*step(32.,az),ln)); st*=(1.-.5*j)*(.84+.3*n2);
     vec3 c=mix(g,so,smoothstep(.0,1.1,bed)*.85);
@@ -131,7 +131,7 @@ const ground = patch(S({ color: 0xffffff, roughness: .95 }), 'pb-ground', {
     diffuseColor.rgb=c;
   }`,
   rough: 'roughnessFactor=pbRough;',
-  emissive: LAMPS + 'if(pbGloss>.02) totalEmissiveRadiance+=pbShops(vWP,normalize(vWP-cameraPosition),pbRough,pbTilt)*pbGloss*(1.1+1.6*lnArt(vWP));',
+  emissive: LAMPS + 'if(pbGloss>.02) totalEmissiveRadiance+=pbShops(vWP,normalize(vWP-cameraPosition),pbRough,pbTilt)*pbGloss*(.9+.9*lnArt(vWP));',
 });
 
 // Boulders and rough steps: triplanar stone, moss on the upper faces near water level.
@@ -183,6 +183,13 @@ const leaf = patch(S({ color: 0xffffff, roughness: .75, vertexColors: true, side
     float n=lnNoise(vWP.xz*.9+vWP.y*.7+uOriginX); diffuseColor.rgb*=k*k*.55+k*.45; diffuseColor.rgb*=mix(.42,1.,vEx.w)*(.72+.56*n); }`,
   normal: 'normal=normalize(vNormal);',
   emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*vec3(1.1,1.15,.6)*(uSunColor*.012*lnSkyVis(vWP)+lnArt(vWP)*.02);' });
+
+// Honed paving mirrors the walls opposite as soft streaks. The shared reflection picks lit and dark rooms cell by cell with
+// hard edges, which on a floor breaks into blotches, so these two use the same function with smooth noise in its place.
+{ const src = GLSL.match(/vec3 lnEnvR\([\s\S]*?\n(?=vec3 lnCanyonEnv)/)?.[0];
+  if (src) { const soft = src.replace('lnEnvR', 'pbEnvR').replace(/lnHash\(floor\(c\)/g, 'lnNoise((c)').replace('step(.35,h2)', 'smoothstep(.2,.55,h2)').replace('step(.80,h2)', '.6*smoothstep(.45,.95,h2)').replace('hy/4.)', 'hy/16.)');
+    for (const m of [pave, ground]) { const f = m.onBeforeCompile; m.onBeforeCompile = sh => { f(sh);
+      sh.fragmentShader = sh.fragmentShader.replace('uniform sampler2D tStone,', soft + '\nuniform sampler2D tStone,').replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps.replace('lnEnvR(', 'pbEnvR(')); }; } } }
 
 // Falling water. aEx = (metres across, metres fallen, width, seed); two or three layers slide over each other.
 const fall = patch(S({ color: 0xffffff, roughness: .35, transparent: true, depthWrite: false, side: THREE.DoubleSide }), 'pb-fall', {

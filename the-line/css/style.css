@@ -91,13 +91,16 @@ ul{list-style:none}
 kbd{font:700 15px/1 Zain,sans-serif;display:inline-grid;place-items:center;min-width:24px;height:24px;padding:3px 6px 0;border:1.5px solid currentColor;border-radius:4px}
 #prompt{display:flex;align-items:center;gap:11px;min-height:44px;padding:0 6px;font-size:21px;text-shadow:0 0 12px #000c,0 1px 2px #000a;pointer-events:auto}
 #prompt kbd{background:var(--on);color:#18211f;border-color:var(--on);min-width:28px;height:28px;font-size:18px;text-shadow:none}
-#trip{width:min(440px,calc(100vw - 48px));display:grid;gap:8px;text-shadow:0 0 10px #000b,0 1px 2px #000a;pointer-events:auto}
-#trip p{display:flex;justify-content:space-between;gap:16px;align-items:baseline}
-#trip b{font-weight:700;font-size:19px;white-space:nowrap}
-#trip p span{text-align:right}
+#trip{position:relative;width:min(560px,calc(100vw - 48px));display:grid;gap:10px;text-shadow:0 0 10px #000b,0 1px 2px #000a;pointer-events:auto}
+#trip::before{content:'';position:absolute;inset:-44px -110px -60px;z-index:-1;background:radial-gradient(closest-side,#0d1415b8,#0d141580 50%,transparent)}
+#trip p{display:grid;gap:2px;text-align:left}
+#trip b{font-weight:700;font-size:21px;line-height:1.2}
+#trip p span{font-size:18px;line-height:1.3;font-variant-numeric:tabular-nums}
+#trip small{font-size:16px;line-height:1.3;color:#dfe6e4;font-variant-numeric:tabular-nums}
+#trip small:empty{display:none}
 .run{height:3px;background:#ffffff4d}
 .run i{display:block;height:100%;background:var(--on);transform-origin:0 0;transform:scaleX(0)}
-.acts{display:flex;gap:6px 18px;flex-wrap:wrap;justify-content:center}
+.acts{display:flex;gap:0 22px;flex-wrap:wrap}
 .acts button{min-height:44px;display:flex;gap:8px;align-items:center}
 .acts button:hover{color:#fff;text-decoration:underline;text-underline-offset:4px}
 
@@ -263,6 +266,7 @@ body:not(.photo) #photohint{display:none}
 #stick i{position:absolute;inset:32px;border-radius:50%;background:#ffffff80}
 #stick.on{border-color:#fff}
 #stick.run i{background:#fff}
+.riding #touch,.stuck #stick{opacity:0;visibility:hidden}
 .touch #loc{bottom:auto;top:calc(12px + env(safe-area-inset-top));align-items:flex-start}
 .touch #loc .mini{height:74px;width:28px}
 .touch #loc b{font-size:28px;margin-bottom:3px}
@@ -278,6 +282,7 @@ body:not(.photo) #photohint{display:none}
 .touch #toast{top:calc(112px + env(safe-area-inset-top))}
 .touch #foot{bottom:calc(30px + env(safe-area-inset-bottom));max-width:calc(100vw - 32px)}
 
+@media (min-width:701px) and (max-width:1260px){body:not(.touch) #trip{width:min(560px,max(300px,100vw - 700px))}}
 @media (max-width:900px){
   .below{grid-template-columns:minmax(0,1fr);gap:18px}
   .toscale{display:none}
@@ -296,6 +301,8 @@ body:not(.photo) #photohint{display:none}
   #dock{left:0;right:0;width:auto;top:auto;bottom:0;max-height:62dvh}
   .docked #touch,.docked #stick,.docked #foot{opacity:0;visibility:hidden}
   .touch #foot{bottom:calc(166px + env(safe-area-inset-bottom))}
+  .touch.riding #foot{bottom:calc(158px + env(safe-area-inset-bottom))}
+  .touch.stuck #foot{bottom:calc(30px + env(safe-area-inset-bottom))}
   .facts dl>div{grid-template-columns:1fr;gap:2px}
 }
 @media (max-height:520px){

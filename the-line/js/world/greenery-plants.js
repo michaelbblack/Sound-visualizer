@@ -41,7 +41,7 @@ export function builder() {
 // Crown: centre height cy, radii rx (across) and ry; lean moves it towards +z.
 // lumps: leaf masses on branch tips, of radius `lump` (metres); size: half width of a spray.
 export const SPECIES = {
-  big:      { cy: 12.2, rx: 6.4, ry: 5.2, lumps: 23, lump: 2.05, cells: ['ficus', 'round', 'ficus'], cards: 44, size: .74, trunk: .34, stems: 1 },
+  big:      { cy: 12.2, rx: 6.4, ry: 5.2, lumps: 23, lump: 2.05, cells: ['ficus', 'round', 'ficus'], cards: 44, size: .74, trunk: .26, stems: 1 },
   broad:    { cy: 9.4, rx: 4.5, ry: 4.3, lumps: 19, lump: 1.5, cells: ['ficus', 'round', 'ficus'], cards: 40, size: .62, trunk: .24, stems: 1 },
   ficus:    { cy: 6.2, rx: 3.9, ry: 3.2, lumps: 17, lump: 1.3, cells: ['round', 'ficus'], cards: 38, size: .55, trunk: .2, stems: 1 },
   tall:     { cy: 10.6, rx: 2.8, ry: 6.2, lumps: 21, lump: 1.25, cells: ['glossy', 'round'], cards: 38, size: .56, trunk: .2, stems: 1 },

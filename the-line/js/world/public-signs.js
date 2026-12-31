@@ -18,7 +18,8 @@ function glyphs() {
   for (let i = 0; i < 10; i++) { put('' + i, '' + i, `600 58px ${LATIN}`); put('a' + i, String.fromCharCode(0x660 + i), `600 58px ${ARABIC}`); }
   for (const k in WORDS) put(k, WORDS[k], `600 50px ${/[\u0600-\u06ff]/.test(WORDS[k]) ? ARABIC : LATIN}`);
   const t = new THREE.CanvasTexture(c); t.anisotropy = 8; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
-  const material = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .6, transparent: true, depthWrite: false, vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 'pb-sign', {
+  // reversed depth: nearer is larger, so the offset that lifts a sign off its board is positive
+  const material = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .6, transparent: true, depthWrite: false, vertexColors: true, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }), 'pb-sign', {
     uniforms: { tGlyph: { value: t } }, vPars: 'attribute vec4 aEx; varying vec4 vEx;', vertex: 'vEx=aEx;', fPars: 'varying vec4 vEx; uniform sampler2D tGlyph;',
     color: 'diffuseColor.a=smoothstep(.25,.7,texture2D(tGlyph,vEx.xy).r); if(diffuseColor.a<.01) discard;', emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*vColor.a*(.25+lnArt(vWP)*1.6);' });
   return atlas = { uv, mats: { sign: { material, extra: true, color: true, cast: false, order: 3 } } };

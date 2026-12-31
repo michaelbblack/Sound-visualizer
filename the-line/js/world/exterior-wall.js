@@ -69,15 +69,16 @@ export function createWall(ctx) {
         // rooms behind the glass: loose clusters of lamplight that show where the reflection is dark
         float dusk=max(uNight,smoothstep(.27,.05,uSunDir.y)*step(0.,uSunDir.y)); 
         if(dusk>.001){ float deck=mod(vP.y+16.,100.), slab=smoothstep(15.,17.,deck)*smoothstep(99.,97.,deck); vec2 cw=vec2(1.,1.); ivec2 w=ivec2(floor(cs/cw)); if(side) w.x+=int(uOriginX/5.+.5);
-          float grp=gNoise(vec2(w)*vec2(5.,4.)/vec2(74.,31.)+40.), g2=gNoise(vec2(w)*vec2(5.,4.)/vec2(410.,170.)+11.), dens=smoothstep(.62,.92,grp*.62+g2*.46)*mix(.26,.42,uNight)+.003;
-          float hc=gHash(w+ivec2(5,8)), hd=gHash(w+ivec2(77,31)); vec2 fw=fract(cs/cw); float fine=smoothstep(7.,3.,max(px.x*.5,px.y));
+          float grp=gNoise(vec2(w)*vec2(5.,4.)/vec2(74.,31.)+40.), g2=gNoise(vec2(w)*vec2(5.,4.)/vec2(410.,170.)+11.), dens=smoothstep(.62,.92,grp*.62+g2*.46)*mix(.26,.42,uNight);
+          int run=2+int(gHash(ivec2(w.y,w.x/40)+ivec2(3,9))*4.); ivec2 wr=ivec2((w.x+w.y*7)/run,w.y);                 // lights come on in runs along a floor, room by room
+          float hc=gHash(wr+ivec2(5,8)), hd=gHash(wr+ivec2(77,31))*.8+.2*gHash(w+ivec2(77,31)); vec2 fw=fract(cs/cw); float fine=smoothstep(7.,3.,max(px.x*.5,px.y));
           float pane=smoothstep(.0,.06+px.x*.05,fw.x-.08)*smoothstep(.0,.06+px.x*.05,.92-fw.x)*smoothstep(.0,.1+px.y*.1,fw.y-.12)*smoothstep(.0,.1+px.y*.1,.86-fw.y);
           float lit=mix(dens*.5,step(hc,dens)*mix(pane,.62,smoothstep(1.,4.,px.y)),fine)*slab*(.45+1.1*hd*hd); vec3 warm=mix(vec3(1.,.40,.085),vec3(1.,.56,.20),hd);
-          c+=warm*lit*dusk*mix(.32,.26,uNight)*(1.-j)*mix(.5,1.,c0)*smoothstep(60.,420.,dist); }
+          c+=warm*lit*dusk*mix(.32,.15,uNight)*(1.-j)*mix(.5,1.,c0)*smoothstep(60.,420.,dist); }
         gl_FragColor=vec4(airOut(c,cameraPosition.y,V,dist),1.);
         #ifdef NIGHT
           // the real rooms are seen through the coating only from near by; farther off they would shimmer
-          float o=uOpen*(.25+.75*c0)*(1.-j)*smoothstep(600.,160.,dist); gl_FragColor.a=1.-o;
+          float o=uOpen*(.25+.75*c0)*(1.-j)*smoothstep(420.,120.,dist); gl_FragColor.a=1.-o;
         #endif
       }`,
   });
@@ -98,10 +99,10 @@ export function createWall(ctx) {
         c+=dotv*(light*.6+room*.12); a=mix(a,1.,dotv);
         float jv=gline(u.x,5.,.012,px.x), jh=gline(u.y,4.,.012,px.y), j=max(jv,jh); c=mix(c,room*.06,j); a=mix(a,1.,j);
         // beyond the modelled mullions, draw them as lines
-        float far=smoothstep(480.,620.,dist); float mv=max(gline(u.x,5.,.16,px.x),gline(u.y,4.,.12,px.y))*far; c=mix(c,room*.12+light*.12,mv); a=mix(a,1.,mv);
+        float far=smoothstep(110.,200.,dist); float mv=max(gline(u.x,5.,.16,px.x),gline(u.y,4.,.12,px.y))*far; c=mix(c,room*.12+light*.12,mv); a=mix(a,1.,mv);
         c+=room*(F+.05)*1.5*(1.-a*.5); a=max(a,F*.9);
         // dust and wash streaks, seen when looking towards the sun
-        float st=lnFbm(vec2(u.x*1.9,u.y*.16))*.7+lnFbm(u*vec2(.6,.45)+9.)*.5; float fw=pow(max(dot(V,uSunDir),0.),3.); c+=uSunColor*(.004+.022*fw)*smoothstep(.42,.85,st)*step(0.,dot(-uFace,uSunDir)); c+=lineSky(-uFace)*.03*smoothstep(.4,.9,st);
+        float st=lnFbm(vec2(u.x*1.9,u.y*.16))*.7+lnFbm(u*vec2(.6,.45)+9.)*.5; st=mix(st,.55,smoothstep(.12,.7,max(px.x,px.y))); float fw=pow(max(dot(V,uSunDir),0.),3.); c+=uSunColor*(.004+.022*fw)*smoothstep(.42,.85,st)*step(0.,dot(-uFace,uSunDir)); c+=lineSky(-uFace)*.03*smoothstep(.4,.9,st);
         vec3 hz=lnHaze(vec3(0.),vC,dist), h1=lnHaze(vec3(1.),vC,dist); float tr=clamp(h1.g-hz.g,0.,1.);
         gl_FragColor=vec4(c*tr+hz*a,a); }`,
   });
@@ -116,6 +117,7 @@ export function createWall(ctx) {
     inner.push(new THREE.Mesh(end(X_EAST - 2.5, GLASS_IN, true), innerM(new THREE.Vector3(-1, 0, 0))));
   }
   for (const m of [...outer, ...inner]) { m.frustumCulled = false; m.matrixAutoUpdate = false; m.raycast = () => {}; root.add(m); }
+  for (const o of outer) { const w = new THREE.Mesh(o.geometry, o.userData.night); w.visible = false; root.add(w); ctx.on('ready', () => root.remove(w)); }   // so that dusk does not stop to compile
   for (const m of outer) m.renderOrder = -20; for (const m of inner) m.renderOrder = 30;
 
   // Beyond the streamed bays the roof and the slot are one simple lid
@@ -155,13 +157,14 @@ export function createWall(ctx) {
   function buildVariant(v, lod) {
     const m = [{ geometry: G.cope, material: M.metalLight, cast: false }];
     if (lod < 3) m.push({ geometry: G.brace, material: steel, cast: false, receive: false });
-    if (lod < 2) m.push({ geometry: G.frame, material: mullion, cast: false, receive: false });
+    if (lod < 1) m.push({ geometry: G.frame, material: mullion, cast: false, receive: false });
     return { meshes: m };
   }
   function update(dt) {
-    const p = ctx.player, night = ctx.env.night, clear = THREE.MathUtils.smoothstep(night, .02, .8) * .62;
-    uOpen.value = clear; for (const o of outer) { const m = clear > .002 ? o.userData.night : o.userData.day; if (o.material !== m) { o.material = m; o.renderOrder = clear > .002 ? 40 : -20; } }
-    steel.visible = mullion.visible = clear > .002 || Math.abs(p.z) < HALF && p.X < X_EAST;      // hidden behind an opaque mirror
+    const p = ctx.player, night = ctx.env.night, clear = THREE.MathUtils.smoothstep(night, .25, .9) * .62;
+    const see = clear > .002 && Math.abs(p.z) < HALF + 430 && p.X < X_EAST + 430 && p.X > X_WEST - 430;      // farther off the glass is opaque even at night
+    uOpen.value = clear; for (const o of outer) { const m = see ? o.userData.night : o.userData.day; if (o.material !== m) { o.material = m; o.renderOrder = see ? 40 : -20; } }
+    steel.visible = mullion.visible = see || Math.abs(p.z) < HALF && p.X < X_EAST;      // hidden behind an opaque mirror
     const w = ctx.U.uWind.value, sp = Math.hypot(w.x, w.z); uFlex.value = Math.min(.0016, 1.6e-6 * sp * sp);
     const cam = ctx.camera; uPix.value = 2 * Math.tan(cam.fov * Math.PI / 360) / (ctx.pipeline.main?.height || 720);
     const R = q.lod[3], c = Math.max(0, Math.round(p.X / BAY)); lid.material.uniforms.uCut.value.set((c - R) * BAY - 70 - ctx.originX, (c + R) * BAY + 70 - ctx.originX);

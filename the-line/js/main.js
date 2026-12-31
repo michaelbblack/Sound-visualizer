@@ -11,6 +11,7 @@ import { VARIANTS } from './layout.js';
 import { idle } from './core/assets.js';
 import { createPace } from './core/pace.js';
 import { MODULES } from './modules.js';
+import { PLACES, joinViews } from './places.js';
 
 const Q = new URLSearchParams(location.search), SHOT = Q.has('shot');
 const TIERS = {
@@ -23,6 +24,8 @@ let saved = null; try { saved = localStorage.getItem('line-quality'); } catch {}
 
 const canvas = document.getElementById('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true });
+// Metal's pow is undefined for any base below zero, even one rounded to -1e-9, and one bad pixel spreads through bloom. Every shader gets a safe one.
+{ const g = renderer.getContext(), put = g.shaderSource.bind(g); g.shaderSource = (s, t) => put(s, t.replace(/^\s*#version[^\n]*\n/, v => v + '#define pow(a,b) pow(abs(a),b)\n')); }
 const gl = renderer.getContext(), gpuInfo = gl.getExtension('WEBGL_debug_renderer_info');
 const gpu = String(gl.getParameter(gpuInfo ? gpuInfo.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
 // Plain Apple chips (the fanless MacBook Air is the design target) start on medium; Safari only says "Apple GPU".
@@ -50,22 +53,31 @@ ctx.setHour = h => { ctx.sky.set(h); ctx.shadows.invalidate(); ctx.emit('hour', 
 const only = Q.get('only')?.split(','), skip = Q.get('skip')?.split(',') || [];
 const updaters = [], problems = ctx.problems;
 ctx.problem = (who, e) => { const t = who + ': ' + e.message; if (problems.length < 20 && !problems.includes(t)) { problems.push(t); console.error(who, e); } };
+const mark = n => performance.mark('line ' + n);          // read back with performance.getEntriesByType('mark')
 async function boot() {
+  mark('boot');
   const names = Object.keys(MODULES).filter(n => (!only || only.includes(n)) && !skip.includes(n));
   let done = 0; ctx.ui.progress(.05, 'Loading');
   const mods = await Promise.all(names.map(async n => { try { const m = await MODULES[n](); ctx.ui.progress(.05 + .45 * ++done / names.length, 'Loading'); return [n, m]; } catch (e) { problems.push(n + ': ' + e.message); console.error(n, e); } }));
-  for (const nm of mods) if (nm) { const [n, m] = nm; try { const s = await m.create(ctx) || {}; ctx.systems[n] = s; if (s.buildVariant || s.buildBay) { s.name ??= n; ctx.chunks.builders.push(s); } if (s.update) updaters.push([n, s]); } catch (e) { problems.push(n + ': ' + e.message); console.error(n, e); } }
-  await idle();
+  mark('modules fetched');
+  for (const nm of mods) if (nm) { const [n, m] = nm; try { const had = new Set(scene.children), s = await m.create(ctx) || {}; for (const o of scene.children) if (!had.has(o)) o.userData.mod ??= n; ctx.systems[n] = s; joinViews(m.views); if (s.buildVariant || s.buildBay) { s.name ??= n; ctx.chunks.builders.push(s); } if (s.update) updaters.push([n, s]); } catch (e) { problems.push(n + ': ' + e.message); console.error(n, e); } }
+  mark('modules made'); await idle(); mark('textures in');
   ctx.setHour(parseFloat(Q.get('t') ?? '15.6'));
-  const at = Q.get('at') && (await import('./places.js')).PLACES.find(a => a.id === Q.get('at'));
+  const at = Q.get('at') && PLACES.find(a => a.id === Q.get('at'));
   const cam = Q.get('cam')?.split(',').map(Number);          // X,y,z,yawDeg,pitchDeg ; y = eye height, free camera
   const p = ctx.player;
   if (cam) { p.mode = 'drone'; p.X = cam[0]; p.y = cam[1] - p.eye; p.z = cam[2]; p.yaw = (cam[3] || 0) * Math.PI / 180; p.pitch = (cam[4] || 0) * Math.PI / 180; camera.fov = cam[5] || 68; }
-  else if (at) { Object.assign(p, { X: at.X, y: at.y, z: at.z, yaw: at.yaw * Math.PI / 180, pitch: at.pitch * Math.PI / 180, mode: at.mode || 'walk' }); if (!Q.has('t')) ctx.setHour(at.hour); }
+  else if (at) { Object.assign(p, { X: at.X, y: at.y, z: at.z, yaw: at.yaw * Math.PI / 180, pitch: at.pitch * Math.PI / 180, mode: at.mode || 'walk' }); if (SHOT) camera.fov = at.fov || 68; if (!Q.has('t')) ctx.setHour(at.hour); }
   else ctx.emit('start');
   resize(); rebase(true);
-  for (let n = 0; n < 4000; n++) { const ok = ctx.chunks.update(p.X, SHOT ? 1e9 : 30); ctx.ui.progress(.5 + .5 * Math.min(1, ctx.chunks.live.size / (ctx.q.lod[3] + 8)), 'Building the canyon'); if (ok) break; await new Promise(r => setTimeout(r)); }
-  await idle(); await warm(); ctx.ready = true; ctx.ui.ready(); ctx.emit('ready');
+  let compiled = null; const near = Math.min(BAYS, ctx.q.lod[1] * 2 + 1);
+  for (let n = 0; n < 4000; n++) {
+    const ok = ctx.chunks.update(p.X, SHOT ? 1e9 : 30); ctx.ui.progress(.5 + .45 * Math.min(1, ctx.chunks.live.size / (ctx.q.lod[3] + 8)), 'Building the canyon');
+    // shaders compile on the graphics driver's own threads while the farther bays are still being made; nothing is drawn until they are in
+    if (!SHOT && !compiled && (ok || ctx.chunks.live.size >= near)) { const t0 = performance.now(); compiled = compile().then(() => { ctx.canDraw = performance.now() - t0 < 12000 && !/swiftshader|llvmpipe|software/i.test(gpu); mark('first shaders'); }); }   // a slow machine loads first and draws once
+    if (ok) break; await new Promise(r => setTimeout(r));
+  }
+  mark('bays built'); await idle(); await compiled; await warm(); mark('ready'); ctx.ready = true; ctx.ui.ready(); ctx.emit('ready');
   if (SHOT) {
     const n = +(Q.get('frames') || 3), dt = +(Q.get('dt') || 1 / 30);
     for (let i = 0; i < n; i++) frame(dt, i === 0);
@@ -74,10 +86,13 @@ async function boot() {
 }
 /** Compile shaders behind the title, not on first sight of each thing. Then one real frame for shadows and the picture passes. */
 async function warm() {
-  if (SHOT) return; renderer.debug.checkShaderErrors = Q.has('debug'); ctx.ui.progress(.99, 'Preparing the light');
-  renderer.setRenderTarget(ctx.pipeline.main);
-  try { await Promise.race([renderer.compileAsync(scene, camera), new Promise(r => setTimeout(r, 20000))]); } catch (e) { ctx.problem('warm', e); }
-  renderer.setRenderTarget(null); frame(1 / 60, true);
+  if (SHOT) return; ctx.ui.progress(.99, 'Preparing the light');
+  await compile(); frame(1 / 60, true);
+}
+async function compile() {
+  renderer.debug.checkShaderErrors = Q.has('debug'); renderer.setRenderTarget(ctx.pipeline.main); let job;
+  try { job = renderer.compileAsync(scene, camera); } catch (e) { ctx.problem('warm', e); } renderer.setRenderTarget(null);
+  try { await Promise.race([job, new Promise(r => setTimeout(r, 20000))]); } catch (e) { ctx.problem('warm', e); }
 }
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); ctx.paused = true; ctx.problem('graphics', new Error('context lost')); alert('The graphics system was reset, usually because memory ran low. Reload the page to carry on.'); });
 function resize() {
@@ -105,8 +120,8 @@ function frame(dt, first) {
   const vis = 1 - inside * (.86 - .70 * Math.exp(-Math.max(500 - y, 0) / 170)), art = inside * Math.max(ctx.env.night, 1 - THREE.MathUtils.smoothstep(y, 90, 330));
   const lum = (sky + sun) * vis + .16 * art + .012, target = .62 / Math.pow(lum, .82);
   expo = first || !expo ? target : expo + (Math.min(target, 9) - expo) * (1 - Math.exp(-dt * 1.6)); ctx.pipeline.exposure = Math.min(expo, 9) * (ctx.exposureBias || 1);
-  camera.getWorldDirection(vdir); ctx.shadows.update(camera.position, vdir, first);
-  ctx.ui.update?.(dt); renderer.info.reset(); ctx.pipeline.render(dt);
+  camera.getWorldDirection(vdir); ctx.shadows.update(camera.position, vdir, first); ctx.chunks.shadowPass(ctx.shadows.lights[0].shadow.needsUpdate);
+  ctx.ui.update?.(dt); renderer.info.reset(); const back = ctx.chunks.putAway(); ctx.pipeline.render(dt); back();
 }
 ctx.frame = frame;                                       // lets the test tools step time by hand
 const pace = createPace(ctx); let last = 0;

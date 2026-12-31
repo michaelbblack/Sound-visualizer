@@ -166,7 +166,7 @@ void bWindow(vec3 V, vec3 N, vec3 T, float sd, float paint, float ao, float f1, 
     float band = clamp(smoothstep(sl + ff, sl - ff, q.y) + smoothstep(1. - .05 - ff, 1. - .05 + ff, q.y), 0., 1.), pier = smoothstep(pr + ff, pr - ff, min(q.x, 1. - q.x));
     // about three in five stay blank, whole patches at a time
     float blank = step(.42, lnNoise(c * vec2(.55, .62) + sd * 3.1 + mod(vBay, 97.)) * .8 + .2 * bH(c + 31., sd)); float s = max(max(band, pier), blank); s = mix(s, sl + .05 + pr * 1.5, smoothstep(.35, 1.2, ff));
-    vec3 cc; float gR = bRough; vec3 bb = bBump; bClad(paint - 1., sd, m, f, dx * dim.xy, dy * dim.xy, mix(0., 1. + step(.5, fract(sd * .618)), blank), cc); bBump = mix(bb, bBump, step(.5, s));
+    vec3 cc; float gR = bRough; vec3 bb = bBump; bClad(paint - 1., sd, m, f, dx * dim.xy, dy * dim.xy, blank * step(4.6, dim.y) * (1. + step(.5, fract(sd * .618))), cc); bBump = mix(bb, bBump, step(.5, s));
     float shade = 1. - .55 * smoothstep(.65, .95, q.y) * (1. - s); bEmit *= (1. - s) * shade; bGlass = 1. - s;
     col = mix(col * shade, cc, s); bRough = mix(gR, bRough, s); bMetal = mix(1., bMetal, s); fr *= 1. - s;
   }

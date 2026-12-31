@@ -213,13 +213,13 @@ export function buildLevel(L, lod, solids) {
       if (c.use === USE.SHOP) { const n = near(w / 11), dw = w / n; for (let i = 0; i < n; i++) { const G = { ...F, O: [0, 1, 2].map(j => F.O[j] + F.U[j] * i * dw) }, cc = { ...c, r: c.r + i * 977 >>> 0, sd: c.sd + i * 37 & 255 }; if (lod < 2) shopfront(G, dw, h, cc, lod, true); else painted(m, G, dw, h, cc, .8, .7); } continue; }
       // flanks are what you see looking along the canyon: clad and in relief too, with the odd opening
       const core = Math.abs(Math.abs(q.x) - 11) < .02, cc = { ...c, r: hash(c.r, q.nx + 3, Math.round(q.y0 * 10)), sd: c.sd + 23 & 255 };
-      if (!portal && c.r % 7 < 6) wall(F, w, h, { ...cc, use: USE.METAL, pal: core && c.pal > 2 ? c.r >> 7 & 1 ? ID.BRONZE : ID.BLUE : c.pal }, lod, { aoT: .85, amp: core ? 0 : .9, deep: false, open: cc.r % 3 === 0 });
+      if (!portal && c.r % 7 < 6) wall(F, w, h, { ...cc, use: USE.METAL, style: 'V', pal: core && c.pal > 2 ? c.r >> 7 & 1 ? ID.BRONZE : ID.BLUE : c.pal }, lod, { aoT: .85, amp: core ? 0 : .9, deep: false, open: cc.r % 3 === 0 });
       else if (lod < 2) facade(F, w, h, SOLID.has(c.use) || c.use === USE.BLIND ? { ...cc, use: c.r % 2 ? USE.OFFICE : USE.HOME } : cc, 1, .85, true); else painted(m, F, w, h, { ...cc, use: USE.HOME }, .85, .75);
       continue;
     }
     if (q.blank && w > 5 && h > 6 && c.r % 3 === 0) { const n = near(h / 14), G = i => ({ ...F, O: [F.O[0], F.O[1] + i * h / n, F.O[2]] });      // party walls between bays: the next bay rarely covers them
       for (let i = 0; i < n; i++) painted(m, G(i), w, h / n, { use: [USE.OFFICE, USE.HOME, USE.CLASS, USE.STUDIO][(c.r >> 4) + i & 3], sd: c.sd + i * 53 & 255, pal: i % 3 ? c.pal : c.r >> 6 & 3 }, .85, .75); continue; }
-    quad(c.pal, w > 2 ? upright(c) : 0);
+    quad(c.pal, w > 2 ? 1 : 0);
   }
   for (const q of L.soffits) {
     const F = faceFlat(s, -1, q.x0, y + q.y, q.d0, q.d1), w = q.x1 - q.x0, d = q.d1 - q.d0, inner = s > 0, room = Math.min(3.2, q.y - (q.d0 < 44 ? 14.3 : 1)), h = hash(q.c.r, Math.round(q.d1 * 10), Math.round(q.x0 * 10));

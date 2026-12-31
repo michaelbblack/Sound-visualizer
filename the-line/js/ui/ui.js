@@ -9,8 +9,7 @@ import { createMap, miniSection, levelName } from './map.js';
 import { timePanel, climatePanel, placesPanel, settingsPanel } from './panels.js';
 import { factsSheet } from './facts.js';
 import { PLACES, START } from '../places.js';
-import { MODULES } from '../modules.js';
-import { BAY, HARBOUR_BAYS, X_WEST, X_EAST, LENGTH, HALF, EDGE, BEARING, RAIL_Y, moduleAt, bayAt } from '../config.js';
+import { BAY, HARBOUR_BAYS, X_WEST, X_EAST, LENGTH, HALF, EDGE, BEARING, RAIL_Y, moduleAt } from '../config.js';
 
 const D2R = Math.PI / 180;
 
@@ -30,8 +29,8 @@ export function createUI(ctx) {
   const compass = h('div', { id: 'compass', role: 'img', 'aria-label': 'Compass' }, card);
   const toastEl = h('p', { id: 'toast', role: 'status' });
   const cap = h('kbd', {}, 'E'), promptText = h('span'), prompt = h('button', { id: 'prompt', type: 'button', hidden: true, onclick: () => { use(); prompt.blur(); } }, cap, promptText);
-  const tripTitle = h('b'), tripDetail = h('span'), tripBar = h('i'), tripActs = h('div', { class: 'acts' });
-  const tripEl = h('div', { id: 'trip', hidden: true }, h('p', {}, tripTitle, tripDetail), h('div', { class: 'run' }, tripBar), tripActs);
+  const tripTitle = h('b'), tripDetail = h('span'), tripNote = h('small'), tripBar = h('i'), tripActs = h('div', { class: 'acts' });
+  const tripEl = h('div', { id: 'trip', hidden: true }, h('p', {}, tripTitle, tripDetail, tripNote), h('div', { class: 'run' }, tripBar), tripActs);
   const foot = h('div', { id: 'foot' }, prompt, tripEl);
   const dock = h('div', { id: 'dock' }), holder = h('div', { id: 'holder' }), veil = h('div', { id: 'veil', 'aria-hidden': 'true' }, h('p')), photoHint = h('p', { id: 'photohint' });
   const ITEMS = [['Map', 'KeyM', 'M'], ['Places', 'KeyG', 'G'], ['Time', 'KeyT', 'T'], ['Climate', 'KeyK', 'K'], ['Photo', 'KeyP', 'P'], ['About', 'KeyI', 'I'], ['Settings', 'KeyO', 'O']];
@@ -134,7 +133,7 @@ export function createUI(ctx) {
     const l = leaving; l.t += dt;
     if (!l.moved) { if (l.t > .38) { arrive(l); l.moved = true; l.t = 0; } return; }
     ctx.chunks.update(p.X, 40);                                  // spend the dark moment building
-    const c = bayAt(p.X), near = !ctx.chunks.root.visible || [-1, 0, 1, 3].every(d => { const b = ctx.chunks.live.get(clamp(c + d, 0, 1214)); return b && (Math.abs(d) > 1 || b.lod === 0); });
+    const near = !ctx.chunks.root.visible || ctx.chunks.settled(p.X);
     if ((near && l.t > .35) || l.t > 6) { settle(); leaving = null; veil.classList.remove('on'); try { l.arrive?.(ctx.systems, ctx); } catch (e) { ctx.problem?.('place', e); } }
   }
 
@@ -160,11 +159,13 @@ export function createUI(ctx) {
       dialog = { box, done, key }; holder.append(box); body.classList.add('sheet'); focus(at);
     });
   }
+  ctx.on('mode', () => { body.classList.toggle('riding', !!p.vehicle); body.classList.toggle('stuck', !!p.vehicle && !p.vehicle.walk); }); ctx.on('teleport', () => body.classList.remove('riding', 'stuck'));
   let tripNow = null, tripSig = '';
-  /** Trip readout while riding, or null to hide: { title, detail, progress 0..1, actions:[{label, act}] } */
+  /** Trip readout while riding, or null to hide: { title, detail, note?, progress 0..1, actions:[{label, act}] }.
+   *  A long detail without a note is divided after its second sentence: what matters now, then the figures. */
   function trip(info) {
     tripNow = info; if (!info) { if (!tripEl.hidden) tripEl.hidden = true; tripSig = ''; return; }
-    if (tripEl.hidden) tripEl.hidden = false; put(tripTitle, info.title || ''); put(tripDetail, info.detail || ''); tripBar.parentNode.hidden = info.progress == null; tripBar.style.transform = `scaleX(${clamp(info.progress || 0, 0, 1)})`;
+    if (tripEl.hidden) tripEl.hidden = false; put(tripTitle, info.title || ''); let line = info.detail || '', note = info.note || ''; if (!note && line.length > 64) { const m = /^(.+?\. .+?\.|.+?\.) (.+)$/.exec(line); if (m) { line = m[1]; note = m[2]; } } put(tripDetail, line); put(tripNote, note); tripBar.parentNode.hidden = info.progress == null; tripBar.style.transform = `scaleX(${clamp(info.progress || 0, 0, 1)})`;
     const sig = (info.actions || []).map(a => a.label).join('|'); if (sig === tripSig) return; tripSig = sig;
     tripActs.replaceChildren(...(info.actions || []).map((a, i) => h('button', { type: 'button', onclick: e => { tripNow?.actions?.[i]?.act(); e.currentTarget.blur(); } }, h('kbd', {}, i + 1), a.label)));
   }
@@ -191,34 +192,31 @@ export function createUI(ctx) {
   // While the bays are being built, draw the scene now and then so the city assembles behind the title.
   let next = 0; const v3 = new ctx.THREE.Vector3();
   function preview() {
-    const t0 = performance.now(); if (ctx.shot || t0 < next || document.hidden) return; const cam = ctx.camera, y = p.y + p.eye;
+    const t0 = performance.now(); if (ctx.shot || !ctx.canDraw || t0 < next || document.hidden) return; const cam = ctx.camera, y = p.y + p.eye;
     fov(); cam.position.set(p.X - ctx.originX, y, p.z); cam.rotation.set(p.pitch, -p.yaw - Math.PI / 2, 0); cam.updateMatrixWorld(); cam.getWorldDirection(v3);
     ctx.U.uInside.value = Math.abs(p.z) < HALF && y < 500 && p.X > X_WEST ? 1 : 0; ctx.U.uCamY.value = y;
     const a = ctx.U.uSkyAmb.value, vis = ctx.U.uInside.value ? .14 + .7 * Math.exp(-Math.max(500 - y, 0) / 170) : 1; ctx.pipeline.exposure = Math.min(9, .62 / Math.pow((a.g + ctx.U.uSunColor.value.g * .1) * vis + .03, .82));
-    ctx.shadows.update(cam.position, v3, true); ctx.renderer.info.reset(); ctx.pipeline.render(0); body.classList.add('seen');
-    const cost = performance.now() - t0; next = performance.now() + Math.max(350, cost * 5);
+    ctx.shadows.update(cam.position, v3, true); ctx.renderer.info.reset(); ctx.pipeline.render(0); body.classList.add('seen'); performance.mark('line preview drawn');
+    const cost = performance.now() - t0; next = cost > 500 ? Infinity : performance.now() + Math.max(350, cost * 6);      // a slow machine gets on with loading instead
   }
   function fov() {
     const cam = ctx.camera, narrow = cam.aspect < 1 ? Math.min(92, 2 * Math.atan(Math.tan(settings.fov * .36 * D2R) / cam.aspect) / D2R) : settings.fov, want = narrow * zoom;
     if (Math.abs(cam.fov - want) > .02) { cam.fov += (want - cam.fov) * (settings.still || !entered ? 1 : .25); cam.updateProjectionMatrix(); }
   }
 
-  // Any world module may export views = [{ id, name, X, y, z, yaw, pitch, hour, day?, fov? }]; they join the Places list.
-  ctx.on('ready', async () => {
-    let more = false;
-    for (const n in MODULES) if (ctx.systems[n]) for (const v of (await MODULES[n]()).views || []) { const old = PLACES.find(a => a.id === v.id); if (old) Object.assign(old, { ...v, name: old.name }); else PLACES.push({ group: 'Three districts drawn in detail', ...v }); more = true; }
-    if (more) panels.places.fill();
-  });
+  ctx.on('ready', () => panels.places.fill());      // world modules have added their own viewpoints by now
 
   // ================================================================ per frame
   let slow = 0, warned = false, tick = 0, wasNight = null; const built = $('built'), hereEl = $('here');
+  const RIDES = { lift: 'In a lift', shuttle: 'On the shuttle', train: 'On the train', escalator: 'On the escalator', 'chandelier lift': 'In the hanging tower', 'water taxi': 'On the water taxi' };
   function where() {
     const X = p.X, y = p.y, z = p.z, along = X > X_WEST && X < X_EAST, inside = along && Math.abs(z) <= HALF + 1 && y < 540, fly = p.mode === 'drone', side = z < 0 ? 'north' : 'south';
     put(high, y < -20 ? `${whole(-y)} m below ground` : `${whole(Math.max(0, y))} m up`);
     if (y < -20) put(lev, y < RAIL_Y - 6 || y > RAIL_Y + 12 ? 'In the rock under the city' : 'Railway, under the city');
     else if (inside) {
-      const k = clamp(Math.floor((y + 2) / 100), 0, 5), mid = Math.abs(z) < EDGE;
-      put(lev, k === 5 ? `Open roof, ${side} side` : `${y - k * 100 > 3 ? `Above ${k ? 'level ' + k : 'the canyon floor'}` : levelName(k)}, ${mid ? fly && k ? 'mid-canyon' : k ? 'on a bridge' : 'mid-canyon' : side + ' side'}`);
+      const k = clamp(Math.floor((y + 2) / 100), 0, 5), mid = Math.abs(z) < EDGE, deck = Math.abs(y - k * 100) < 2, ride = p.vehicle?.name;
+      if (ride) put(lev, RIDES[ride] || `In the ${ride}`); else if (mid && !fly && k && k < 5 && !deck) put(lev, `Terrace above level ${k}`); else
+      put(lev, k === 5 ? mid && !fly ? 'Roof bridge' : y > 508 ? 'Above the roof' : `Open roof, ${side} side` : `${y - k * 100 > 3 ? `Above ${k ? 'level ' + k : 'the canyon floor'}` : levelName(k)}, ${mid ? fly && k ? 'mid-canyon' : k ? 'on a bridge' : 'mid-canyon' : side + ' side'}`);
     } else if (along) put(lev, y > 500 ? 'Above the roof' : `${whole(Math.abs(z) - HALF)} m ${side} of the wall`);
     else put(lev, X < 0 ? `${((X_WEST - X) / 1000).toFixed(1)} km out from the gateway` : 'Past the eastern end');
     put(far, along ? `${((X - X_WEST) / 1000).toFixed(X < 1e5 ? 2 : 1)} km from the coast, module ${moduleAt(X)}` : 'Outside The Line');
@@ -231,7 +229,7 @@ export function createUI(ctx) {
     const b = (p.yaw / D2R + BEARING) % 360, a = b < 0 ? b + 360 : b; card.style.transform = `translate3d(${(-a * PX).toFixed(1)}px,0,0)`;
     if (toastLeft > 0 && (toastLeft -= dt) <= 0) toastEl.classList.remove('on');
     panels.time.tick(dt, panels.time.box.isConnected); if (panels.climate.box.isConnected) panels.climate.update(dt); if (sheet === 'map') map.update();
-    if ((tick -= dt) > 0) return; tick = .1; where();
+    if ((tick -= dt) > 0) return; tick = .1; where(); if (p.vehicle) body.classList.toggle('stuck', !p.vehicle.walk);
     const n = sheet || dialog || leaving ? null : ctx.nearest(); if (!!n === prompt.hidden) prompt.hidden = !n; if (n) put(promptText, n.label);
     const dark = ctx.env.night > .5; if (dark !== wasNight) { wasNight = dark; body.classList.toggle('night', dark); }
   }

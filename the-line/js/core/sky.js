@@ -53,8 +53,8 @@ void main(){ vec3 c=texture2D(t,vUv).rgb; float ph=(vUv.x-.5)*6.2831853, th=(vUv
     float det=fbm(vec2(q.x*2.1,q.y*4.3)+w*3.5+31.); a*=mix(1.,smoothstep(.28,.66,det)*1.35,.7);
     float k=(1.-(1.-a)*(1.-b))*smoothstep(.02,.22,d.y); float mu=max(dot(d,uSun),0.);
     // clouds stand higher than we do, so they keep the sun a little longer; their undersides take the reddest light
-    float low=smoothstep(.32,.10,uSun.y), away=1.-smoothstep(-.3,.75,dot(d,uSun)); vec3 L=mix(uLit,uLitC*mix(vec3(1.),vec3(1.,.70,.72),.9*smoothstep(.2,.7,det)),low);
-    vec3 lit=L*(.19+.2*pow(mu,6.)+.5*pow(mu,40.))+c*mix(1.15,.72,low);
+    float low=smoothstep(.32,.10,uSun.y), away=1.-smoothstep(-.3,.75,dot(d,uSun)); vec3 L=mix(uLit,uLitC*mix(vec3(1.),vec3(1.,.66,.78),smoothstep(.1,.6,det)),low);
+    vec3 lit=L*(mix(.19,.115,low)+.2*pow(mu,6.)+.5*pow(mu,40.))+c*mix(1.15,.60,low);
     vec3 zen=texture2D(t,vec2(.5,.97)).rgb; float lz=dot(zen,vec3(.25,.6,.15));
     lit=mix(lit,lz*vec3(.62,.50,.62)+L*.035,low*smoothstep(.22,.62,k)*(.35+.5*away)*smoothstep(.62,.40,det));   // thick parts in shade: mauve
     c=mix(c,lit,min(k*mix(1.,1.35,low),1.)*(1.-.5*uNightSky)); }
@@ -97,7 +97,7 @@ export function createSky(renderer, scene) {
   }
   const px = new Float32Array(4);
   const half = v => { const s = v & 0x8000 ? -1 : 1, e = (v >> 10) & 31, f = v & 1023; return e ? s * 2 ** (e - 15) * (1 + f / 1024) : s * f / 1024 * 2 ** -14; };
-  const buf = new Uint16Array(4);
+  const buf = new Uint16Array(4), envSun = new THREE.Vector3(9, 9, 9); const gl = renderer.getContext(); let asked = 0, got = 0, readAt = 99;
   function T(el) {                              // rough direct-beam transmittance by elevation
     const s = Math.max(Math.sin(el), 0), am = 1 / (s + .0277 * Math.exp(-13.3 * s) + 0.004);
     return new THREE.Color(Math.exp(-.082 * am), Math.exp(-.135 * am), Math.exp(-.29 * am));
@@ -116,13 +116,17 @@ export function createSky(renderer, scene) {
     const prev = renderer.getRenderTarget();
     renderer.setRenderTarget(rt); renderer.render(qs, qc);
     // mean sky radiance from a few samples
-    const a = clear.amb.set(0, 0, 0), pts = [[60, 200], [190, 180], [320, 200], [450, 180], [256, 235], [100, 150], [380, 150]];
-    for (const [x, y] of pts) { renderer.readRenderTargetPixels(rt, x, y, 1, 1, buf); a.r += half(buf[0]); a.g += half(buf[1]); a.b += half(buf[2]); }
-    a.multiplyScalar(1 / pts.length);
+    const a = clear.amb, at = state.hour, pts = [[60, 200], [190, 180], [320, 200], [450, 180], [256, 235], [100, 150], [380, 150]];
+    // a jump in time reads the sky at once; while the clock runs the answer may come a frame or two late, which spares a stall
+    const jump = !env || Math.abs(state.hour - readAt) > .6; if (jump) readAt = state.hour; const mine = ++asked;
+    if (jump) { a.set(0, 0, 0); for (const [x, y] of pts) { renderer.readRenderTargetPixels(rt, x, y, 1, 1, buf); a.r += half(buf[0]); a.g += half(buf[1]); a.b += half(buf[2]); } a.multiplyScalar(1 / pts.length); got = mine; }
+    else Promise.all(pts.map(([x, y]) => { const b = new Uint16Array(4); const r = renderer.readRenderTargetPixelsAsync(rt, x, y, 1, 1, b); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); return r.then(() => b); })).then(l => {
+      if (mine < got) return; got = mine; readAt = at; a.set(0, 0, 0); for (const b of l) { a.r += half(b[0]); a.g += half(b[1]); a.b += half(b[2]); } a.multiplyScalar(1 / l.length); applyLight(); }).catch(() => {});
     cm.uniforms.uLit.value.copy(clear.sun); cm.uniforms.uLitC.value.copy(T(el + .055)).multiplyScalar(12 * THREE.MathUtils.smoothstep(el, -.09, -.02)); quad.material = cm; renderer.setRenderTarget(rt2); renderer.render(qs, qc); quad.material = m;
     renderer.setRenderTarget(prev); applyLight();
     U.tSky.value = rt2.texture;
-    env?.dispose(); env = pmrem.fromEquirectangular(rt.texture); scene.environment = env.texture;
+    if (env && envSun.distanceTo(sun) < .012 && !jump) return;      // the soft reflections need no redraw for a fraction of a degree
+    envSun.copy(sun); env?.dispose(); env = pmrem.fromEquirectangular(rt.texture); scene.environment = env.texture;
   }
   return { state, set, dome, direction };
 }

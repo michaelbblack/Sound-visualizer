@@ -34,8 +34,8 @@ const MIX = { walk: 146, group: 100, lean: 24, sit: 36, bridge: 26, gallery: 18 
 // (its other way is the winding garden path).
 const BANDS = {
   floor: [[32.9, 37.6], [38.6, 42.6]],
-  deck: [[26.95, 31.3], [35.7, 38.1], [38.7, 42.8]],
-  roof: [[26.95, 32], [26.95, 32], [42.8, 45.4], [47, 61], [91.2, 95]],
+  deck: [[27.6, 31.3], [35.7, 38.1], [38.7, 42.8]],
+  roof: [[27.6, 32], [27.6, 32], [42.8, 45.4], [47, 61], [91.2, 95]],
 };
 const bandsOf = level => level === 0 ? BANDS.floor : level === 5 ? BANDS.roof : BANDS.deck;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -184,7 +184,7 @@ export async function create(ctx) {
     if (fill) return d > (ahead(X, z) ? 14 : 5);
     return d > 60 || (d > 24 && !inView(X, y, z, 2));
   };
-  const alongX = () => ctx.player.X + (r.chance(.5) ? 1 : -1) * Math.pow(r(), .8) * (LOCAL_R - 5);
+  const alongX = () => ctx.player.X + (r.chance(.5) ? 1 : -1) * r() * (LOCAL_R - 5)      /* evenly spread */;
   const heading = a => a.axis === 0 ? (a.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (a.dir > 0 ? 0 : Math.PI);
 
   function place(a, X, z, y, level, fill) {
@@ -210,7 +210,7 @@ export async function create(ctx) {
       let X = alongX(), z;
       const i = bayAt(X), plaza = planOf(i).bridges.find(b => b.level === level && b.kind === 'plaza');
       if (plaza && r.chance(.4)) { X = i * BAY + plaza.x + r.range(-.42, .42) * plaza.w; z = r.range(-23, 23); }
-      else z = pickSide() * (r.pick(level === 0 ? [34, 37.5, 40.5, 42.5, 22] : level === 5 ? [27.8, 31, 43.8, 44.4, 50, 58, 93.4] : [27.6, 28.6, 36.6, 39.8, 41, 42.6]) + r.range(-.5, .5));
+      else z = pickSide() * (r.pick(level === 0 ? [34, 37.5, 40.5, 42.5, 22] : level === 5 ? [28.2, 31, 43.8, 44.4, 50, 58, 93.4] : [28.1, 28.8, 36.6, 39.8, 41, 42.6]) + r.range(-.5, .5));
       const y = footing(X, z, level); if (y == null || !unseen(X, y, z, fill) || !roomy(X, z, level, 2.6)) return 0;
       const n = r.chance(.4) ? 2 : r.chance(.45) ? 3 : r.chance(.5) ? 4 : r.int(5, 8), rad = .4 + n * .1, a0 = r.range(0, 6.3); let made = 0;
       for (let k = 0; k < n; k++) {
@@ -360,7 +360,7 @@ export async function create(ctx) {
     arrived = false;
     if (level >= 0) {
       for (const type in MIX) {
-        const want = Math.round(MIX[type] * density * hourMul * (level === 0 && type === 'walk' ? .8 : 1));
+        const want = Math.round(MIX[type] * Math.sqrt(density) * hourMul * (level === 0 && type === 'walk' ? .8 : 1));
         let tries = refill ? want * 4 : 6;
         while (have[type] < want && tries-- > 0) have[type] += spawners[type](level, refill);
         // thin out, unseen, when the hour or the weather empties the streets

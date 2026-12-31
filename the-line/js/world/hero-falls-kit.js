@@ -1,4 +1,4 @@
-// Waterfall terraces: geometry builder. Flat-shaded polygons with metric uv and
+// Water district: geometry builder. Flat-shaded polygons and smooth swept surfaces, with metric uv and
 // a style per face, one buffer per bay and material.
 //
 // A style is { c: 0xhex, p: pattern, moss: 0..1, a: pattern parameter, g: glow }.
@@ -26,6 +26,8 @@ export class Kit {
   over(on = true) { this.mirrored = on; return this; }
   /** What follows is fine detail: drawn only while the visitor is within reach metres of heights y0..y1 (no arguments: always drawn) */
   near(y0, y1, reach) { this.zone = y0 === undefined ? '' : `${y0},${y1},${reach}`; return this; }
+  /** What follows casts no shadow: it stands where the sun never reaches, or is too thin to matter */
+  quiet(on = true) { this.zone = on ? 'q' : ''; return this; }
   /** Keep everything that follows in the bay that contains s (null: decide per polygon) */
   in(s) { this.home = s === null ? null : bayOf(s); return this; }
   buf(mat, bay) { const k = mat + '|' + bay + '|' + this.zone; let b = this.b.get(k); if (!b) this.b.set(k, b = new Buf()); return b; }
@@ -44,6 +46,23 @@ export class Kit {
     }
     for (let k = 1; k < n - 1; k++) B.i.push(k0, k0 + k, k0 + k + 1);
     return this;
+  }
+  /**
+   * Smooth surface through a grid of points P[i][j] = [s, y, z]. o: { uv(s, y, z, i, j), fx(s, y, z) (4 numbers),
+   * hint: outward direction, or a function of a point }
+   */
+  surf(P, st, o = {}) {
+    const n = P.length, m = P[0].length, sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const mid = P[n >> 1][m >> 1], a = Math.max(0, (n >> 1) - 1), b = Math.max(0, (m >> 1) - 1), f = cross(sub(P[a + 1][b], P[a][b]), sub(P[a][b + 1], P[a][b])), h = typeof o.hint === 'function' ? o.hint(P[a][b]) : o.hint || [0, 1, 0], sg = f[0] * h[0] + f[1] * h[1] + f[2] * h[2] < 0 ? -1 : 1;
+    const bay = this.home ?? bayOf(mid[0]), dx = (bay - BAY0) * 140, B = this.buf((st.m || 'clad') + (this.mirrored && (!st.m || st.m === 'glow') ? '+' : ''), bay), k0 = B.p.length / 3, c = rgb(st.c ?? 0xffffff), fx = st.fx || [st.p || 0, st.moss || 0, st.a || 0, st.g || 0];
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const p = P[i][j], N = cross(sub(P[Math.min(n - 1, i + 1)][j], P[Math.max(0, i - 1)][j]), sub(P[i][Math.min(m - 1, j + 1)], P[i][Math.max(0, j - 1)])), l = (Math.hypot(...N) || 1) * sg, u = o.uv ? o.uv(p[0], p[1], p[2], i, j) : [p[0], Math.abs(h[1]) > .7 ? p[2] : p[1]], x = o.fx ? o.fx(p[0], p[1], p[2]) : fx;
+      B.p.push(p[0] - dx, p[1], p[2]); B.n.push(N[0] / l, N[1] / l, N[2] / l); B.u.push(u[0], u[1]); B.c.push(c[0], c[1], c[2]); B.f.push(x[0], x[1], x[2], x[3]); }
+    for (let i = 0; i < n - 1; i++) for (let j = 0; j < m - 1; j++) { const k = k0 + i * m + j, q = [k, k + m, k + m + 1, k, k + m + 1, k + 1]; if (sg < 0) q.reverse(); B.i.push(...q); }
+    return this;
+  }
+  /** Section cols(s) = [[y, z], ...] drawn along s from a to b, cut at the bay joints. o as surf, plus y(s, z) for the height */
+  sweep(a, b, step, cols, st, o = {}) {
+    for (const [p, q] of spans(a, b)) { const n = Math.max(1, Math.ceil((q - p) / step - 1e-6)), rows = []; for (let i = 0; i <= n; i++) { let t = i / n; if (o.ease) t = .5 - .5 * Math.cos(Math.PI * t); const s = p + (q - p) * t; rows.push(cols(s).map(([y, z]) => [s, o.y ? o.y(s, z) : y, z])); } this.in((p + q) / 2).surf(rows, st, o); } return this.in(null);
   }
   /**
    * Prism between two matching loops A and B. sides: one style, or one per edge (null leaves it open).
@@ -96,17 +115,18 @@ export class Kit {
     return out;
   }
 }
-const band = zone => { if (!zone) return {}; const [y0, y1, reach] = zone.split(',').map(Number); return { y0, y1, reach }; };
+const band = zone => { if (!zone || zone === 'q') return {}; const [y0, y1, reach] = zone.split(',').map(Number); return { y0, y1, reach }; };
 export function spans(s0, s1) { const out = []; for (let a = -210; a < 210; a += 140) { const p = Math.max(s0, a), q = Math.min(s1, a + 140); if (q > p + 1e-6) out.push([p, q]); } return out; }
 
 const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), e3 = new THREE.Euler(), v3 = new THREE.Vector3(), k3 = new THREE.Vector3();
 /** Instance lists per bay: add(geometryKey, s, y, z, { yaw, k, ky, tilt, c }) */
 export class Scatter {
-  constructor() { this.b = new Map(); this.zone = ''; }
+  constructor(thin = 1) { this.b = new Map(); this.zone = ''; this.thin = thin; this.n = 0; }   // thin: share of the undergrowth that is kept
   near(y0, y1, reach) { this.zone = y0 === undefined ? '' : `${y0},${y1},${reach}`; return this; }
   /** Heavy or widespread kinds are split by bay so they can be culled; the rest share the middle bay and cost one draw */
   add(key, s, y, z, o = {}) {
-    const bay = o.bay ?? (/^(broad|gum|oak|vine|blob|bush)/.test(key) ? bayOf(s) : BAY0), id = key + '|' + bay + '|' + this.zone; let b = this.b.get(id); if (!b) this.b.set(id, b = { m: [], c: [] });
+    if (this.thin < 1 && /^(bush|gold|white|grass|reed|vineFar|fig)/.test(key) && (this.n = (this.n + .618034) % 1) > this.thin) return;
+    const bay = o.bay ?? (/^(broad|blob)/.test(key) ? bayOf(s) : BAY0), id = key + '|' + bay + '|' + this.zone; let b = this.b.get(id); if (!b) this.b.set(id, b = { m: [], c: [] });
     const k = o.k ?? 1; m4.compose(v3.set(s - (bay - BAY0) * 140, y, z), q4.setFromEuler(e3.set(o.tilt || 0, o.yaw || 0, o.roll || 0, 'YXZ')), k3.set(k * (o.kx ?? 1), k * (o.ky ?? 1), k * (o.kz ?? 1)));
     for (let i = 0; i < 16; i++) b.m.push(m4.elements[i]); const c = o.c || [1, 1, 1]; b.c.push(c[0], c[1], c[2]);
   }

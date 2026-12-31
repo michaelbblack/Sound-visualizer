@@ -7,8 +7,8 @@ import * as THREE from 'three';
 import { U, patch } from '../core/shared.js';
 import { glb } from '../core/assets.js';
 import { rng, hash } from '../core/rng.js';
-import { plan } from '../layout.js';
-import { BAY, EDGE, kindOf } from '../config.js';
+import { plan, variantOf } from '../layout.js';
+import { BAY, BAYS, EDGE, bayAt, kindOf } from '../config.js';
 import { makeAtlas, makeIvy } from './greenery-atlas.js';
 import { SPECIES, tree, tuft, sprigs, vine } from './greenery-plants.js';
 import { bake, impostorMaterial, impostorQuad, EYE, PLANAR } from './greenery-impostor.js';
@@ -53,7 +53,7 @@ const SWAY = /* glsl */`
 // Light through the leaf when the sun is behind it; directLight already carries the shadow.
 const THROUGH = /* glsl */`{
   vec3 lnV = normalize(vWP - cameraPosition), nw = inverseTransformDirection(normal, viewMatrix);
-  float back = pow(max(dot(lnV, uSunDir), 0.), 3.), thin = back * .8 + max(-dot(nw, uSunDir), 0.) * .3 + .05;
+  float back = pow(max(dot(lnV, uSunDir), 0.), 2.), thin = back * .8 + max(-dot(nw, uSunDir), 0.) * .3 + .05;
   gl_FragColor.rgb += vLeaf * diffuseColor.rgb * (vec3(1.22, 1.22, .62) * directLight.color * thin * RECIPROCAL_PI   ) + vLeaf * reflectedLight.indirectDiffuse * vec3(.75, .72, .3);
 }`;
 function foliage(material, key, fade) {
@@ -109,7 +109,7 @@ const LIKE = { big: ['big', 1], broad: ['broad', 1], ficus: ['broad', .8], lean:
   maple: ['broad', .72, [3.4, 1.05, .7]], bush: ['bush', 1], bloom: ['bush', 1, [3.6, .55, 2.1]], autumn: ['bush', 1, [4, 1.35, .6]], white: ['bush', 1, [1.9, 1.5, 1.9]] };
 const TUFTS = new Set(['sprigs', 'grass', 'reed']), CURTAIN = [3, 3, 6, 6, 6, 10, 10, 10];
 // drifts of colour, linear
-const HUES = { magenta: [.44, .045, .17], red: [.33, .035, .025], amber: [.5, .2, .03] };
+const HUES = { magenta: [.44, .045, .17], red: [.26, .042, .032], amber: [.5, .2, .03] };
 
 export async function create(ctx) {
   const density = ctx.q.density;
@@ -139,7 +139,7 @@ export async function create(ctx) {
   const imp = impostorMaterial(pics, THROUGH, a2c);
 
   // ------------------------------------------------------------ tiers: how far each kind is drawn in full
-  const D = density > .9 ? 1 : density > .5 ? .8 : .5, TIERS = new Map();
+  const D = density > .9 ? 1 : density > .5 ? .8 : .42, TIERS = new Map();
   function tiersOf(p) {
     let t = TIERS.get(p); if (t) return t;
     const two = (a, b, cast) => [{ key: p + '0', in0: 0, in1: 0, out0: a * .82 * D, out1: a * D, cast }, { key: p + '1', in0: a * .82 * D, in1: a * D, out0: b * .88 * D, out1: b * D, cast }];
@@ -276,7 +276,10 @@ export async function create(ctx) {
     };
     for (const b of p.bridges) for (const e of [-1, 1]) spill(b.x + e * (b.w / 2 + .1), b.level * 100 - .15, -23, [0, 1], [e, 0], 46, b.level, b.kind === 'slim' ? 3.4 : 5, 9, v + e * .37 + b.level * 1.7, .5);
     // deck fascias, in drifts with bare stretches between
-    for (let k = 1; k <= 5; k++) for (const side of [-1, 1]) for (const [x0, x1] of [[-70, -13.5], [13.5, 70]]) spill(x0, k * 100 - .2, side * (EDGE - .2), [1, 0], [0, -side], x1 - x0, k, 4.6, 11, v * 1.3 + k * 2.1 + side * .7 + (x0 > 0 ? 0 : 5), .5);
+    for (let k = 1; k <= 5; k++) for (const side of [-1, 1]) for (const [x0, x1] of [[-70, -13.5], [13.5, 70]]) {
+      let a = x0; const cuts = p.bridges.filter(b => b.level === k && b.x + b.w / 2 > x0 && b.x - b.w / 2 < x1).sort((q, w) => q.x - w.x).map(b => [b.x - b.w / 2 - 1.4, b.x + b.w / 2 + 1.4]);
+      for (const [c0, c1] of [...cuts, [x1, x1]]) { if (c0 - a > 2) spill(a, k * 100 - .2, side * (EDGE - .2), [1, 0], [0, -side], c0 - a, k, 4.6, 11, v * 1.3 + k * 2.1 + side * .7 + (x0 > 0 ? 0 : 5) + a * .01, .5); a = Math.max(a, c1); }
+    }
 
     // building terraces become small parks; ledges spill
     const get = fn => { try { return fn ? fn(v) || [] : []; } catch { return []; } };
@@ -305,7 +308,7 @@ export async function create(ctx) {
       const xz = s => o[0] + u[0] * s + (o[2] + u[2] * s) * .8;
       const at = (s, t) => {
         const x = xz(s), y = o[1] + t, f = fbm(x * .05 + v * 17 + side * 9, y * .042), b = fbm(x * .3 + v, y * .24 + 8), rim = Math.min(s, w - s, t + .3, h - t);
-        const cov = smooth(thr - .05, thr + .07, f) * smooth(-.35, .45, rim), d = drift(v, x, y, side), k = .3 + 1.15 * b * b + .2 * b;
+        const cov = smooth(thr - .05, thr + .07, f) * smooth(-.1, 1.3, rim + (b - .5) * 1.8), d = drift(v, x, y, side), k = .3 + 1.15 * b * b + .2 * b;
         return { cover: cov, out: .15 + cov * (stand + 2.4 * b * b) * smooth(-.6, 1.2, rim), bloom: d?.amt || 0, hue: HUES[d?.kind], tint: [k * (.9 + .2 * f), k, k * 1.04] };
       };
       let any = false; for (let i = 0; i < 9 && !any; i++) any = at(w * ((i % 3) + .5) / 3, h * (Math.floor(i / 3) + .5) / 3).cover > .3; if (!any) return;
@@ -318,12 +321,12 @@ export async function create(ctx) {
       for (const c of L.cells) {
         const w = c.x1 - c.x0, y0 = Math.max(c.y0, c.d < 44 ? 14.3 : 3), h = c.y1 - y0, more = clothe(c);
         if (more === null || w < 1.9 || h < 3 || c.d > 62 || c.d < 13 || (c.d < 47 && c.x1 > -11.6 && c.x0 < 11.6)) continue;
-        ivy([side > 0 ? c.x1 : c.x0, L.k * 100 + y0, side * c.d], [side > 0 ? -1 : 1, 0, 0], [0, 0, -side], w, h, L.k, side, .36 + garden + more + (c.d > 50 ? .05 : 0), more ? .5 : 1.2);
+        ivy([side > 0 ? c.x1 : c.x0, L.k * 100 + y0, side * c.d], [side > 0 ? -1 : 1, 0, 0], [0, 0, -side], w, h, L.k, side, .33 + garden + more + (c.d > 50 ? .05 : 0), more ? .5 : 1.2);
       }
       // the flanks are what one sees looking along the canyon
       for (const f of L.sides || []) {
         const y0 = Math.max(f.y0, f.d0 < 44 ? 14.3 : 3), h = f.y1 - y0, w = f.d1 - f.d0, more = clothe(f.c); if (more === null || f.blank || w < 1.4 || h < 3 || f.d0 < 13 || f.d1 > 66 || (f.d0 < 47 && Math.abs(f.x) < 13)) continue;
-        ivy([f.x, L.k * 100 + y0, side * f.d0 * (side * -f.nx > 0 ? 1 : 0) + side * f.d1 * (side * -f.nx > 0 ? 0 : 1)], [0, 0, -f.nx], [f.nx, 0, 0], w, h, L.k, side + 2, .38 + garden + Math.min(more, .07), more ? .3 : .8);
+        ivy([f.x, L.k * 100 + y0, side * f.d0 * (side * -f.nx > 0 ? 1 : 0) + side * f.d1 * (side * -f.nx > 0 ? 0 : 1)], [0, 0, -f.nx], [f.nx, 0, 0], w, h, L.k, side + 2, .35 + garden + Math.min(more, .07), more ? .3 : .8);
       }
     }
     return out;
@@ -346,15 +349,26 @@ export async function create(ctx) {
     return M.length ? { geometry: impostorQuad(new Float32Array(A)), ...imp, matrices: new Float32Array(M), colors: new Float32Array(C), cast: true, receive: true } : null;
   }
 
+  // Blankets take a while to work out, so the ones needed next are made ahead, a few milliseconds a frame.
+  const blankets = new Map(), coarse = density > .9 ? 1 : density > .5 ? 1.15 : 1.9;
+  function blanket(v, kind, lod, ms = Infinity) {
+    const id = `${v}|${kind}|${lod}`; let j = blankets.get(id); if (!j) blankets.set(id, j = { i: 0, b: skinBuilder(), g: undefined }); if (j.g !== undefined) return j.g;
+    const { skins } = site(v, kind), cell = [1, 2.1, 6][lod] * coarse, least = [0, 14, 60][lod], t0 = performance.now();
+    while (j.i < skins.length) { const s = skins[j.i++]; if (s.max >= lod && s.area > least) j.b.sheet({ ...s, cell: s.fine * cell }); if (performance.now() - t0 > ms) return undefined; }
+    j.g = j.b.build(); j.b = null; if (j.g) j.g.userData.shared = true; return j.g;
+  }
+  function ahead() {
+    const c = bayAt(ctx.player.X), [a, b] = ctx.q.lod;
+    for (const [d, lod] of [[a + 1, 0], [b + 1, 1]]) for (const i of [c + d, c - d]) { if (i < 0 || i >= BAYS || kindOf(i) === 'gate') continue; const v = variantOf(i), k = kindOf(i); if (blankets.get(`${v}|${k}|${lod}`)?.g === undefined) { blanket(v, k, lod, 2); return; } }
+  }
+
   function buildVariant(v, lod, kind) {
     if (kind === 'gate') return null;
-    const { items, skins } = site(v, kind), meshes = [], keep = [1, .62, .3, .1][lod], small = [1, .4, .12, 0][lod];
+    const { items } = site(v, kind), meshes = [], keep = [1, .62, .3, .1][lod], small = [1, .4, .12, 0][lod];
     const list = items.filter(t => !TUFTS.has(t.p) && (t.pin || t.w < (SPECIES[t.p]?.foot ? small : keep)));
     const m = standIns(list, lod === 0, [1, 1.06, 1.25, 1.5][lod]); if (m) { m.cast = lod < 3; meshes.push(m); }
     if (lod < 3) {
-      const b = skinBuilder(), cell = [1, 2.1, 6][lod];
-      for (const s of skins) if (s.max >= lod && s.area > [0, 14, 60][lod]) b.sheet({ ...s, cell: s.fine * cell });
-      const g = b.build(); if (g) meshes.push({ geometry: g, material: skinMat, cast: false, receive: true });
+      const g = blanket(v, kind, lod); if (g) meshes.push({ geometry: g, material: skinMat, cast: false, receive: true });
     }
     return { meshes };
   }
@@ -362,7 +376,7 @@ export async function create(ctx) {
   function plant(list, lod) {
     const thin = i => ((i * 2654435761) >>> 0) / 4294967296, meshes = [], by = new Map();
     const all = list.map((p, i) => ({ p: !p.type || p.type === 'date_palm' || p.type === 'palm' ? 'palm' : SPECIES[p.type] ? p.type : 'mangrove', x: p.x, y: p.y ?? 0, z: p.z, yaw: p.yaw ?? thin(i + 7) * 6.283, k: p.s ?? p.scale ?? .85 + thin(i) * .3, sy: 1, col: [.9 + .2 * thin(i + 3), 1, 1] }));
-    if (lod > 1) { const m = standIns(all, false); return m ? { meshes: [m] } : null; }
+    if (lod > 1) { const m = standIns(all, false); return m ? { meshes: [{ ...m, cast: false }] } : null; }
     for (const t of all) { const key = t.p === 'palm' ? 'palm' : t.p + (lod || list.length > 14 ? 1 : 0); if (!by.has(key)) by.set(key, []); by.get(key).push(t); }
     for (const [key, ts] of by) {
       const matrices = new Float32Array(ts.length * 16), colors = new Float32Array(ts.length * 3);
@@ -382,6 +396,6 @@ export async function create(ctx) {
   }
 
   const near = createNear(ctx, site, tiersOf, nearProto); near.setReach(82 * D);
-  api = { name: 'greenery', buildVariant, buildBay, plantAt: plant, update: near.update, near, pics, site };
+  api = { name: 'greenery', buildVariant, buildBay, plantAt: plant, update: () => { near.update(); if (!ctx.shot) ahead(); }, near, pics, site };
   return api;
 }

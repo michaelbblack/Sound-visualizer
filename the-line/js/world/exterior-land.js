@@ -4,6 +4,9 @@ import { outdoor } from './exterior-ground.js';
 import { SEA_Y, geoTable, fbm, lagoonDistance, shoreDistance } from './exterior-geo.js';
 import { rng } from '../core/rng.js';
 
+// shade roofs with people about them: [X, z, bearing of the path]
+export const CAMPS = [[92905, 440, .15], [92420, 300, .1], [93800, -330, .1], [4760, 640, .5], [5400, 330, 0], [8300, 420, .2], [420, -690, .3], [-560, -640, .1], [9080, -190, .05], [61000, 330, 0], [120100, -340, 0]];
+
 const RINGS = 12;                      // clip-map: cells of 1, 2, 4 ... 2048 m
 
 // A square of N x N cells in three parts: the 24 cells under the eye, the rest of them, or a ring without the middle quarter. Triangles are sorted by bearing and listed
@@ -54,7 +57,7 @@ export function createLand(ctx) {
       void main(){ float X=vP.x+uOriginX, az=abs(vP.z);
         if((az<99.&&X>XW&&X<XE)||(az<74.6&&X>-2600.&&X<=XW)||vH<-9.) discard;
         vec4 g=ground(vP.xz); vec3 N=vec3(g.y,0.,g.z); N.y=sqrt(max(0.,1.-dot(N,N)));
-        float fp=max(length(dFdx(vP)),length(dFdy(vP))); fp=max(min(length(dFdx(vP)),length(dFdy(vP)))*1.15,fp*.12);
+        float fp=max(length(dFdx(vP)),length(dFdy(vP))); fp=max(min(length(dFdx(vP)),length(dFdy(vP)))*1.15,fp*.2);
         vec3 c=shadeGround(vP,N,g.w,fp,false);
         float wet=smoothstep(SEA+.55,SEA+.05,vP.y); c*=1.-.45*wet;
         gl_FragColor=vec4(outdoorHaze(c,vP-vec3(0.,gDrop(vP.xz),0.)),1.); }`,
@@ -127,35 +130,55 @@ export function createLand(ctx) {
     }
     S.n = S.g.instanceCount = n; at.clearUpdateRanges(); at.addUpdateRange(0, n * 2); at.needsUpdate = true;
   }
-  const lit = /* glsl */`vec3 N=normalize(gl_FrontFacing?vN:-vN); float sh=wallSun(vP)*groundVis(vP.xz);
+  const shadeBy = bump => /* glsl */`vec3 N=normalize((gl_FrontFacing?vN:-vN)${bump}); float sh=wallSun(vP)*groundVis(vP.xz);
     vec3 E=uSunColor*PI1*sh*(max(dot(N,uSunDir),0.)*.8+.12)+uSunColor*PI1*.5*wallGlare(vP)*max(dot(N,uSunDir*vec3(1.,1.,-1.)),0.)+uSkyAmb*(.6+.4*N.y)*mix(.35,1.,vT);
-    gl_FragColor=vec4(outdoorHaze(alb*mix(.45,1.,vT)*E,vP),1.);`;
+    gl_FragColor=vec4(outdoorHaze(alb*mix(.45,1.,vT)*E,vP),1.);`, lit = shadeBy(''), rough = shadeBy('+rn*.9');
+  // foliage: leaf-sized light and dark, and a ragged edge where the shell turns away from the eye
+  const leafy = k => `float lk=${k.toFixed(1)}, le=gNoise((vP.xz+vP.y*vec2(.7,1.3))*lk)*.6+gNoise((vP.zx-vP.y*vec2(1.1,.6))*lk*2.3)*.4; le=mix(le,.5,smoothstep(.7,2.4,length(fwidth(vP))*lk));
+    if(abs(dot(normalize(vN),normalize(cameraPosition-vP)))<.75*le-.12) discard; alb*=.35+1.3*le;`;
   const bush = scatter(bushGeometry(), 26, 9, 11, 400, (r, w, x, z, az) => r > (az < 400 ? .74 : .40) && noise(x / 70, z / 70) * .75 + r * .5 > .52, 'k=(.35+1.0*r.w*r.w)*mix(1.,.45,g.w)*mix(.75,1.,smoothstep(300.,480.,az));',
     'vec3 alb=mix(vec3(.21,.18,.11),vec3(.13,.14,.075),vR)*(.8+.5*vT);' + lit); bush.m.material.side = THREE.DoubleSide;
   const shade = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2); shade.setAttribute('aTone', new THREE.Float32BufferAttribute([1, 1, 1, 1], 1));
   const bushShade = scatter(shade, 26, 9, 11, 0, null, 'k=(.35+1.0*r.w*r.w)*mix(1.,.45,g.w)*mix(.75,1.,smoothstep(300.,480.,az));', 'float a=smoothstep(1.,.25,length(vQ)); a*=.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a);', { defines: { SHADOW: 1 }, transparent: true, depthWrite: false }, bush);
   bushShade.m.renderOrder = 21; bushShade.m.material.side = THREE.DoubleSide;
-  scatter(stoneGeometry(1), 40, 7, 977, 420, (r, w, x, z, az) => r > (az < 420 ? .93 : granite(x) > .5 ? .5 : .72) && w > .25, 'k=(.10+.32*pow(r.w,5.)+g.w*1.5*pow(r.w,7.));', 'vec3 alb=mix(vec3(.30,.215,.16),vec3(.42,.35,.27),vR);' + lit);
+  const chip = k => `vec3 rn=vec3(0.); float rt=0., rp=length(fwidth(vP))*.7; if(rp<.4) rockFace(vP*${k.toFixed(1)},normalize(vN),max(rp*${k.toFixed(1)},.01),rn,rt); alb*=clamp(1.+rt*1.1,.35,1.9);`;
+  scatter(stoneGeometry(1), 40, 7, 977, 420, (r, w, x, z, az) => r > (az < 420 ? .93 : granite(x) > .5 ? .5 : .72) && w > .25, 'k=(.10+.32*pow(r.w,5.)+g.w*1.5*pow(r.w,7.));', 'vec3 alb=mix(vec3(.30,.215,.16),vec3(.42,.35,.27),vR);' + chip(9) + rough);
   // farther out: shrubs as dark dots with a hash shared with the painted ones (shadeGround), and boulders under the crags
   const D = { low: 80, medium: 112 }[ctx.q.name] || 128;
-  scatter(tuftGeometry(), D, 14, 37, 6500, (r, w, x, z, az) => az > 200 && noise(x / 90, z / 90) * .62 + r * .5 > .42 && sand(x) < .9, 'k=(.40+1.5*r.w*r.w*r.w)*(1.-g.w*.6)*smoothstep(70.,110.,length(p-cameraPosition.xz));', 'vec3 alb=mix(vec3(.10,.080,.044),vec3(.062,.066,.032),vR);' + lit);
-  scatter(stoneGeometry(0), D * .625, 13, 4401, 2200, (r, w, x, z, az) => az > 230 && r > .55 && w > .3 && (granite(x) > .6 || z > 0 && x > 5600 && x < 9800), 'k=(.6+3.*pow(r.w,6.))*smoothstep(.05,.3,g.w);', 'vec3 alb=mix(vec3(.09,.056,.041),vec3(.21,.14,.095),vR);' + lit);
+  scatter(tuftGeometry(), D, 14, 37, 6500, (r, w, x, z, az) => az > 200 && noise(x / 90, z / 90) * .9 + r * .35 > .62 && sand(x) < .9, 'k=(.40+1.5*r.w*r.w*r.w)*(1.-g.w*.6)*smoothstep(70.,110.,length(p-cameraPosition.xz));', 'vec3 alb=mix(vec3(.135,.112,.066),vec3(.078,.084,.042),vR);' + leafy(5) + lit);
+  scatter(stoneGeometry(0), D * .625, 13, 4401, 2200, (r, w, x, z, az) => az > 230 && r > .55 && w > .3 && (granite(x) > .6 || z > 0 && x > 5600 && x < 9800), 'k=(.6+3.*pow(r.w,6.))*smoothstep(.05,.3,g.w);', 'vec3 alb=mix(vec3(.09,.056,.041),vec3(.21,.14,.095),vR);' + chip(3) + rough);
 
   // forest crowns on the canal banks, thickest near the water; shadeGround paints the floor under them
   const grove = instanced(crownGeometry(), 4200, (put, r) => { for (let n = 0; n < 9000; n++) { const s = r() < .5 ? -1 : 1, X = r.range(-2380, s > 0 ? 420 : -110), z = s * ((X > -90 ? 150 : 80) + 420 * r() ** 1.5), c = noise(X / 60 + 3, z / 60) + .2 * r(), clear = fbm(X / 170, z / 170, 4); if (c > .5 && clear > .42 && (z > 0 || -z < 430 - (clear - .5) * 420)) put(X, z, r.range(2.6, 5.2) * (.6 + c * .6), r() * 6.28, r(), 0); } },
-    'vec3 alb=mix(vec3(.020,.034,.013),vec3(.080,.100,.036),clamp(vT*.8+vR*.5-.2,0.,1.));' + lit);
+    'vec3 alb=mix(vec3(.020,.034,.013),vec3(.080,.100,.036),clamp(vT*.8+vR*.5-.2,0.,1.));' + leafy(.55) + lit);
   // sails and yachts, for scale: some in the lagoon, the rest off the point
   const boats = instanced(boatGeometry(), 30, (put, r) => { for (let n = 0, k = 0; n < 4000 && k < 30; n++) { const lagoon = k < 11, X = lagoon ? r.range(-1000, 900) : r.range(-5600, -2700), z = lagoon ? r.range(-1600, -650) : r.range(-2300, 2300);
       if (lagoon ? lagoonDistance(X, z) < 60 : Math.abs(z) < 160 || shoreDistance(X, z) > -120) continue; put(X, z, r.range(.9, 1.5), r.range(-.5, .5) + (r() < .5 ? Math.PI : 0), r(), 1); k++; } },
     'if(vT>1.5){ float a=.22*(1.-vN.x); gl_FragColor=vec4(outdoorHaze(uSkyAmb*.8+uSunColor*.1,vP)*a,a); return; } vec3 alb=mix(vec3(.80,.78,.74),vec3(.10,.12,.15),step(vT,.2));' + lit.replace('gl_FrontFacing?vN:-vN', 'dot(vN,cameraPosition-vP)>0.?vN:-vN'), { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, side: THREE.DoubleSide });
+  // walkers in the wadis and on the shore, and the shade roofs they walk to: a person is what makes 500 m of glass 500 m
+  const cloth = 'if(vT>1.5){ float a=.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a); return; } ', solid = { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, side: THREE.DoubleSide, defines: { STAND: 1 } };
+  const each = f => { for (const [X, z, a] of CAMPS) f(X, z, a); };
+  const folk = instanced(walkerGeometry(), 260, (put, r) => each((X, z, a) => {
+    for (let n = 0; n < 9; n++) { const t = r() * 6.28, d = r.range(2, 13); put(X + Math.cos(t) * d, z + Math.sin(t) * d * .7, r.range(.93, 1.05), r() * 6.28, r(), 0); }
+    for (let g = 0; g < 6; g++) { const d = (g + 1) * r.range(16, 26) * (g & 1 ? 1 : -1), n = 1 + Math.floor(r() * 4); for (let k = 0; k < n; k++) put(X + Math.cos(a) * d + r.range(-2, 2), z + Math.sin(a) * d + r.range(-2, 2), r.range(.9, 1.05), -a + r.range(-.4, .4) + (g & 2 ? 3.14 : 0), r(), 0); } }),
+    cloth + 'vec3 alb=vT<.35?vec3(.16,.085,.05):vR<.35?vec3(.72,.69,.63):vR<.55?vec3(.33,.20,.12):vR<.72?vec3(.09,.12,.17):vR<.86?vec3(.45,.13,.06):vec3(.05,.05,.055);' + lit.replace('mix(.45,1.,vT)*E', 'E'), solid);
+  const roofs = instanced(shelterGeometry(), 24, put => each((X, z, a) => put(X, z, 1, -a, .5, 0)), cloth + 'vec3 alb=vT>.8?vec3(.70,.64,.54):vT>.4?vec3(.36,.235,.15)*(.75+.5*gNoise(vec2(vP.y*9.,3.))):vec3(.13,.10,.08);' + lit.replace('mix(.45,1.,vT)*E', 'E'), solid);
   function instanced(geo, max, place, tint, extra = {}) {
     const a = [], b = [], r = rng(8086); place((X, z, k, an, tone, sea) => { if (a.length < max * 4) { a.push(X, z, k, an); b.push(tone, sea); } }, r);
     const g = new THREE.InstancedBufferGeometry(); g.index = geo.index; for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]);
     g.setAttribute('aAt', new THREE.InstancedBufferAttribute(new Float32Array(a), 4)); g.setAttribute('aVar', new THREE.InstancedBufferAttribute(new Float32Array(b), 2)); g.instanceCount = a.length / 4;
     const m = new THREE.Mesh(g, outdoor({ ground: true, ...extra,
-      vertexShader: /* glsl */`attribute vec4 aAt; attribute vec2 aVar; attribute float aTone; varying vec3 vP,vN; varying float vT,vR; uniform float uTime;
-        void main(){ vec2 p=aAt.xy-vec2(uOriginX,0.); float y=aVar.y>.5?${SEA_Y.toFixed(1)}:ground(p).x; float c=cos(aAt.w),s=sin(aAt.w); vec3 v=position*aAt.z,n=normal; if(aVar.y>.5){ float roll=.03*sin(uTime*.9+aAt.x); v.z+=v.y*roll; } else v.y*=.75+.5*aVar.x;
-          v.xz=mat2(c,s,-s,c)*v.xz; vN=aTone>1.5?n:vec3(mat2(c,s,-s,c)*n.xz,n.y).xzy; vT=aTone; vR=aVar.x; vP=vec3(p.x,y,p.y)+v; gl_Position=projectionMatrix*viewMatrix*vec4(vP-vec3(0.,gDrop(p),0.),1.); }`,
+      vertexShader: /* glsl */`attribute vec4 aAt; attribute vec2 aVar; attribute float aTone; varying vec3 vP,vN; varying float vT,vR; uniform float uTime; uniform vec3 uSunDir;
+        void main(){ vec2 p=aAt.xy-vec2(uOriginX,0.); float y=aVar.y>.5?${SEA_Y.toFixed(1)}:ground(p).x; float c=cos(aAt.w),s=sin(aAt.w); vec3 v=position*aAt.z,n=normal; if(aVar.y>.5){ float roll=.03*sin(uTime*.9+aAt.x); v.z+=v.y*roll; }
+          #ifndef STAND
+            else v.y*=.75+.5*aVar.x;
+          #endif
+
+          v.xz=mat2(c,s,-s,c)*v.xz; vN=aTone>1.5?n:vec3(mat2(c,s,-s,c)*n.xz,n.y).xzy; vT=aTone; vR=aVar.x;
+          #ifdef STAND
+            if(aTone>1.5){ v.xz-=uSunDir.xz/max(uSunDir.y,.10)*v.y; v.y=.05; y=ground(p+v.xz).x; }      // its shadow, laid out on the ground
+          #endif
+          vP=vec3(p.x,y,p.y)+v; gl_Position=projectionMatrix*viewMatrix*vec4(vP-vec3(0.,gDrop(p),0.),1.); }`,
       fragmentShader: `varying vec3 vP,vN; varying float vT,vR; void main(){ ${tint} }` }));
     m.frustumCulled = false; m.renderOrder = extra.transparent ? 22 : 4; m.raycast = () => {}; root.add(m); return m;
   }
@@ -177,7 +200,7 @@ export function createLand(ctx) {
     sea.visible = X < 150000;
     const near = !inside && y < 260 || y < 60 && X < -60, mid = !inside && y < 700;
     for (const S of scatters) if ((S.m.visible = S.cell > 10 ? mid : near)) fill(S, X, z);
-    grove.visible = X < 2600 && X > -5000; boats.visible = X < 5000;
+    grove.visible = X < 2600 && X > -5000; boats.visible = X < 5000; folk.visible = roofs.visible = !inside && y < 420 && CAMPS.some(c => Math.hypot(c[0] - X, c[1] - z) < 900);
   }
   return { root, update, rings, sea };
 }
@@ -207,16 +230,41 @@ function boatGeometry() {
   return geometry(p, n, t);
 }
 
+// a standing figure 1.72 m tall in loose clothes; aTone .2 skin and hair, 1 cloth, 2 shadow
+function walkerGeometry() {
+  const p = [], n = [], t = [], S = 6, lathe = (rings, tone, z0 = 0, S1 = S) => { for (let r = 0; r < rings.length - 1; r++) for (let i = 0; i < S1; i++) for (const [a, b] of [[r, i], [r + 1, i], [r + 1, i + 1], [r, i], [r + 1, i + 1], [r, i + 1]]) {
+    const [y, w, d, o = 0, q = 0] = rings[a], c = b / S1 * 6.283; p.push(Math.cos(c) * d + o, y, z0 + q + Math.sin(c) * w); n.push(Math.cos(c), .15, Math.sin(c)); t.push(tone); } };
+  // two legs in mid stride, a loose tunic, arms, neck, head and scarf
+  lathe([[0, .05, .09, .13], [.45, .065, .075, .09], [.88, .09, .10]], .3, -.09, 4); lathe([[0, .05, .09, -.17], [.45, .065, .075, -.05], [.88, .09, .10]], .3, .09, 4);
+  lathe([[.66, .20, .16], [1.05, .165, .115], [1.34, .215, .12], [1.46, .07, .07]], 1);
+  for (const q of [-1, 1]) lathe([[.80, .035, .04, q * .12, q * .06], [1.10, .045, .05, q * .02, q * .05], [1.36, .05, .06, 0, -q * .02], [1.42, .012, .02, 0, -q * .05]], q > 0 ? 1 : .9, q * .2, 4);
+  lathe([[1.44, .05, .055], [1.53, .075, .09, .01], [1.66, .075, .095], [1.74, .02, .03]], .2);
+  p.push(0, 0, -.18, 0, 0, .18, 0, 1.7, .1, 0, 0, -.18, 0, 1.7, .1, 0, 1.7, -.1, -.16, 0, 0, .16, 0, 0, .1, 1.7, 0, -.16, 0, 0, .1, 1.7, 0, -.1, 1.7, 0); for (let i = 0; i < 12; i++) { n.push(0, 1, 0); t.push(2); }
+  return geometry(p, n, t);
+}
+// a shade roof: one thin folded sheet, 18 x 9 m, on six timber posts beside a wall of rammed earth
+function shelterGeometry() {
+  const p = [], n = [], t = [], quad = (tone, nn, a, b, c, d) => { for (const v of [a, b, c, a, c, d]) { p.push(...v); n.push(...nn); t.push(tone); } };
+  const box = (tone, x, y, z, w, h, d) => { const X = [x - w / 2, x + w / 2], Y = [y, y + h], Z = [z - d / 2, z + d / 2];
+    quad(tone, [0, 0, 1], [X[0], Y[0], Z[1]], [X[1], Y[0], Z[1]], [X[1], Y[1], Z[1]], [X[0], Y[1], Z[1]]); quad(tone, [0, 0, -1], [X[0], Y[0], Z[0]], [X[0], Y[1], Z[0]], [X[1], Y[1], Z[0]], [X[1], Y[0], Z[0]]); quad(tone, [1, 0, 0], [X[1], Y[0], Z[0]], [X[1], Y[1], Z[0]], [X[1], Y[1], Z[1]], [X[1], Y[0], Z[1]]);
+    quad(tone, [-1, 0, 0], [X[0], Y[0], Z[0]], [X[0], Y[0], Z[1]], [X[0], Y[1], Z[1]], [X[0], Y[1], Z[0]]); quad(tone, [0, 1, 0], [X[0], Y[1], Z[0]], [X[0], Y[1], Z[1]], [X[1], Y[1], Z[1]], [X[1], Y[1], Z[0]]); };
+  const F = [[-9, 3.3], [-4.5, 4.2], [0, 3.5], [4.5, 4.6], [9, 3.7]];
+  for (let i = 0; i < 4; i++) { const [a, ya] = F[i], [b, yb] = F[i + 1], k = (ya - yb) / 4.5; quad(1, [k, 1, 0], [a, ya, -4.5], [a, ya, 4.5], [b, yb, 4.5], [b, yb, -4.5]); quad(.2, [0, 0, 1], [a, ya - .18, 4.5], [b, yb - .18, 4.5], [b, yb, 4.5], [a, ya, 4.5]); quad(.2, [0, 0, -1], [a, ya - .18, -4.5], [a, ya, -4.5], [b, yb, -4.5], [b, yb - .18, -4.5]); quad(2, [0, 1, 0], [a, ya, -4.5], [a, ya, 4.5], [b, yb, 4.5], [b, yb, -4.5]); }
+  for (const x of [-8, 0, 8]) for (const z of [-3.9, 3.9]) box(.2, x, -.4, z, .16, x ? 4 : 3.8, .16);
+  box(.6, -2, -.6, -3.1, 13, 2.9, .55); box(.6, 3, -.4, 1.6, 6, .85, .6);
+  return geometry(p, n, t);
+}
+
 // a dry, thorny cushion
 function bushGeometry() {
   const r = rng(5150), p = [], n = [], t = [];
   const tri = (a, b, c, nn, tones) => { p.push(...a, ...b, ...c); for (let i = 0; i < 3; i++) { n.push(...nn); t.push(tones[i]); } };
-  for (let i = 0; i < 18; i++) {                       // twigs from one root, each ending in a tuft of small grey leaves
-    const a = i * 2.4 + r(), el = r.range(.18, 1.35), len = r.range(.55, .95), h = Math.cos(el) * len, tip = [Math.cos(a) * h, Math.sin(el) * len * .8, Math.sin(a) * h];
+  for (let i = 0; i < 22; i++) {                       // twigs from one root, each ending in a tuft of small grey leaves
+    const a = i * 2.4 + r(), el = r.range(.18, 1.35), len = r.range(.5, .85), h = Math.cos(el) * len, tip = [Math.cos(a) * h, Math.sin(el) * len * .8, Math.sin(a) * h];
     tri([-Math.sin(a) * .012, 0, Math.cos(a) * .012], [Math.sin(a) * .012, 0, -Math.cos(a) * .012], tip, [Math.cos(a), .4, Math.sin(a)], [0, 0, .5]);
     for (let k = 0; k < 7; k++) {
       const f = r.range(.45, 1.05), c = tip.map(v => v * f + r.range(-.11, .11)); c[1] = Math.max(.02, c[1]);
-      const u = r() * 6.283, w = r.range(.045, .095), e = r.range(-.8, .8), q = [Math.cos(u) * w, e * w, Math.sin(u) * w], o = [-Math.sin(u) * w * .4, w * .35, Math.cos(u) * w * .4];
+      const u = r() * 6.283, w = r.range(.07, .13), e = r.range(-.8, .8), q = [Math.cos(u) * w, e * w, Math.sin(u) * w], o = [-Math.sin(u) * w * .4, w * .35, Math.cos(u) * w * .4];
       const nn = [c[0] + o[0] * 3, c[1] + .35, c[2] + o[2] * 3], tone = .35 + .65 * Math.min(1, Math.hypot(...c));
       tri([c[0] - q[0], c[1] - q[1], c[2] - q[2]], [c[0] + o[0], c[1] + o[1], c[2] + o[2]], [c[0] + q[0], c[1] + q[1], c[2] + q[2]], nn, [tone * .8, tone, tone]);
     }

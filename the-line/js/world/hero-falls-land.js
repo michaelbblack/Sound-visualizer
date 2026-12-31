@@ -1,6 +1,6 @@
-// Waterfall terraces: the landscape on the hanging terrace at y = 316 (16 m above
-// the level 3 boulevard, so shuttles and lift lobbies stay clear underneath),
-// its stream, rocks, falls, mist, trees and visitors. s = X - 5740.
+// Water district, ground plan: contour terraces, half-moon plaza, basins, water parasols,
+// falls, trees and visitors. s = X - 5740, the public ground is at y = 316 (16 m above the
+// level 3 boulevard, so shuttles and lift lobbies stay clear underneath).
 import * as THREE from 'three';
 import { rng } from '../core/rng.js';
 import { BAY0, bayOf } from './hero-falls-kit.js';
@@ -12,108 +12,131 @@ const h2 = (i, j) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263)
 export function noise(x, y) { const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f = f * f * (3 - 2 * f); g = g * g * (3 - 2 * g); return mix(mix(h2(i, j), h2(i + 1, j), f), mix(h2(i, j + 1), h2(i + 1, j + 1), f), g); }
 const fbm = (x, y) => noise(x, y) * .55 + noise(x * 2.1 + 5, y * 2.1 + 9) * .3 + noise(x * 4.3 + 1, y * 4.3) * .15;
 
+
 /*
- * Plan of the public ground at T. The meadow and its promenade run along z > edgeAt(s); a prow-shaped
- * plaza reaches out over the void, almost filled by a sunken pool whose northern lip is a weir.
+ * Everything in plan is a function of s, so floors, walls, planting and walking all ask the same questions:
+ * edgeAt  canyon edge of the promenade        lipZ     outer edge of the half-moon plaza over the void
+ * poolOut, poolIn  the two banks of the pool  contour  front edge of terrace k (0..11), each RISE higher
+ * gallery front edge of storey n of the inhabited wall that closes the hall
  */
 const EDGE_PTS = [[-210, 26], [-64, 26], [-60, 22], [124, 22], [128, 26], [210, 26]];
 export function edgeAt(s) { for (let i = 1; i < EDGE_PTS.length; i++) if (s <= EDGE_PTS[i][0]) { const [a, b] = EDGE_PTS[i - 1], [c, d] = EDGE_PTS[i]; return mix(b, d, (s - a) / (c - a)); } return 26; }
-export const STAIR = { s0: 158, s1: 206, z0: 66, z1: 74 };          // hole for the grand stair from level 3
-export const PROW = [[-60, 22], [-44, 4], [-6, -8], [60, -13.2], [88, -14], [106, -15], [120, -6], [124, 22]];
-export const POOL = [[101, -8.5], [112, -1], [108, 13], [90, 21.8], [62, 21.8], [20, 13.5], [-18, 10], [-31, 5], [0, -3.2], [60, -13], [88, -13.8]];
+export const MOON = [-60, 124], POOL = [-22, 102], CANAL = [66, 82];
+export const lipZ = s => 22 - 36 * Math.sin(Math.PI * clamp((s + 60) / 184, 0, 1) ** 2.08) ** .75;
 export const WATER = T - .45;                             // pool surface
-export const WEIRS = [[63, 73], [75.2, 81.6], [83.2, 85.6]]; // where the pool runs over the northern lip
-export const SLAB = { s0: 60, s1: 92, z0: 22.4, z1: 27.6 };   // stone slab across the stream
-export const inside = (poly, s, z) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [a, b] = poly[i], [d, e] = poly[j]; if ((b > z) !== (e > z) && s < (d - a) * (z - b) / (e - b) + a) c = !c; } return c; };
-export const lipZ = s => { for (let i = 1; i < PROW.length; i++) if (s <= PROW[i][0]) { const [a, b] = PROW[i - 1], [c, d] = PROW[i]; return mix(b, d, (s - a) / (c - a)); } return -6; };
+export const WEIRS = [[65.5, 73], [74.2, 80.6], [81.8, 84.6]]; // where the pool runs over the lip
+const poolEnd = s => Math.min(1, 1.45 * Math.sqrt(Math.max(0, 1 - ((s - 40) / 62) ** 2))), bank = s => .35 + 4.6 * (1 - smooth(52, 64, s) * (1 - smooth(85.5, 96, s)));
+const poolMid = s => (lipZ(s) + bank(s) + 18) / 2;
+export const poolOut = s => mix(poolMid(s), lipZ(s) + bank(s), poolEnd(s)), poolIn = s => mix(poolMid(s), 18, poolEnd(s));
+export const STAIR = { s0: 158, s1: 206, z0: 46, z1: 54 };          // hole for the grand stair from level 3
+export const SLAB = { s0: 65.4, s1: 82.6, z0: 25, z1: 30.4 };       // stone slab across the canal
 
-// Water course: [s, z, level, half width]. Two rock steps between the plunge pool and the plaza.
-const STREAM = [[93, 50.5, 322.1, 3.6], [88, 47.4, 322.06, 5.6], [83, 42.6, 322, 8.2], [80.2, 39.4, 321.95, 8.8], [79.4, 38.2, 321.8, 8.8], [79.1, 37.5, 319.3, 8.4], [78.2, 35.6, 319.2, 7.6], [77.5, 33.9, 319.1, 7.8], [77.2, 33.2, 318.95, 7.8], [77, 32.6, 315.6, 7.6], [76.4, 30, 315.36, 7.4], [75.6, 25, 315.32, 8.2], [75, 21.8, 315.3, 9.5]];
-const samples = []; for (let i = 1; i < STREAM.length; i++) { const a = STREAM[i - 1], b = STREAM[i], n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / .8)); for (let k = i > 1 ? 1 : 0; k <= n; k++) samples.push(a.map((v, q) => mix(v, b[q], k / n))); }
-function streamNear(s, z) { if (s < 52 || s > 112 || z > 66) return null; let best = null, bd = 1e9; for (const p of samples) { const d = (p[0] - s) ** 2 + (p[1] - z) ** 2; if (d < bd) { bd = d; best = p; } } return { d: Math.sqrt(bd), p: best }; }
-/** Where the veils leave the long bar, and where they land. [s, z, top, width] */
-export const VEILS = [[82.4, 46.0, 360.6, 8.2], [75.2, 41.2, 360.0, 3.4], [90.2, 51.3, 361.2, 2.4]];
-export const VEIL_DIR = [.832, .555], VEIL_OUT = [.555, -.832];
+export const TIERS = 12, RISE = .5, PATH = 5, WET = 9;
+const CUM = [1.3, .7, 1.5, .7, 1.0, 1.7, .6, 1.4, .7, 1.4, .6].reduce((a, w) => (a.push(a[a.length - 1] + w / 11.6), a), [0]);
+/** Front edge of terrace k + 1. The lines bend back round the falls and round the stair court, like contours round a spring. */
+export function contour(k, s) {
+  const front = 35.5 + 1.6 * Math.sin(s * .05) + 9 * Math.exp(-(((s - 75) / 17) ** 2)) + 6 * Math.exp(-(((s + 96) / 26) ** 2)) + 21 * smooth(142, 160, s), back = 72.5 + 2 * Math.sin(s * .033 + 1);
+  return front + (back - front) * (CUM[k] + .028 * Math.sin(s * .045 + k * 1.1) * Math.sin(Math.PI * k / 11)); }
+export const tierAt = (s, z) => { let k = 0; while (k < TIERS && contour(k, s) < z) k++; return k; };
+/** Basin of terrace k: the run of s where it holds water */
+export const basin = k => [75 + .5 * k - (8.5 + 1.75 * k), 75 + .5 * k + 8.5 + 1.75 * k];
+export const AISLES = [-178, -62, 22, 124]; const THEATRE = 150;
+/** What terrace k is at s: water, paved or planted */
+export const kindAt = (k, s) => k >= 1 && k <= WET && s > basin(k)[0] && s < basin(k)[1] ? 'water' : k === 0 || k === PATH || k === TIERS || s > THEATRE || AISLES.some(a => Math.abs(s - a) < 1.6) ? 'paved' : 'plant';
 
-const hill = (s, z, a, b, w, d, h) => Math.exp(-(((s - a) / w) ** 2) - ((z - b) / d) ** 2) * h;
-const pathZ = s => 50 + 7 * Math.sin(s * .04) + 3 * Math.sin(s * .11 + 1);
-/** Ground height, plus surface weights when out is given: paved, wet, bare, dryness */
-export function ground(s, z, out) {
-  const e = edgeAt(s), a = z - e, inner = 9.5 + 1.6 * Math.sin(s * .05) * smooth(130, 110, Math.abs(s)), up = smooth(inner, inner + 24, a);
-  const n = fbm(s * .035 + 3, z * .045), n2 = fbm(s * .16, z * .16 + 7), n3 = noise(s * .6 + 9, z * .6 + 4);
-  let h = T + up * (1.6 + 5.2 * n) + smooth(inner, inner + 6, a) * (hill(s, z, 100, 60, 15, 12, 5.4) + hill(s, z, 60, 56, 13, 13, 5) + hill(s, z, 78, 62, 20, 12, 5) + hill(s, z, 32, 76, 22, 13, 5));
-  h += up * (n2 - .5) * .7 + 7.5 * smooth(50, 96, z) * (.6 + .8 * noise(s * .021 + 4, 2.5));
-  const st = streamNear(s, z); let wet = 0, rocky = 0;
-  if (st && st.d < 20) { const [, , L, w] = st.p, near = 1 - smooth(w + 1.5, w + 8, st.d);
-    // bedrock breaks through round the water in broken ledges
-    rocky = near * smooth(29.5, 33, z); const q = 1.25, t = (h + n2 * 1.6 + n3 * .5) / q, i = Math.floor(t); h = mix(h, (i + smooth(.35, .85, t - i)) * q - .5 + n3 * .35, rocky * .85);
-    if (z > 29) h = mix(Math.max(L + .3 + .7 * n2, Math.min(h, L + 2.2)), h, smooth(w + .5, w + 8, st.d));
-    h = mix(L - .7 - .4 * n3, h, smooth(w - 1.4, w + .4, st.d)); wet = 1 - smooth(w - .5, w + 2.6, st.d); }
-  // the lift cores rise through the terrace: keep the ground beside them level
-  for (const c of [-140, 0, 140]) { const d = Math.max(Math.abs(s - c) - 11, 36 - z, z - 64, 0); if (d < 8) h = mix(Math.min(h, T + .6), h, smooth(0, 8, d)); }
-  { const S = STAIR, d = Math.max(S.s0 - s, s - S.s1, S.z0 - z, z - S.z1); if (d < 6) h = mix(T, h, smooth(1, 6, d)); }
-  if (out) {
-    const path = Math.abs(z - pathZ(s)) + (rocky > .1 ? 9 : 0);
-    out[0] = (1 - smooth(inner - 1, inner + .6, a)) * (1 - wet) * (1 - smooth(T + .15, T + .5, h)); out[1] = wet; out[2] = Math.max(rocky * .8, .9 * (1 - smooth(1, 2.4, path)), .5 * (1 - smooth(inner, inner + 2, a))); out[3] = .62 + .4 * smooth(40, 66, z) + .5 * (n - .5) - .35 * smooth(16, 3, st ? Math.max(0, st.d - st.p[3]) : 99);
-  }
-  return h;
+export const STOREY = 4.4, STOREYS = 14, SLOTS = [[-118, -98], [-40, -24], [26, 42], [106, 122], [186, 200]];   // tall gaps where daylight comes through the outer wall
+export function gallery(n, s) {
+  let z = 86 - .95 * n + 4.5 * Math.sin(s * .034 + n * .17) + 2.6 * Math.sin(s * .081 - n * .11), d = 99; for (const [a, b] of SLOTS) d = Math.min(d, s < a ? a - s : s > b ? s - b : 0);
+  if (d < 8) z = mix(z, 98.5, 1 - Math.sqrt(1 - ((8 - d) / 8) ** 2)); return Math.max(z, 63.5); }
+
+/**
+ * Water parasols: [s, z, rim height, radius, kind]. 'water' is a dish that fills and pours, 'garden' carries
+ * soil and trees, 'rib' is an open frame that only makes shade. They stand clear of the lift fronts at s = -140, 0, 140.
+ */
+export const DISHES = [[98, 50, 370, 15, 'water'], [74, 33, 358, 19, 'water'], [44, 12, 346, 19, 'water'], [31, 47, 365, 13, 'garden'], [108, 21, 334, 13, 'rib'], [-31, 27, 343, 16, 'rib'], [-60, 47, 362, 15, 'garden'], [-97, 30, 352, 17, 'rib'], [-170, 24, 341, 17, 'rib'], [-186, 52, 364, 14, 'garden'], [171, 33, 348, 15, 'rib'], [193, 54, 366, 13, 'garden']];
+const [DA, DB, DC] = DISHES, toward = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+/** Pours: [dish, direction, half angle, level it lands on, land s, land z]. */
+const pour = (d, a, w, y) => ({ d, a, w, y, s: d[0] + Math.cos(a) * (d[3] + 2.2), z: d[1] + Math.sin(a) * (d[3] + 2.2) });
+export const POURS = [pour(DA, toward(DA, DB), .30, DB[2] - .3), pour(DB, toward(DB, DC), .22, DC[2] - .3), pour(DB, 1.30, .23, T + 1.5), pour(DB, 1.72, .07, T + 1.5), pour(DB, .86, .05, T + 1), pour(DC, -.30, .20, WATER), pour(DC, .06, .06, WATER), pour(DC, -.62, .045, WATER)];
+export const splash = (s, z) => { let f = 0; for (const p of POURS) if (p.y < 330) f = Math.max(f, 1.15 * Math.exp(-(((s - p.s) ** 2 + (z - p.z) ** 2) / (6 + 170 * p.w * p.w * 4)))); return f; };
+/** Foam on a dish whose rim is at y: where another one pours into it, or round the source */
+export const dishFoam = (s, z, y) => { let f = y === DA[2] ? 1.1 * Math.exp(-(((Math.hypot(s - DA[0], z - DA[1]) - 2.6) / 1.3) ** 2)) : 0; for (const p of POURS) if (Math.abs(p.y - y) < 1) f = Math.max(f, 1.1 * Math.exp(-((s - p.s) ** 2 + (z - p.z) ** 2) / 14)); return f; };
+
+/** Height of the walking surface at (s, z), or null where there is none */
+export function floorAt(s, z) {
+  if (s < -210 || s > 210 || z > 96.6) return null;
+  if (z < edgeAt(s)) { if (s < MOON[0] || s > MOON[1] || z < lipZ(s)) return null; return s > POOL[0] && s < POOL[1] && z > poolOut(s) && z < poolIn(s) || s > CANAL[0] && s < CANAL[1] && z > 17 ? WATER - .09 : T; }
+  if (s > STAIR.s0 && s < STAIR.s1 && z > STAIR.z0 && z < STAIR.z1) return null; const k = tierAt(s, z);
+  if (!k && s > CANAL[0] && s < CANAL[1]) return WATER - .09; return T + RISE * k - (kindAt(k, s) === 'water' ? .13 : 0);
 }
+export const ground = (s, z) => floorAt(s, z) ?? T;
 
-/** Heights and surface weights on a 1 m grid, for shaders that plant or wet things by position. */
-export const FIELD = { s0: -210, z0: 14, w: 421, h: 85 };
+/** Half-metre map for shaders that plant or wet things by position: height, open to grass, wet, dryness. */
+export const FIELD = { s0: -210, z0: 14, w: 841, h: 168, k: 2 };
 export function fieldTexture() {
-  const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h * 4), f = [0, 0, 0, 0];
-  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const s = s0 + i, z = z0 + j, k = (j * w + i) * 4, on = z >= edgeAt(s) && z < 97; const y = on ? ground(s, z, f) : 0; const x = Math.abs(s - Math.round(s / 140) * 140);
-    const open = on && !(x < 12 && z < 65) && !(s > STAIR.s0 - 1 && s < STAIR.s1 + 1 && z > STAIR.z0 - 1 && z < STAIR.z1 + 1) ? (1 - f[0]) * (1 - f[1]) * (1 - .8 * f[2]) : 0;
-    d[k] = y; d[k + 1] = open; d[k + 2] = f[1]; d[k + 3] = f[3]; }
+  const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h * 4), c = new Float32Array(TIERS);
+  for (let i = 0; i < w; i++) { const s = s0 + i / 2, x = Math.abs(s - Math.round(s / 140) * 140); for (let k = 0; k < TIERS; k++) c[k] = contour(k, s);
+    for (let j = 0; j < h; j++) { const z = z0 + j / 2, q = (j * w + i) * 4; let k = 0; while (k < TIERS && c[k] < z) k++; const kind = kindAt(k, s), a = k ? z - c[k - 1] : 9, b = k < TIERS ? c[k] - z : 9;
+      let near = 99; if (k <= WET && k) { const [p, r] = basin(k); near = Math.max(p - s, s - r, 0); }
+      d[q] = T + RISE * k; d[q + 1] = kind === 'plant' && a > .55 && b > .2 && !(x < 11 && z > 42 && z < 65) ? 1 : 0; d[q + 2] = k ? smooth(3, .3, near) : 0; d[q + 3] = .30 + .035 * k + .55 * (noise(s * .05 + 3, z * .09) - .3) - .4 * smooth(9, 0, near); } }
   const t = new THREE.DataTexture(d, w, h, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
 }
 
 export const floorPath = s => -9 * Math.sin(s * .031 + .6) - 3.5 * Math.sin(s * .083);
 export const FLOOR_POOL = { s: 75, z: -17, rs: 17, rz: 9 };
-/** Terrain and running water as meshes in the kit's 'land' and 'water' buffers */
+const RISER = { c: 0xb7a78f, p: 0, a: 1 }, COPE = { c: 0xe2d5bf, p: 0, a: 1 }, BOARD = { c: 0x8d6647, p: 2 }, WALL = { c: 0x9c9080, p: 0, a: 1 };
+/** Terraces, plaza, basins and pool. Land style: m 'land', fx = paved, wet, bare, dryness; water: still, foam, ripple, depth */
 export function landMeshes(K, lod) {
-  const step = [1.1, 2.5, 7, 14][lod], fx = [0, 0, 0, 0];
-  for (const bay of [40, 41, 42]) {
-    const c = (bay - BAY0) * 140, nu = Math.round(140 / step), nv = Math.round(74 / step), B = K.buf('land', bay), P = [], k0 = B.p.length / 3;
-    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = c - 70 + 140 * i / nu, e = edgeAt(s), z = e + (97.2 - e) * j / nv, h = ground(s, z, fx); P.push([s, h, z]); B.p.push(s - c, h, z); B.c.push(1, 1, 1); B.u.push(s, z); B.f.push(...fx); }
-    const W = nv + 1, at = (i, j) => P[clamp(i, 0, nu) * W + clamp(j, 0, nv)];
-    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = P[i * W + j][0], z = P[i * W + j][2], q = .5, nx = ground(s - q, z) - ground(s + q, z), nz = ground(s, Math.max(z - q, edgeAt(s))) - ground(s, z + q), l = Math.hypot(nx, 2 * q, nz); B.n.push(nx / l, 2 * q / l, nz / l); }
-    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const a = at(i, j), b = at(i + 1, j + 1), ms = (a[0] + b[0]) / 2, mz = (a[2] + b[2]) / 2; if (ms > STAIR.s0 && ms < STAIR.s1 && mz > STAIR.z0 && mz < STAIR.z1) continue; const k = k0 + i * W + j; B.i.push(k, k + 1, k + W + 1, k, k + W + 1, k + W); }
+  const st = [2, 5, 12, 35][lod], land = fx => ({ m: 'land', fx }), PAVED = land([1, 0, 0, .5]), up = [0, 1, 0], flat = (f, g, y, n = 1) => s => Array.from({ length: n + 1 }, (_, j) => [y, mix(f(s), g(s), j / n)]), ground2 = (s, y, z) => [s, z], c = k => s => contour(k, s);
+  const floor = (a, b, f, g, y, style, step = st) => K.sweep(a, b, step, flat(f, g, y), style, { uv: ground2, hint: up });
+  const wall = (a, b, f, y0, y1, style, dz, step = st) => K.sweep(a, b, step, s => [[y0, f(s)], [y1, f(s)]], style, { hint: [0, 0, dz] });
+  const lip = lipZ, e = edgeAt, front = c(0), [p0, p1] = POOL, [c0, c1] = CANAL;
+  /* promenade and half-moon plaza at T */
+  floor(-210, -60, e, front, T, PAVED); floor(-60, p0, lip, front, T, PAVED); floor(p0, c0, poolIn, front, T, PAVED, Math.min(st, 5)); floor(c1, p1, poolIn, front, T, PAVED, Math.min(st, 5)); floor(p1, 124, lip, front, T, PAVED);
+  floor(p0, p1, lip, poolOut, T, PAVED, Math.min(st, 5)); floor(124, STAIR.s0, e, front, T, PAVED); floor(STAIR.s0, STAIR.s1, e, () => STAIR.z0, T, PAVED); floor(STAIR.s0, STAIR.s1, () => STAIR.z1, front, T, PAVED); floor(STAIR.s1, 210, e, front, T, PAVED);
+  /* the pool, its banks, and the canal that feeds it */
+  const still = (s, y, z) => [1, splash(s, z), .3, .8], ps = [1.6, 3, 7, 20][lod];
+  K.sweep(p0, p1, ps, flat(poolOut, poolIn, WATER, lod > 1 ? 1 : 9), { m: 'pool' }, { uv: ground2, hint: up, fx: still }); K.sweep(c0, c1, 4, flat(poolIn, front, WATER, lod > 1 ? 1 : 6), { m: 'pool' }, { uv: ground2, hint: up, fx: still });
+  if (lod < 3) { wall(p0, p1, poolOut, WATER - .1, T, WALL, 1, ps); wall(p0, c0, poolIn, WATER - .1, T, WALL, -1, ps); wall(c1, p1, poolIn, WATER - .1, T, WALL, -1, ps); for (const [a, b, f, g] of [[p0, p1, s => poolOut(s) - .42, s => poolOut(s) + .03], [p0, c0, s => poolIn(s) - .03, s => poolIn(s) + .42], [c1, p1, s => poolIn(s) - .03, s => poolIn(s) + .42]]) K.sweep(a, b, ps, flat(f, g, T + .012), COPE, { hint: up });
+    for (const [s, d] of [[c0, 1], [c1, -1]]) K.in(s).surf([[[s, WATER - .1, 17], [s, T, 17]], [[s, WATER - .1, contour(0, s)], [s, T, contour(0, s)]]], WALL, { hint: [d, 0, 0] }).in(null); }
+  /* terraces: tread, riser and a pale coping that draws the contour; or a basin that spills over its whole front */
+  if (lod === 3) { K.sweep(-210, 210, st, s => [[T, contour(0, s)], [T + 6, contour(11, s)], [T + 6, 97]], land([.2, 0, .3, .5]), { uv: ground2, hint: up }); }
+  else for (let k = 1; k <= TIERS; k++) {
+    const y = T + RISE * k, f = c(k - 1), g = k < TIERS ? c(k) : s => Math.min(97.2, gallery(0, s) + 4), cuts = new Set([-210, 210, THEATRE]); for (const a of AISLES) { cuts.add(a - 1.6); cuts.add(a + 1.6); } const B = k <= WET ? basin(k) : null; if (B) for (const b of B) { cuts.add(b); for (const q of [...cuts]) if (q > B[0] && q < B[1]) cuts.delete(q); }
+    const L = [...cuts].sort((a, b) => a - b);
+    for (let i = 1; i < L.length; i++) { const a = L[i - 1], b = L[i], kind = kindAt(k, (a + b) / 2);
+      if (kind === 'water') { const w = lod ? 3 : 1.3; K.sweep(a, b, w, flat(f, g, y - .05, lod ? 1 : 3), { m: 'water' }, { uv: ground2, hint: up, fx: (s, yy, z) => [1, Math.max(splash(s, z), .5 * smooth(.5, .1, g(s) - z)), .45, .34] });
+        // the thin sheet over the front: uv = metres along, seconds travelled
+        const y1 = (k > 1 ? y - RISE : WATER) - .05, d = y - .05 - y1; K.sweep(a, b, w, s => [[y - .05, f(s) + .10], [y - .08, f(s)], [y - .05 - d * .4, f(s) - .06], [y1, f(s) - .10]], { m: 'water' }, { uv: (s, yy) => [s, .25 + .5 * Math.sqrt(Math.max(0, y - .05 - yy))], hint: [0, .4, -1], fx: (s, yy) => [0, .55 + .3 * smooth(y - .1, y1, yy) + .5 * splash(s, f(s)), .8, .25] });
+        if (!lod) for (const s of [a, b]) { const L = z => [[s - .16, y - .5, z], [s - .16, y + .1, z], [s + .16, y + .1, z], [s + .16, y - .5, z]]; K.in(s).loft(L(f(s) - .16), L(g(s)), COPE, COPE, COPE).in(null); }
+        if (k === PATH && lod < 2) for (let s = a + 1; s < b - 1; s += 1.5) { const m = (f(s) + g(s)) / 2; K.in(s).box(s - .5, s + .5, y - .4, y + .03, m - .55, m + .55, { side: WALL, top: COPE }).in(null); }
+        continue; }
+      floor(a, b, f, g, y, kind === 'paved' ? land([1, 0, 0, .6]) : land([0, 0, .16 + .3 * hash2(k, i), .42 + .03 * k]), kind === 'paved' && b - a < 9 ? 4 : st); wall(a, b, f, y - RISE - .02, y + .03, RISER, -1); if (lod < 2) K.sweep(a, b, st, s => [[y + .03, f(s) - .05], [y + .035, f(s) + .30]], a >= THEATRE && k % 2 ? BOARD : COPE, { hint: up });
+    }
   }
   // forest floor: earth and grass between the paved sides
   const FP = FLOOR_POOL;
-  { const st = [4, 8, 20, 70][lod], f = [0, 0, 0, 0]; for (const bay of [40, 41, 42]) { const c = (bay - BAY0) * 140, B = K.buf('land', bay), k0 = B.p.length / 3, nu = Math.round(140 / st), nv = Math.max(2, Math.round(66 / st));
-    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const s = c - 70 + 140 * i / nu, z = -33 + 66 * j / nv, e = Math.abs(z) > 32.5 ? 0 : 1, w = 1 - smooth(.9, 1.25, Math.hypot((s - FP.s) / FP.rs, (z - FP.z) / FP.rz)), p = (1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s)))) * (1 - w); f[0] = p; f[1] = w * .9; f[2] = .35 * noise(s * .1 + 60, z * .1 + 60) + .1; f[3] = -.15; B.p.push(s - c, .02 + e * .25 * (1 - p) * (1 - w) * noise(s * .2 + 90, z * .2 + 90) - w * .02, z); B.n.push(0, 1, 0); B.c.push(1, 1, 1); B.u.push(s, z); B.f.push(...f); }
-    const W = nv + 1; for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const k = k0 + i * W + j; B.i.push(k, k + 1, k + W + 1, k, k + W + 1, k + W); } }
-    if (lod < 3) { const B = K.buf('water', 42), k0 = B.p.length / 3; for (let q = 0; q <= 3; q++) for (let i = 0; i <= 24; i++) { const a = i / 24 * 6.2832, k = q / 3, s = FP.s + Math.cos(a) * FP.rs * k, z = FP.z + Math.sin(a) * FP.rz * k; B.p.push(s - 140, .2, z); B.n.push(0, 1, 0); B.c.push(1, 1, 1); B.u.push(0, 0); B.f.push(1, .75 * Math.exp(-(((z + 13.6) / 3) ** 2)) * (s < 87 && s > 64 ? 1 : 0), .5, .7); }
-      for (let q = 0; q < 3; q++) for (let i = 0; i < 24; i++) { const k = k0 + q * 25 + i; B.i.push(k, k + 26, k + 25, k, k + 1, k + 26); } } }
-  if (lod > 2) return;
-  // The course as one sheet. aUv = metres across, seconds travelled; it bends over an uneven lip at each step.
-  const B = K.buf('water', 42), c = 140, k0 = B.p.length / 3, N = lod ? 8 : 22, rows = []; let time = 0;
-  for (let i = 1; i < STREAM.length; i++) { const a = STREAM[i - 1], b = STREAM[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), drop = a[2] - b[2], n = Math.max(1, Math.ceil((drop > 1 ? 7 : l / .7) / (lod ? 2 : 1))); for (let k = i > 1 ? 1 : 0; k <= n; k++) { const t = k / n, p = a.map((v, q) => mix(v, b[q], t)); if (drop > 1) p[2] = a[2] - drop * t ** 1.7; time += (drop > 1 ? .11 : l / n / (l > 4 ? .8 : 1.7)); rows.push({ p, time, fall: drop > 1 ? .75 + .25 * t : 0 }); } }
-  rows.forEach((R, i) => { const a = rows[Math.max(0, i - 2)].p, b = rows[Math.min(rows.length - 1, i + 2)].p, tx = b[0] - a[0], tz = b[1] - a[1], l = Math.hypot(tx, tz) || 1, p = R.p, slope = clamp((a[2] - b[2]) / l, 0, 2.5); let foam = R.fall; for (const k of [1, 2, 3, 4, 5]) if (rows[i - k]?.fall) foam = Math.max(foam, .8 - k * .13);
-    for (let j = 0; j <= N; j++) { const q = (j / N * 2 - 1) * (p[3] + .5), lip = (noise(j * .7 + 3, Math.floor(i / 9) * 5 + 2) - .5) * 1.7 * (i > 6 && p[2] > WATER + .2 ? 1 : 0), s = p[0] - tz / l * q + tx / l * lip, z = p[1] + tx / l * q + tz / l * lip; let y = p[2]; if (p[2] < T - .5) y = WATER + (p[2] - 315.3) * .5; let f = foam; if (p[2] > 321.9) for (const v of VEILS) f = Math.max(f, 1.1 * Math.exp(-((Math.hypot(s - v[0] - 1.6, z - v[1] + 2.4) / (v[3] * .55 + 1)) ** 2)));
-      B.p.push(s - c, y, z); B.n.push(tx / l * slope, 1, tz / l * slope); B.u.push(q, R.time); B.c.push(1, 1, 1); B.f.push(0, f, .35 + slope * .5, .35 + .3 * (1 - Math.abs(q) / p[3])); } });
-  for (let i = 0; i < rows.length - 1; i++) for (let j = 0; j < N; j++) { const k = k0 + i * (N + 1) + j; B.i.push(k, k + 1, k + N + 2, k, k + N + 2, k + N + 1); }
+  { const q = [4, 8, 20, 70][lod], nv = Math.max(2, Math.round(66 / q)); K.sweep(-210, 210, q, () => Array.from({ length: nv + 1 }, (_, j) => [0, -33 + 66 * j / nv]), { m: 'land' }, { uv: ground2, hint: up,
+      y: (s, z) => { const e = Math.abs(z) > 32.5 ? 0 : 1, w = 1 - smooth(.9, 1.25, Math.hypot((s - FP.s) / FP.rs, (z - FP.z) / FP.rz)), p = (1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s)))) * (1 - w); return .02 + e * .25 * (1 - p) * (1 - w) * noise(s * .2 + 90, z * .2 + 90) - w * .02; },
+      fx: (s, y, z) => { const w = 1 - smooth(.9, 1.25, Math.hypot((s - FP.s) / FP.rs, (z - FP.z) / FP.rz)), p = (1 - smooth(1.6, 4.4, Math.abs(z - floorPath(s)))) * (1 - w); return [p, w * .9, .35 * noise(s * .1 + 60, z * .1 + 60) + .1, -.15]; } });
+    if (lod < 3) K.in(FP.s).surf(Array.from({ length: 4 }, (_, q) => Array.from({ length: 25 }, (_, i) => { const a = i / 24 * 6.2832, k = q / 3 + 1e-3; return [FP.s + Math.cos(a) * FP.rs * k, .2, FP.z + Math.sin(a) * FP.rz * k]; })), { m: 'water' }, { hint: up, fx: (s, y, z) => [1, .75 * Math.exp(-(((z + 14.5) / 3) ** 2)) * (s < 87 && s > 64 ? 1 : 0), .5, .7] }).in(null); }
 }
+const hash2 = (a, b) => h2(a * 7 + 3, b * 13 + 5);
 
-/** One falling sheet from (s, y, z), width w along (ax, az), thrown towards (ox, oz). Attributes: uv = across, metres fallen */
-function sheet(out, bay, s, y, z, drop, w, [ax, az], [ox, oz], v, seed, density, seg, soft = 1) {
-  const c = (bay - BAY0) * 140, p = [], u = [], f = [], idx = [], n = w > 5 ? 6 : 3;
-  for (let j = 0; j <= seg; j++) { const d = drop * (j / seg) ** 1.5, t = Math.sqrt(d / 4.9), off = v * Math.min(t, 1.8);
-    for (let i = 0; i <= n; i++) { const q = (i / n - .5) * w * (1 + d * .003), o = off + .25 * (noise(i * .9 + seed, seed) - .5) * w * .3; p.push(s - c + ax * q + ox * o, y - d, z + az * q + oz * o); u.push(i / n, d); f.push(w, seed, density, drop * soft); } }
+/** One falling sheet. at(q) for q in -.5...5 gives [s, z, outward s, outward z]; w = its width. Attributes: uv = across, metres fallen */
+function sheet(out, bay, at, y, drop, w, v, seed, density, seg, soft = 1, n = w > 5 ? 8 : 3) {
+  const c = (bay - BAY0) * 140, p = [], u = [], f = [], idx = [];
+  for (let j = 0; j <= seg; j++) { const d = drop * (j / seg) ** 1.5, off = v * Math.min(Math.sqrt(d / 4.9), 1.8);
+    for (let i = 0; i <= n; i++) { const [s, z, ox, oz] = at(i / n - .5), o = off + .25 * (noise(i * .9 + seed, seed) - .5) * Math.min(w, 9) * .2; p.push(s - c + ox * o, y - d, z + oz * o); u.push(i / n, d); f.push(w, seed, density, drop * soft); } }
   for (let j = 0; j < seg; j++) for (let i = 0; i < n; i++) { const k = j * (n + 1) + i; idx.push(k, k + 1, k + n + 2, k, k + n + 2, k + n + 1); }
   (out[bay] ??= []).push({ p, u, f, idx });
 }
-export function fallMeshes(lod) {
-  const by = {}, L = lod > 1 ? 1 : lod ? 2 : 3;
-  VEILS.forEach(([s, z, y, w], i) => { for (let k = 0; k < L; k++) sheet(by, 42, s, y, z, y - (i ? 321.6 : 322), w * (1 + k * .12), VEIL_DIR, VEIL_OUT, 1.1 + k * .55, i * 7 + k * 3 + 1, [.95, .62, .4][k], 18); });
-  if (lod < 2) { // loose strands in front of the rock steps
-    const r = rng(6, 60); for (const [cs, cz, y, d, w] of [[79.2, 37.7, 321.85, 2.7, 8], [77, 32.9, 319, 3.5, 7.4]]) for (let i = 0; i < (lod ? 5 : 11); i++) { const t = r.range(-1, 1); sheet(by, 42, cs + t * w * .95, y + r.range(-.2, .12), cz + t * w * -.32 + r.range(-.2, .5), d * r.range(.85, 1.05), r.range(1, 3.4), [.95, -.3], [-.3, -.95], r.range(.8, 1.7), i * 3 + 20 + cz, r.range(.5, .9), 6); }
-  }
+export function fallMeshes(lod, layers = 1) {
+  const by = {}, L = lod ? 1 : layers;
+  POURS.forEach(({ d: [s, z, y, R], a, w, y: to }, i) => { for (let k = 0; k < L; k++) sheet(by, bayOf(s), q => { const t = a + q * 2 * w, r = R + .04; return [s + Math.cos(t) * r, z + Math.sin(t) * r, Math.cos(t), Math.sin(t)]; }, y - .12, y - .12 - to, 2 * w * R, 1.25 + k * .5, i * 7 + k * 3 + 1, [.95, .6][k], lod ? 9 : 16); });
+  { const [s, z, y] = DA; sheet(by, 42, q => [s + Math.cos(q * 6.2832) * 2.5, z + Math.sin(q * 6.2832) * 2.5, Math.cos(q * 6.2832), Math.sin(q * 6.2832)], 384, 384 - y + .3, 15.7, .15, 91, .85, 8, 1, 14); }   // the source: a ring of water from the oculus
   // over the weir and three hundred metres down, thinning to rain
-  WEIRS.forEach(([a, b], i) => { const m = (a + b) / 2, z = lipZ(m) - .1, w = b - a, dz = (lipZ(b) - lipZ(a)) / w; for (let k = 0; k < Math.min(L, 2); k++) sheet(by, 41 + (m > 70 ? 1 : 0), m, WATER + .04, z, WATER - 1, w * (1 - k * .1), [1, dz], [0, -1], .8 + k * .7, i * 5 + k * 3 + 40, [.95, .6][k], 30); });
+  WEIRS.forEach(([a, b], i) => { for (let k = 0; k < L; k++) sheet(by, bayOf(a), q => [mix(a, b, q + .5), lipZ(mix(a, b, q + .5)) - .1, 0, -1], WATER + .03, WATER - 1, b - a, .9 + k * .7, i * 5 + k * 3 + 40, [.95, .6][k], 26); });
   const out = {}; for (const b in by) { const g = new THREE.BufferGeometry(), P = [], U = [], F = [], I = []; for (const q of by[b]) { const k = P.length / 3; for (const v of q.p) P.push(v); for (const v of q.u) U.push(v); for (const v of q.f) F.push(v); for (const i of q.idx) I.push(i + k); }
     g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setAttribute('aFx', new THREE.Float32BufferAttribute(F, 4)); g.setIndex(I); out[b] = g; }
   return out;

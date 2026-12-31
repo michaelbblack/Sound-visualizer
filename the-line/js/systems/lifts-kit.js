@@ -139,7 +139,7 @@ export function materials() {
       diffuseColor.rgb=q; }`,
     // lamps on the lobby canopies wash the wall above them; light lines inside the glazed shafts
     emissive: `{ float h=mod(vWP.y,100.), az=abs(vWP.z), art=lnArt(vWP);
-      float w=step(4.,h)*step(h,9.)*smoothstep(.12,.0,abs(az-43.9))*exp(-(h-4.3)*.33)*.62+step(8.7,h)*step(h,84.)*step(44.3,az)*step(az,47.3)*.16;
+      float w=step(4.,h)*step(h,9.)*smoothstep(.12,.0,abs(az-43.9))*exp(-(h-4.3)*.33)*.62+step(8.7,h)*step(h,84.)*step(44.3,az)*step(az,47.3)*.09;
       totalEmissiveRadiance=diffuseColor.rgb*vec3(1.,.74,.50)*w*art; }`,
     normal: `{ vec3 t=texture2D(tCN,cUV*.4).xyz*2.-1.; vec3 a=abs(cN); vec3 up=vec3(t.x,t.y,0.)*.55;
       up.x+=.5*cGroove*(fract(cUV.x*5.)>.5?-1.:1.);

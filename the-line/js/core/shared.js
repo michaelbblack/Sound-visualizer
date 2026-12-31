@@ -53,6 +53,7 @@ float lnSh${i}(vec3 p, vec3 n, float a){
   float tx=uShTexel[${i}], iv=uShInv[${i}], nl=clamp(dot(n,uSunDir),0.,1.), sl=sqrt(1.-nl*nl), an=a*6.2831853, s=0., c=0.;
   vec2 e=vec2(cos(an),sin(an))*max(${r2.toFixed(2)},tx*2.)*iv; vec3 q=(uShM${i}*vec4(p+n*tx,1.)).xyz; float z=q.z+uShSign*${(gap / 3600).toFixed(6)};
   s=textureLod(tSh${i},vec3(q.xy+e,z),0.)+textureLod(tSh${i},vec3(q.xy-e,z),0.)+textureLod(tSh${i},vec3(q.xy+e.yx*vec2(-.6,.6),z),0.)+textureLod(tSh${i},vec3(q.xy+e.yx*vec2(.6,-.6),z),0.);
+  if(s<=.001) return 0.;                       // deep under something tall: most of the canyon stops here, after four taps
   float r=mix(max(${r1.toFixed(2)},tx*1.2),max(${r2.toFixed(2)},tx*2.),1.-s*.25);
   q=(uShM${i}*vec4(p+n*(r*sl*.9+tx*1.2)+uSunDir*tx*.5,1.)).xyz; r*=iv;
   for(int i=0;i<${taps};i++){ float f=(float(i)+.5)/${taps}., b=an+float(i)*2.3999632; c+=textureLod(tSh${i},vec3(q.xy+vec2(cos(b),sin(b))*r*sqrt(f),q.z),0.); }
@@ -110,7 +111,7 @@ vec3 lnAmbient(vec3 p, vec3 n){
   float deep=exp(-max(abs(p.z)-40.,0.)/26.), sg=p.z<0.?-1.:1.;
   // sky light reaching a floor has mostly struck the cream and bronze walls on the way down
   float up=max(n.y,0.); vec3 sk=uSkyAmb*1.15; sk=mix(sk,dot(sk,vec3(.3,.6,.1))*vec3(1.13,1.,.84),up*(.62-.4*uNight));
-  vec3 c=sk*max(dot(n,lnSlot(p)),0.)+uNight*vec3(.026,.043,.072)*(.45+.55*up);
+  vec3 c=sk*max(dot(n,lnSlot(p)),0.)+uNight*vec3(.021,.037,.064)*(.45+.55*up);
   c+=lnGlow(p.y)*(.45-.05*n.y+.27*(-n.z*sg))*deep;                                 // walls opposite, floor below
   c+=lnSideLight(p,n);
   float dk=mod(p.y+.5,100.), art=lnArt(p);
@@ -156,7 +157,7 @@ float lnWallShade(vec3 p){
 vec3 lnGlassSun(vec3 p){
   vec3 s=uSunDir; float t=max(500.-p.y,0.)/max(s.y,.01);
   return mix(vec3(1.),vec3(.50,.47,.42),lnInside(p)*smoothstep(97.,101.,abs(p.z+s.z*t))); }
-${cascade(0, 12, .06, .42, 14)}${cascade(1, 9, .36, .85, 30)}${cascade(2, 7, 1.2, 1.4, 60)}
+${cascade(0, 8, .06, .42, 14)}${cascade(1, 6, .36, .85, 30)}${cascade(2, 7, 1.2, 1.4, 60)}
 float lnEdge(vec3 q){ vec2 d=abs(q.xy-.5); return q.z<=0.||q.z>=1.?1.:max(d.x,d.y); }
 // one hard tap for ray marching through haze
 float lnSunTap(vec3 p){
@@ -196,13 +197,13 @@ vec3 lnAirIn(vec3 col, vec3 ro, vec3 V, float dist){
   float air=L*(1./900.+d2*(.25+.75*my/500.)/330.), dy=b.y-a.y;
   float mist=max(abs(dy)<.5?exp(-max(m.y,0.)/16.)-exp(-max(m.y,0.)/2.5):(lnMistF(b.y)-lnMistF(a.y))/dy,0.);
   if(mist*L>.4){ vec2 q=vec2(b.x+uOriginX,b.z)+uTime*vec2(.5,.12); float n=.62*lnNoise(q/73.)+.38*lnNoise(q.yx/29.+5.); mist*=.12+1.9*smoothstep(.30,.74,n); }
-  mist*=L*mix(.0088,.0060,uNight);
+  mist*=L*mix(.0088,.0060,uNight)*mix(.32,1.,smoothstep(1100.,1300.,b.x+uOriginX));      // thinner over the harbour, which has no forest
   float far=1.-exp(-L/340.); far*=far;
-  vec3 glow=lnGlow(my), airC=glow*(.80+far*(5.2*ax*(1.-.65*smoothstep(.2,.9,mu)*smoothstep(.7,.3,uSunDir.y))+1.2*pow(mu,3.))*mix(.45,1.,day))*mix(vec3(.90,1.,1.16),vec3(1.07,1.,.89),far)
+  vec3 glow=lnGlow(my), airC=glow*(.80+far*(5.2*ax*mix(1.,.5,smoothstep(330.,470.,my))*(1.-.65*smoothstep(.2,.9,mu)*smoothstep(.7,.3,uSunDir.y))+1.2*pow(mu,3.))*mix(.45,1.,day))*mix(vec3(.90,1.,1.16),vec3(1.07,1.,.89),far)
     +lnArt(vec3(b.x,my,0.))*mix(vec3(.080,.064,.048),vec3(.055,.060,.066),uNight*.6);
   airC+=(1.-uVol)*uSunColor*(.006+.05*pow(mu,8.))*exp(-max(uBounce.w-my,0.)/60.);
   airC=mix(airC,uDustCol*(.10+.9*exp(-(500.-my)/160.)),uDust*.8);
-  vec3 mistC=(lnGlow(120.)*(1.5+1.2*mu)+uSkyAmb*.07*vec3(1.05,1.05,.86))*(.75+2.2*day*(1.-exp(-L/110.)))+lnArt(vec3(b.x,8.,0.))*vec3(.062,.058,.050);
+  vec3 mistC=(lnGlow(120.)*(1.5+1.2*mu)+uSkyAmb*.07*vec3(1.05,1.05,.86))*(.75+3.2*day*(1.-exp(-L/110.)))+lnArt(vec3(b.x,8.,0.))*vec3(.062,.058,.050);
   return mix((air*airC+mist*mistC)/max(air+mist,1e-5),col,exp(-air-mist)); }
 // Desert air: thin, blue-grey away from the sun, gold towards a low one
 vec3 lnAirOut(vec3 col, vec3 ro, vec3 V, float dist){
