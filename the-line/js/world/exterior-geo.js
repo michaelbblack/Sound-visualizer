@@ -79,6 +79,12 @@ float gCrag(vec2 P,int oct){
   float b=gCrest(vec2(.8*w.x-.6*w.y,.6*w.x+.8*w.y)/92.+5.); h+=28.*pow(b,1.5)*(.35+.65*a); if(oct<7) return h;
   float c=gBlock(vec2(.6*w.x+.8*w.y,-.8*w.x+.6*w.y)/33.+11.); h+=46.*c*c*c*(.35+.65*a); if(oct<8) return h;
   return h+13.*pow(gBlock(vec2(.8*w.x+.6*w.y,-.6*w.x+.8*w.y)/13.+3.),2.)*(.4+.6*c); }
+// water courses of the plain: x bed of the main braids, y bed of the side channels, z nearness to a main one, all 0..1
+vec3 gChan(vec2 p){ float w=gNoise(p/75.+13.)-.5;
+  float a=abs(2.*gNoise(vec2(p.x/300.+w*.45,p.y/58.+w*1.1)+3.7)-1.), b=abs(2.*gNoise(vec2(p.x/105.-w*.5,p.y/24.+w*1.2)+9.1)-1.);
+  float A=smoothstep(.17,.10,a); return vec3(A,smoothstep(.17,.05,b)*smoothstep(.9,.4,a)*(1.-A),smoothstep(.62,.16,a)); }
+// wider drainage lines that gather on the open ground farther out
+float gDrain(vec2 p){ return smoothstep(.80,1.,gCrest((p+(vec2(gNoise(p/190.),gNoise(p/190.+9.))-.5)*210.)/430.+2.2)); }
 vec2 landHeight(float X,float z,int oct){
   vec4 a=geoRow(X,0), b=geoRow(X,1); float az=abs(z);
   float s=shoreDist(X,z,a.z);
@@ -103,20 +109,29 @@ vec2 landHeight(float X,float z,int oct){
   // orange sand: long wind-drawn dunes
   vec2 d=vec2(P.x*.83+P.y*.56,-P.x*.56+P.y*.83)/vec2(1500.,310.);
   float dn=gRidge(d+gFbm(P/900.,2)*.5,3);
-  h+=a.w*(1.-rock*.8)*dn*30.*w;
+  float field=smoothstep(.50,.66,gNoise(P/2300.+6.))*(1.-b.x)*smoothstep(3200.,5200.,X)*.32;       // stray dune fields on the coastal plain
+  h+=max(a.w,field)*(1.-rock*.8)*dn*30.*w;
   h=mix(beach,${GRADE_Y.toFixed(1)}+max(h,-1.6),inland*w); rock*=inland;
   // broken ranges that crowd the wall where the line cuts through granite: spurs, bays and a wadi between
   float gr=smoothstep(.55,.95,b.x)*smoothstep(.75,.35,a.w)*step(0.,X), out1=smoothstep(5500.,6300.,X)*smoothstep(10400.,9200.,X)*step(0.,z); gr=max(gr,out1*.62);
-  float cr=0.;
+  float cr=0., fan=0.;
+  // low spurs that tie the outcrops near km 6-10 to each other and to the plain
+  float sp=smoothstep(2600.,5000.,X)*smoothstep(14500.,11000.,X)*step(0.,z)*smoothstep(450.,1000.,az)*smoothstep(150.,600.,s);
+  if(sp>0.){ float q2=gRidge(P/vec2(1350.,900.)+gNoise(P/500.)*.3+12.3,min(oct,5)); h+=sp*(30.*q2*q2+4.*q2); rock=max(rock,sp*smoothstep(.80,1.05,q2)*.8); }
   if(gr>0.&&az>190.){
     float sd=z>0.?3.5:9.5, front=400.+(gNoise(vec2(X/760.,sd))-.5)*330.+(gNoise(vec2(X/240.,sd+4.))-.5)*110.+out1*330.;
     float e=az-front, rise=smoothstep(0.,560.,e), body=gRidge(P/1250.+vec2(gNoise(P/600.),gNoise(P/600.+7.))*.35+41.,min(oct,5));
     float k=gr*smoothstep(80.,420.,s), hr=rise*(34.+330.*body*body+70.*body)*mix(1.,.45,smoothstep(2200.,5200.,az));
-    float n=k*smoothstep(0.,70.,e-14.*gNoise(P/30.)); h+=k*hr; rock=max(rock,n); cr=n*smoothstep(-20.,170.,e); }
+    fan=k*smoothstep(-170.,60.,e)*(.2+.8*smoothstep(.3,.75,gNoise(vec2(X/85.,sd+8.)))); h+=fan*4.5;     // fans of wash below the gullies
+    float n=k*smoothstep(0.,70.,e-30.*gNoise(P/30.)-12.*gNoise(P/9.)); h+=k*hr; rock=max(rock,n); cr=n*smoothstep(-20.,170.,e); }
   // the coast: low, sculpted red knolls with gullies running to the shore
   float co=smoothstep(8200.,6200.,X)*smoothstep(-9000.,-7000.,X)*smoothstep(300.,620.,az)*smoothstep(15.,240.,s);
   if(co>0.){ float kn=max(gFbm(P/540.+2.7,min(oct,5))-.37,0.)*88., gu=gCrest((P+(vec2(gNoise(P/170.),gNoise(P/170.+3.))-.5)*190.)/260.+1.7);
     h+=co*(kn-min(kn*.5,8.)*gu+(oct>5?1.6*gCrest(P/38.):0.)); }
+  // braids cut into the plain, and creeks where they reach the tide
+  float dry=(1.-smoothstep(.0,.4,rock))*(1.-a.w)*smoothstep(12.,70.,s);
+  if(dry>0.&&az>142.){ if(oct>6&&az<860.){ vec3 c=gChan(P); h-=dry*(1.-.75*fan)*smoothstep(142.,165.,az)*smoothstep(860.,700.,az)*((1.05*c.x+.38*c.y)*mix(1.,1.9,co)-.34*(1.-c.x)*(gNoise(P/19.)-.3)); }
+    if(az>380.){ float d2=gDrain(P); h-=dry*smoothstep(380.,700.,az)*3.4*d2*d2; } }
   // the far side of the water
   if(X<-24000.){ float f=smoothstep(0.,5200.,-26000.-X+(gFbm(vec2(z/5200.,1.5),4)-.5)*7000.); h+=f*(160.+1700.*gRidge(P/7000.+3.,min(oct,6))); rock=max(rock,f); }
   cr=max(cr,rock*smoothstep(.02,.2,m)*.8*step(-20000.,X));
@@ -129,7 +144,7 @@ vec2 landHeight(float X,float z,int oct){
 // ---- the same in JavaScript -------------------------------------------------
 const row = (X, r, out) => { const k = Math.max(0, Math.min(KMS - 1.001, X / 1000 - KM0)), i = Math.floor(k), t = k - i, o = (r * KMS + i) * 4; for (let c = 0; c < 4; c++) out[c] = table[o + c] + (table[o + 4 + c] - table[o + c]) * t; return out; };
 const hash = (x, y) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h & 0xffffff) / 16777215; };
-const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f = f * f * f * (f * (f * 6 - 15) + 10); g = g * g * g * (g * (g * 6 - 15) + 10);
+export const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f = f * f * f * (f * (f * 6 - 15) + 10); g = g * g * g * (g * (g * 6 - 15) + 10);
   const a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1); return (a + (b - a) * f) * (1 - g) + (c + (d - c) * f) * g; };
 export const fbm = (x, y, n) => { let a = .5, s = 0, t = 0; for (let i = 0; i < n; i++) { s += a * noise(x, y); t += a; [x, y] = [(.8 * x - .6 * y) * 2.03 + 19.7, (.6 * x + .8 * y) * 2.03 + 7.3]; a *= .5; } return s / t; };
 const ridge = (x, y, n) => { let a = .5, s = 0, w = 1, e = .016; for (let i = 0; i < n; i++) { let r = 2 * noise(x, y) - 1; r = 1 + Math.sqrt(e) - Math.sqrt(r * r + e); e *= .35; r *= r; s += a * r * w; w = Math.max(0, Math.min(1, r * 1.5 + .12)); [x, y] = [(.8 * x - .6 * y) * 2.07 + 11.3, (.6 * x + .8 * y) * 2.07 + 27.1]; a *= .48; } return s; };
@@ -158,6 +173,17 @@ function crag(x, z) {
   const a = crest(u / 220, v / 220), b = crest((.8 * u - .6 * v) / 92 + 5, (.6 * u + .8 * v) / 92 + 5), c = block((.6 * u + .8 * v) / 33 + 11, (-.8 * u + .6 * v) / 33 + 11);
   return 52 * a ** 1.5 + 28 * b ** 1.5 * (.35 + .65 * a) + 46 * c * c * c * (.35 + .65 * a) + 13 * block((.8 * u + .6 * v) / 13 + 3, (-.6 * u + .8 * v) / 13 + 3) ** 2 * (.4 + .6 * c);
 }
+const chan = [0, 0, 0];
+/** Water courses of the plain at absolute X, z: [main bed, side channel, nearness to a main one]. The array is reused. */
+export function channels(x, z) {
+  const w = noise(x / 75 + 13, z / 75 + 13) - .5, a = Math.abs(2 * noise(x / 300 + w * .45 + 3.7, z / 58 + w * 1.1 + 3.7) - 1), b = Math.abs(2 * noise(x / 105 - w * .5 + 9.1, z / 24 + w * 1.2 + 9.1) - 1), A = 1 - ss(.10, .17, a);
+  chan[0] = A; chan[1] = (1 - ss(.05, .17, b)) * (1 - ss(.4, .9, a)) * (1 - A); chan[2] = 1 - ss(.16, .62, a); return chan;
+}
+const drain = (x, z) => ss(.80, 1, crest((x + (noise(x / 190, z / 190) - .5) * 210) / 430 + 2.2, (z + (noise(x / 190 + 9, z / 190 + 9) - .5) * 210) / 430 + 2.2));
+const outcrop = (X, z) => ss(5500, 6300, X) * (1 - ss(9200, 10400, X)) * (z >= 0 ? 1 : 0);
+const edgeOf = (X, z, out) => { const sd = z > 0 ? 3.5 : 9.5; return Math.abs(z) - (400 + (noise(X / 760, sd) - .5) * 330 + (noise(X / 240, sd + 4) - .5) * 110 + out * 330); };
+/** Metres beyond the foot of the crags that crowd the wall (negative: still on the plain); -1e4 where there are none. */
+export function cragFoot(X, z) { row(X, 0, A); row(X, 1, B); const out = outcrop(X, z), gr = Math.max(ss(.55, .95, B[0]) * (1 - ss(.35, .75, A[3])) * (X >= 0 ? 1 : 0), out * .62); return gr > .3 ? edgeOf(X, z, out) : -1e4; }
 /** Height of the open ground (or sea bed) at absolute X, z, relative to the canyon floor. */
 export function landHeight(X, z) {
   row(X, 0, A); row(X, 1, B); const az = Math.abs(z), s = shore(X, z, A[2]);
@@ -173,20 +199,28 @@ export function landHeight(X, z) {
     const up = ss(480, 480 + A[1], az), r = ridge(X / 4600 + fbm(X / 3900 + 5, z / 3900 + 5, 3) * .9, z / 4600 + fbm(X / 3900 + 17, z / 3900 + 17, 3) * .9, 8);
     m = (r * .62 + fbm(X / 11000 + 3, z / 11000 + 3, 3) * .62 - .51 + .17 * B[0] - .12 * A[3]) * up;
     rock = ss(0, .035, m); h += A[0] * (Math.max(m, 0) * 2.3 + rock * .018);
-    const wob = fbm(X / 900, z / 900, 2) * .5; h += A[3] * (1 - rock * .8) * ridge((X * .83 + z * .56) / 1500 + wob, (-X * .56 + z * .83) / 310 + wob, 3) * 30 * w;
+    const wob = fbm(X / 900, z / 900, 2) * .5; const field = ss(.50, .66, noise(X / 2300 + 6, z / 2300 + 6)) * (1 - B[0]) * ss(3200, 5200, X) * .32; h += Math.max(A[3], field) * (1 - rock * .8) * ridge((X * .83 + z * .56) / 1500 + wob, (-X * .56 + z * .83) / 310 + wob, 3) * 30 * w;
     h = mix(beach, GRADE_Y + Math.max(h, -1.6), inland * w); rock *= inland;
   }
-  const out = ss(5500, 6300, X) * (1 - ss(9200, 10400, X)) * (z >= 0 ? 1 : 0), gr = Math.max(ss(.55, .95, B[0]) * (1 - ss(.35, .75, A[3])) * (X >= 0 ? 1 : 0), out * .62); let cr = 0;
+  const out = outcrop(X, z), gr = Math.max(ss(.55, .95, B[0]) * (1 - ss(.35, .75, A[3])) * (X >= 0 ? 1 : 0), out * .62); let cr = 0, fan = 0;
+  const sp = ss(2600, 5000, X) * (1 - ss(11000, 14500, X)) * (z >= 0 ? 1 : 0) * ss(450, 1000, az) * ss(150, 600, s);
+  if (sp > 0) { const n = noise(X / 500, z / 500) * .3 + 12.3, q = ridge(X / 1350 + n, z / 900 + n, 5); h += sp * (30 * q * q + 4 * q); rock = Math.max(rock, sp * ss(.80, 1.05, q) * .8); }
   if (gr > 0 && az > 190) {
-    const sd = z > 0 ? 3.5 : 9.5, e = az - (400 + (noise(X / 760, sd) - .5) * 330 + (noise(X / 240, sd + 4) - .5) * 110 + out * 330);
+    const sd = z > 0 ? 3.5 : 9.5, e = edgeOf(X, z, out);
     const body = ridge(X / 1250 + noise(X / 600, z / 600) * .35 + 41, z / 1250 + noise(X / 600 + 7, z / 600 + 7) * .35 + 41, 5), k = gr * ss(80, 420, s);
     h += k * ss(0, 560, e) * (34 + 330 * body * body + 70 * body) * mix(1, .45, ss(2200, 5200, az));
-    const n = k * ss(0, 70, e - 14 * noise(X / 30, z / 30)); rock = Math.max(rock, n); cr = n * ss(-20, 170, e);
+    fan = k * ss(-170, 60, e) * (.2 + .8 * ss(.3, .75, noise(X / 85, sd + 8))); h += fan * 4.5;
+    const n = k * ss(0, 70, e - 30 * noise(X / 30, z / 30) - 12 * noise(X / 9, z / 9)); rock = Math.max(rock, n); cr = n * ss(-20, 170, e);
   }
   const co = (1 - ss(6200, 8200, X)) * ss(-9000, -7000, X) * ss(300, 620, az) * ss(15, 240, s);
   if (co > 0) {
     const kn = Math.max(fbm(X / 540 + 2.7, z / 540 + 2.7, 5) - .37, 0) * 88, gu = crest((X + (noise(X / 170, z / 170) - .5) * 190) / 260 + 1.7, (z + (noise(X / 170 + 3, z / 170 + 3) - .5) * 190) / 260 + 1.7);
     h += co * (kn - Math.min(kn * .5, 8) * gu + 1.6 * crest(X / 38, z / 38));
+  }
+  const dry = (1 - ss(0, .4, rock)) * (1 - A[3]) * ss(12, 70, s);
+  if (dry > 0 && az > 142) {
+    if (az < 860) { const c = channels(X, z); h -= dry * (1 - .75 * fan) * ss(142, 165, az) * (1 - ss(700, 860, az)) * ((1.05 * c[0] + .38 * c[1]) * mix(1, 1.9, co) - .34 * (1 - c[0]) * (noise(X / 19, z / 19) - .3)); }
+    if (az > 380) h -= dry * ss(380, 700, az) * 3.4 * drain(X, z) ** 2;
   }
   if (X < -24000) { const f = ss(0, 5200, farShore(X, z)); h += f * (160 + 1700 * ridge(X / 7000 + 3, z / 7000 + 3, 6)); rock = Math.max(rock, f); }
   cr = Math.max(cr, X >= -20000 ? rock * ss(.02, .2, m) * .8 : 0);

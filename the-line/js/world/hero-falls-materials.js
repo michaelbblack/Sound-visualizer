@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { patch, shaderMaterial } from '../core/shared.js';
 import { tex } from '../core/assets.js';
-import { FIELD, WATER } from './hero-falls-land.js';
+import { FIELD, WATER, edgeTexture } from './hero-falls-land.js';
 
 // Light that three's sun and sky do not carry here: the translucent southern
 // skin, sunlit ground glowing up onto the soffits, and the pale north wall.
@@ -23,15 +23,27 @@ float hfLine(float x,float w){ float f=fwidth(x),e=abs(fract(x-.5)-.5); return (
 vec3 hfAir(vec3 p,vec3 V){ float mu=max(dot(V,uSunDir),0.); vec3 c=uSkyAmb*(.35+.55*lnSkyVis(p))+uSunColor*(.045+.05*mu*mu+.10*pow(mu,10.)); return mix(c,vec3(dot(c,vec3(.3,.6,.1)))*vec3(.985,1.,1.03),.8)*lnInside(p)+lnArt(p)*vec3(.16,.13,.10); }
 // spray hangs in the whole district: extra lit haze that builds up over the first few hundred metres
 vec3 hfHaze(vec3 c,vec3 p,float d){ vec3 V=(p-cameraPosition)/max(d,.01); float in_=smoothstep(56.,14.,abs(p.z)); float x=max(d-60.,0.)/mix(620.,430.,in_);
-  float k=(1.-exp(-x*x*1.6-x*.55))*(.8+.4*lnNoise(p.xy*.03+p.z*.02+uTime*.01))*uInside*(1.-.75*uNight)*smoothstep(-40.,60.,p.y); return mix(c,hfAir(p,V)*mix(vec3(.80,.79,.77),vec3(.84,.84,.84),in_),min(k*.22,.22)); }
+  float k=(1.-exp(-x*x*1.6-x*.55))*(.8+.4*lnNoise(p.xy*.03+p.z*.02+uTime*.01))*uInside*(1.-.75*uNight)*smoothstep(-40.,60.,p.y); return mix(c,hfAir(p,V)*mix(vec3(.80,.79,.77),vec3(.84,.84,.84),in_),min(k*.22,.22)*mix(1.,.35,smoothstep(.30,.75,uSunDir.y))); }
 `;
 
 const HAZE = 'gl_FragColor.rgb=hfHaze(gl_FragColor.rgb,vWP,distance(cameraPosition,vWP));';
 export { HAZE };
+// The air of the canyon is thick with light at high sun. Inside the district the eye sees through less of it, so that trunks, walls
+// and falls keep their depth; past its ends the ordinary haze takes over again. Every lnHaze call after this text goes through it.
+const CLEAR = /* glsl */`
+vec3 hfLn(vec3 c,vec3 p,float d){ float s=p.x+uOriginX-5740., k=(.30+.48*smoothstep(.30,.75,uSunDir.y))*(1.-uNight)*smoothstep(300.,170.,abs(s))*smoothstep(290.,312.,p.y)*smoothstep(410.,384.,p.y)*lnInside(p);
+  float q=d*(1.-k); return lnHaze(c,mix(cameraPosition,p,1.-k),q); }
+#define lnHaze hfLn
+`;
+// Broad penumbras from the roof slot are sampled more finely, or paving close by turns to speckle
+const SUN = /* glsl */`
+float hfSun(vec3 p,vec3 n){ float s=lnSunShadow(p,n); if(s>.01&&s<.99&&uShN>.5&&distance(p,cameraPosition)<38.&&lnEdge((uShM0*vec4(p,1.)).xyz)<.4){ float a=lnIGN(gl_FragCoord.xy); s=(s+lnSh0(p,n,a+.25)+lnSh0(p,n,a+.5)+lnSh0(p,n,a+.75))*.25; } return s; }
+#define lnSunShadow hfSun
+`;
 
 const CLAD = {
   vPars: 'attribute vec2 aUv; attribute vec4 aFx; varying vec2 vU; varying vec4 vF;', vertex: 'vU=aUv; vF=aFx;',
-  fPars: BOUNCE + /* glsl */`
+  fPars: CLEAR + BOUNCE + /* glsl */`
 varying vec2 vU; varying vec4 vF;
 vec3 hT,hB,hN,hEmit; vec2 hTilt; float hRough,hMetal;
 void hfFrame(vec3 n0){ hN=inverseTransformDirection(normalize(n0),viewMatrix); vec3 a=dFdx(vWP),b=dFdy(vWP); vec2 c=dFdx(vU),d=dFdy(vU); vec3 bp=cross(b,hN),ap=cross(hN,a);
@@ -87,11 +99,12 @@ vec3 hfRoom(vec2 id,vec2 f,vec2 s,float depth,vec3 V){
   else if(P<9.5){                             // fritted inner skin of the south wall: daylight comes through it
     float ln=hfLine(u.x/1.75,.02), big=hfLine(u.x/14.,.006), fl=hfLine(u.y/25.,.0025); float mu=max(dot(V,uSunDir),0.);
     float t=(.80+.30*lnNoise(vec2(u.x*.09,3.))+.14*lnNoise(vec2(u.x*1.9,1.)))*(1.-.30*ln)*(1.-.45*big)*(1.-.35*fl);
-    vec3 sk=uSkyAmb*.95+uSunColor*(.060+.07*mu*mu+.30*pow(mu,30.)); vec3 gl=uSunColor*vec3(1.,.78,.42)*.085*exp(-max(vWP.y-317.,0.)/9.)*smoothstep(.35,.8,lnNoise(vec2(u.x*.03,2.)))*(1.-.5*ln); hEmit+=t*vF.w*1.35*mix(sk,vec3(dot(sk,vec3(.3,.6,.1)))*vec3(1.01,1.,.97),.65)+gl+t*lnArt(vWP)*vec3(.05,.045,.04); base=vec3(.06); hRough=.3; }
-  else if(P<10.5){                            // paving: three slab sizes shuffled in 2.4 m squares, worn along the middle
-    vec2 q=u/1.5, id=floor(q), f=fract(q); float h=lnHash(id+3.); vec2 n=h<.34?vec2(2.,4.):h<.67?vec2(4.,2.):h<.86?vec2(3.,3.):vec2(1.,2.); vec2 c=f*n; float k=lnHash(floor(c)+id*7.), fw=max(fwidth(q.x),fwidth(q.y)), nr=clamp(1.2-fw*5.,0.,1.);
-    vec2 e=min(fract(c),1.-fract(c))/n*1.5; float jn=1.-smoothstep(.005,.014+fw*1.5,min(e.x,e.y)); float wear=lnFbm(u*.21+5.), spot=lnNoise(u*2.7)*lnNoise(u*.6+3.);
-    base*=mix(.93,.80+.28*k,nr)*(.80+.42*wear)*(.93+.12*lnNoise(u*19.)*nr); base=mix(base,base*vec3(1.06,.95,.84),step(.7,k)*.6*nr); base*=1.-.14*smoothstep(.34,.62,spot); base*=1.-.34*nr*jn; hRough=.42+.3*k*nr+.18*wear; hTilt=(vec2(k,lnHash(floor(c)+id*3.))-.5)*.012*nr; }
+    vec3 sk=uSkyAmb*.95+uSunColor*(.060+.07*mu*mu+.30*pow(mu,30.)); vec3 gl=uSunColor*vec3(1.,.78,.42)*.085*exp(-max(vWP.y-317.,0.)/9.)*smoothstep(.35,.8,lnNoise(vec2(u.x*.03,2.)))*(1.-.5*ln); hEmit+=t*vF.w*mix(1.35,.72,smoothstep(.35,.75,uSunDir.y))*mix(sk,vec3(dot(sk,vec3(.3,.6,.1)))*vec3(1.01,1.,.97),.65)+gl+t*lnArt(vWP)*vec3(.05,.045,.04); base=vec3(.06); hRough=.3; }
+  else if(P<10.5){                            // paving: half-metre courses with a dark band every eighth
+    float PU=u.x, PV=u.y; vec2 cc=vec2(PU,PV/.5); float row=floor(cc.y), band=step(6.5,mod(row,8.)), h=lnHash(vec2(row,3.)); cc.x=cc.x/mix(.62,1.35,h)+h*17.; if(band>.5) cc.x*=.6; float k=lnHash(vec2(floor(cc.x),row)), fw=max(fwidth(PU),fwidth(PV)), nr=clamp(1.25-fw*3.2,0.,1.);
+      vec2 e2=min(fract(cc),1.-fract(cc))*vec2(mix(.62,1.35,h),.5); float jn=(1.-smoothstep(.004,.010+fw*1.2,min(e2.x,e2.y)))*clamp(1.4-fw*14.,0.,1.);
+    float wear=lnFbm(u*.21+5.), spot=lnNoise(u*2.7)*lnNoise(u*.6+3.);
+    base*=mix(.93,.84+.22*k,nr)*(.80+.42*wear); base=mix(base,base*vec3(1.05,.95,.86),step(.7,k)*.6*nr); base*=1.-.62*band*clamp(1.6-fw*1.6,0.,1.); base*=1.-.14*smoothstep(.34,.62,spot); base*=1.-.38*jn; hRough=.68+.16*k*nr+.1*wear; hTilt=(vec2(k,lnHash(vec2(k*91.,row)))-.5)*.012*nr; }
   else {                                      // metal cassettes: every panel its own tone, gloss and tilt; folded edges, dark gaps
     vec2 w=vec2(7.3,1.05), c=u/w; float row=floor(c.y); c.x+=.5*mod(row,2.)+.12*lnHash(vec2(row,3.)); vec2 id=floor(c), f=fract(c); float split=step(.7,lnHash(id+9.)); if(split>.5){ f.x=fract(f.x*2.); id.x+=.5*step(.5,fract(c.x)); }
     float k=lnHash(id*2.), k2=lnHash(id*2.+19.), nr=clamp(1.3-fwidth(c.y)*1.8,0.,1.); vec2 e=min(f,1.-f)*w*vec2(1.-.5*split,1.); float fw=length(fwidth(u)), gap=1.-smoothstep(.018,.04+fw,min(e.x,e.y)), ret=1.-smoothstep(.05,.12+fw,min(e.x,e.y));
@@ -119,17 +132,23 @@ export function materials(field) {
   const land = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), 'falls-land', {
     uniforms: { tG: { value: T('grass_albedo', true) }, tGN: { value: T('grass_normal') }, tS: { value: T('gravel_light_albedo', true) }, tSN: { value: T('gravel_light_normal') } },
     vPars: 'attribute vec4 aFx; varying vec4 vF;', vertex: 'vF=aFx;',
-    fPars: BOUNCE + 'uniform sampler2D tG,tGN,tS,tSN; varying vec4 vF; float lWet,lPv,lRg; vec3 lUp;',
+    fPars: CLEAR + SUN + BOUNCE + `uniform sampler2D tG,tGN,tS,tSN; varying vec4 vF; float lWet,lPv,lRg; vec3 lUp;
+      // paving courses bend with the contour lines: a coordinate that is constant along every step of the ground
+      vec2 courses(float s,float z){ float a=(s-75.)/17., b=(s+96.)/26., f=35.5+1.6*sin(s*.05)+9.*exp(-a*a)+6.*exp(-b*b)+21.*smoothstep(142.,160.,s);
+        return vec2(z<f?z-(f-35.5)*clamp((z-4.)/(f-4.),0.,1.):35.5+(z-f)/(72.5+2.*sin(s*.033+1.)-f)*37., f-z); }`,
     color: /* glsl */`{ vec2 q=vWP.xz; float X=vWP.x+uOriginX, dist=distance(cameraPosition,vWP); vec2 w=vec2(X,vWP.z); float n1=lnFbm(w*.11), n2=lnFbm(w*.031+9.), n3=lnNoise(w*1.7), n4=lnFbm(w*.55+21.);
       vec3 g=mix(texture2D(tG,q*.5).rgb,texture2D(tG,q*.1).rgb,.5), s=mix(texture2D(tS,q*.8).rgb,texture2D(tS,q*.2).rgb,.4)/.29;
       // trodden earth with litter; straw and olive sward over it
       vec3 earth=mix(vec3(.130,.088,.052),vec3(.235,.165,.098),n4)*s; earth=mix(earth,vec3(.34,.25,.14),.55*smoothstep(.66,.80,lnNoise(w*7.3)*.6+lnNoise(w*vec2(15.,11.))*.4));
-      float gl=dot(g,vec3(.4,.5,.1))/.135; vec3 straw=mix(vec3(.25,.19,.095),vec3(.42,.325,.17),n4)*gl, olive=mix(vec3(.080,.082,.030),vec3(.15,.14,.058),n4)*gl;
+      float gl=dot(g,vec3(.4,.5,.1))/.135; vec3 straw=mix(vec3(.25,.19,.095),vec3(.42,.325,.17),n4)*gl, olive=mix(vec3(.066,.080,.026),vec3(.135,.150,.052),n4)*gl;
       vec3 c=mix(olive,straw,clamp(vF.w+(n1-.5)*1.3,0.,1.)); float bare=smoothstep(.50,.74,n1*.8+vF.z*.75+(n3-.5)*.22); c=mix(c,earth,bare); c*=.62+.72*n2;
-      // promenade: warm stone in three slab sizes, sanded and worn
-      vec2 u=w/1.5, id=floor(u), f=fract(u); float h=lnHash(id+3.); vec2 n=h<.34?vec2(2.,4.):h<.67?vec2(4.,2.):h<.86?vec2(3.,3.):vec2(1.,2.); vec2 cc=f*n; float k=lnHash(floor(cc)+id*7.), fw=max(fwidth(u.x),fwidth(u.y)), nr=clamp(1.2-fw*5.,0.,1.);
-      vec2 e2=min(fract(cc),1.-fract(cc))/n*1.5; float jn=1.-smoothstep(.005,.014+fw*1.5,min(e2.x,e2.y)); vec3 pv=vec3(.45,.415,.36)*mix(.93,.78+.30*k,nr)*(.68+.6*n2)*(.85+.3*n4); pv=mix(pv,pv*vec3(1.08,.93,.80),step(.7,k)*.6*nr)*(1.-.34*nr*jn);
-      float e=smoothstep(.40,.62,vF.x+(n3-.5)*.42*(1.-abs(vF.x*2.-1.))+(n4-.5)*.3*(1.-abs(vF.x*2.-1.))); pv=mix(pv,earth*1.5,.5*smoothstep(.45,.75,n4)*smoothstep(1.,.6,vF.x)); c=mix(c,pv,e); lPv=e; lRg=mix(.95,.40+.34*k*nr+.2*n4,e);
+      // promenade: courses of half-metre stone that follow the contours, a dark band with a drain slot every eighth
+      vec2 cr=courses(X-5740.,vWP.z); float PU=X, PV=cr.x; vec2 cc=vec2(PU,PV/.5); float row=floor(cc.y), band=step(6.5,mod(row,8.)), h=lnHash(vec2(row,3.)); cc.x=cc.x/mix(.62,1.35,h)+h*17.; if(band>.5) cc.x*=.6; float k=lnHash(vec2(floor(cc.x),row)), fw=max(fwidth(PU),fwidth(PV)), nr=clamp(1.25-fw*3.2,0.,1.);
+      vec2 e2=min(fract(cc),1.-fract(cc))*vec2(mix(.62,1.35,h),.5); float jn=(1.-smoothstep(.004,.010+fw*1.2,min(e2.x,e2.y)))*clamp(1.4-fw*14.,0.,1.);
+      vec3 pv=vec3(.45,.415,.36)*mix(.93,.82+.24*k,nr)*(.70+.56*n2)*(.85+.3*n4); pv=mix(pv,pv*vec3(1.05,.95,.86),step(.7,k)*.6*nr); float bnd=band*clamp(1.6-fw*1.6,0.,1.); pv=mix(pv,vec3(.155,.142,.128)*(.8+.4*k),bnd*.88);
+      float strip=smoothstep(.62+fw,.58,cr.y)*step(-.02,cr.y); pv=mix(pv,vec3(.20,.18,.155)*(.85+.3*k),strip*.8); pv*=1.-.40*jn; pv*=1.-.75*bnd*(1.-smoothstep(.018,.026+fw,abs(fract(cc.y)-.5)*.5))*clamp(1.3-fw*10.,0.,1.);
+      pv*=1.-.16*smoothstep(.45,.75,lnNoise(w*2.3)*.6+lnNoise(w*7.1)*.4);
+      float e=smoothstep(.40,.62,vF.x+(n3-.5)*.42*(1.-abs(vF.x*2.-1.))+(n4-.5)*.3*(1.-abs(vF.x*2.-1.))); pv=mix(pv,earth*1.5,.5*smoothstep(.45,.75,n4)*smoothstep(1.,.6,vF.x)); c=mix(c,pv,e); lPv=e; lRg=mix(.95,.70+.16*k*nr+.1*n4,e);
       lWet=smoothstep(.25,.8,vF.y+(n1-.5)*.7); c*=mix(1.,.36,lWet); diffuseColor.rgb=c*vColor.rgb;
       lUp=mix(mix(texture2D(tGN,q*.5).xyz,texture2D(tSN,q*.8).xyz,max(vF.z,bare)),vec3(.5,.5,1.),e*.85)*2.-1.; }`,
     rough: 'roughnessFactor=mix(lRg,.16,lWet);',
@@ -140,7 +159,7 @@ export function materials(field) {
   // Bedded, fractured stone. Wetness comes from the ground map, so only stones that stand in water shine.
   const FLD = `vec2(${FIELD.s0}.,${FIELD.z0}.)`, rock = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .95 }), 'falls-rock', {
     uniforms: { tS: { value: T('concrete_light_albedo', true) }, tSN: { value: T('gravel_light_normal') }, tF: { value: field } },
-    fPars: BOUNCE + 'uniform sampler2D tS,tSN,tF; float rW; vec3 rN;',
+    fPars: CLEAR + BOUNCE + 'uniform sampler2D tS,tSN,tF; float rW; vec3 rN;',
     color: /* glsl */`{ rN=inverseTransformDirection(normalize(vNormal),viewMatrix); vec3 a=pow(abs(rN),vec3(4.)); a/=a.x+a.y+a.z; vec3 p=vec3(vWP.x+uOriginX,vWP.yz);
       float t=dot(texture2D(tS,p.zy*.35).rgb*a.x+texture2D(tS,p.xz*.35).rgb*a.y+texture2D(tS,p.xy*.35).rgb*a.z,vec3(.8)); float bed=p.y*3.1+lnNoise(p.xz*.6)*2.2+p.x*.22, str=lnNoise(vec2(bed,p.x*.2)), fine=lnNoise(vec2(bed*5.,dot(p.xz,vec2(.7)))), n=lnFbm(p.xz*.5+p.y*.3), sp=lnNoise(p.xz*9.+p.y*7.)*lnNoise(p.xz*3.1+p.y*5.);
       vec4 F=texelFetch(tF,ivec2(clamp((vec2(p.x-5740.,p.z)-${FLD})*2.+.5,vec2(0.),vec2(${FIELD.w - 1}.,${FIELD.h - 1}.))),0); rW=clamp(F.z*1.6+(n-.5)*.5,0.,1.)*smoothstep(1.5,.2,p.y-F.x)*step(300.,p.y);
@@ -160,24 +179,27 @@ export function materials(field) {
   const water = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .1, metalness: 0 }), 'falls-water', {
     uniforms: { tW: { value: tex('water/water_normal.webp') }, ...mirror },
     vPars: 'attribute vec4 aFx; attribute vec2 aUv; varying vec4 vF; varying vec2 vU;', vertex: 'vF=aFx; vU=aUv;',
-    fPars: BOUNCE + 'uniform sampler2D tW,tMir; uniform float uMir; uniform mat4 uMirM; varying vec4 vF; varying vec2 vU; float wFoam; vec3 wN;',
+    fPars: CLEAR + BOUNCE + 'uniform sampler2D tW,tMir; uniform float uMir; uniform mat4 uMirM; varying vec4 vF; varying vec2 vU; float wFoam; vec3 wN;',
     color: /* glsl */`{ vec2 w=vec2(vWP.x+uOriginX,vWP.z), q=vF.x>.5?w*1.3:vec2(vU.x*1.5,(vU.y-uTime)*1.25); float fw=fwidth(vF.x>.5?w.x:vU.x)*6., nr=clamp(1.2-fw,0.,1.);
-      float n=lnFbm(q), m=lnNoise(q*vec2(3.7,2.1)+n*2.), f2=mix(.5,lnNoise(q*vec2(9.,4.2)+3.),nr), v=n*.5+m*.3+f2*.2; float F=clamp(vF.y,0.,1.2);
+      float n=lnFbm(q), m=lnNoise(q*vec2(3.7,2.1)+n*2.), f2=mix(.5,lnNoise(q*vec2(9.,4.2)+3.),nr), v=n*.5+m*.3+f2*.2; float F=clamp(vF.y,0.,1.2); if(vF.x>1.5){ float l=length(vU)+(n-.5)*2.2, e=vF.w<0.?abs(l+vF.w)-.5:l-vF.w; F=max(F,1.05*smoothstep(1.9,-.6,e)); }
       wFoam=smoothstep(.98-F*.86,1.22-F*.72,v+.18*F)*(.55+.45*smoothstep(.3,.7,f2)); wFoam=max(wFoam,.75*smoothstep(.55,.85,F)*(.35+.65*v)); wFoam=clamp(wFoam*step(.02,F),0.,1.);
-      float bed=lnFbm(w*.9+.15*sin(uTime*.8+w.yx*2.)); vec3 body=mix(vec3(.088,.086,.062)*(.6+.8*bed),vec3(.018,.034,.030),smoothstep(.05,.8,vF.w)); if(vF.x>1.5) body=mix(vec3(.022,.080,.092),vec3(.085,.19,.20),bed)*(.8+.3*lnNoise(w*1.7)); diffuseColor.rgb=mix(body,vec3(.74,.76,.76),wFoam); }`,
+      float bed=lnFbm(w*.9+.15*sin(uTime*.8+w.yx*2.)); vec3 body=mix(vec3(.088,.086,.062)*(.6+.8*bed),vec3(.018,.034,.030),smoothstep(.05,.8,vF.w)); if(vF.x>1.5) body=mix(vec3(.004,.012,.013),vec3(.009,.025,.025),bed); if(vF.x<.5) wFoam*=.8; diffuseColor.rgb=mix(body,vF.x<.5?vec3(.40,.43,.44):vec3(.62,.65,.65),wFoam); }`,
     rough: 'roughnessFactor=mix(.09,.8,wFoam);',
     normal: /* glsl */`{ vec2 w=vWP.xz; vec2 a,b; if(vF.x>.5){ a=texture2D(tW,w*.05+vec2(uTime*.006,uTime*.004)).xy; b=texture2D(tW,w*.2-vec2(uTime*.010,-uTime*.007)).xy; } else { float t=vU.y-uTime; a=texture2D(tW,vec2(vU.x*.16,t*.13)).xy; b=texture2D(tW,vec2(vU.x*.43+.3,t*.36)).xy; }
-      float d=distance(cameraPosition,vWP), amp=vF.x>.5?(.012+.05*vF.z)*(1.+9.*vF.y):.10+.55*vF.z; amp*=1./(1.+d*.012); vec2 k=(a+b-1.)*amp; normal=normalize(normal+mat3(viewMatrix)*vec3(k.x,0.,k.y)); wN=inverseTransformDirection(normal,viewMatrix); }`,
+      float d=distance(cameraPosition,vWP), amp=vF.x>.5?(.012+.05*vF.z)*(1.+9.*vF.y):.10+.55*vF.z; amp*=1./(1.+d*.012); vec2 k=(a+b-1.)*amp; if(vF.x>1.5){ float l=length(vU), s=1.-smoothstep(.12,.5,fwidth(l)); k+=vU/max(l,.1)*sin(l*3.1-uTime*5.2+2.*lnNoise(vU*.4))*exp(-l*.07)*.075*s; k+=(texture2D(tW,w*.33+vec2(uTime*.03,0.)).xy-.5)*.13+(texture2D(tW,w*.09-vec2(0.,uTime*.012)).xy-.5)*.12; } normal=normalize(normal+mat3(viewMatrix)*vec3(k.x,0.,k.y)); wN=inverseTransformDirection(normal,viewMatrix); }`,
     emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*RECIPROCAL_PI*hfBounce(vWP,vec3(0.,1.,0.));',
-    final: /* glsl */`{ vec3 V=normalize(vWP-cameraPosition), R=reflect(V,wN); R.y=abs(R.y)+.01; float c=max(-dot(V,wN),0.), F=vF.x>1.5?.05+.95*pow(1.-c,3.2):.02+.98*pow(1.-c,5.);
-      vec3 rf=lnEnvR(vWP,R,.30,lineSky(R)); float near=smoothstep(330.,314.,vWP.y)*smoothstep(300.,312.,vWP.y); rf=mix(rf,hfAir(vWP,R)*1.3,.45*near);
+    final: /* glsl */`{ vec3 V=normalize(vWP-cameraPosition), R=reflect(V,wN); R.y=abs(R.y)+.01; float c=max(-dot(V,wN),0.), F=vF.x>1.5?.06+.94*pow(1.-c,3.):.02+.98*pow(1.-c,5.);
+      vec3 rf=lnEnvR(vWP,R,vF.x>1.5?.15:.30,lineSky(R)); float near=smoothstep(330.,314.,vWP.y)*smoothstep(300.,312.,vWP.y); rf=mix(rf,hfAir(vWP,R)*1.3,.45*near);
       if(uMir>0.&&vF.x>.5&&abs(vWP.y-WLEV)<7.){ vec4 q=uMirM*vec4(vWP.x,2.*WLEV-vWP.y,vWP.z,1.);   // basins above the pool borrow its picture: right for anything far away
       vec2 u=q.xy/q.w+wN.xz*vec2(.55,.9); vec4 mi=texture2D(tMir,clamp(u,.002,.998)); rf=mix(rf,mi.rgb/clamp(mi.a+.15,.5,1.),uMir*smoothstep(.25,.6,mi.a)); }
+      if(vF.x>1.5) rf=mix(rf,hfAir(vWP,R)*.62+uSkyAmb*.10,.85*smoothstep(.83,.99,abs(R.x)+.022*(lnNoise(vWP.xz*vec2(.9,.35)+uTime*.2)-.5)));   // from a dish the eye looks along the canyon: its bright end lies on the water
+      if(vF.x<.5) rf*=.45;
+      if(vF.x<1.5) rf*=1./(1.+dot(rf,vec3(.3,.6,.1))*mix(.25,3.2,smoothstep(.1,1.,vWP.y-WLEV)));   // the glazed south wall must not turn the upper basins white
       rf=min(rf,vec3(3.2)); rf*=1.-.68*(1.-uMir)*near;   // without the picture the open sky would win everywhere
-      gl_FragColor.rgb=(reflectedLight.directDiffuse+reflectedLight.indirectDiffuse+totalEmissiveRadiance)*(1.-F)+rf*F*(1.-wFoam)+min(reflectedLight.directSpecular,vec3(6.)); }`.replaceAll('WLEV', WATER.toFixed(2)) + HAZE,
+      gl_FragColor.rgb=(reflectedLight.directDiffuse+reflectedLight.indirectDiffuse+totalEmissiveRadiance)*(1.-F)+rf*F*(1.-wFoam)+min(reflectedLight.directSpecular,vec3(vF.x>1.5?3.:mix(.9,.28,smoothstep(.1,1.,vWP.y-WLEV)))); }`.replaceAll('WLEV', WATER.toFixed(2)) + HAZE,
   });
 
-  const lit = /* glsl */`
+  const lit = CLEAR + /* glsl */`
     vec3 airLight(vec3 p,vec3 V){ float mu=max(dot(V,uSunDir),0.);
       vec3 c=uSkyAmb*(.35+.55*lnSkyVis(p))+uSunColor*(.045+.05*mu*mu+.10*pow(mu,10.)); return mix(c,vec3(dot(c,vec3(.3,.6,.1)))*vec3(.985,1.,1.03),.8)*lnInside(p)+lnArt(p)*vec3(.16,.13,.10); }`;
   // Falling water. uv.x across 0..1, uv.y metres fallen, aFx = width, seed, density, total drop
@@ -190,28 +212,37 @@ export function materials(field) {
         float a=lnFbm(vec2(x*1.15,r*.34)), b=lnNoise(vec2(x*5.6+a*1.6,r*.8)), c=mix(.5,lnNoise(vec2(x*19.+b,r*1.5)),clamp(1.3-fx*15.,0.,1.)), e=mix(.5,lnNoise(vec2(x*47.,r*3.2)),clamp(1.3-fx*41.,0.,1.));
         float v=a*.46+b*.27+c*.17+e*.10, th=mix(.30,.50,loose)-.16*(vF.z-.6)+.10*brief; float body=smoothstep(th-.06,th+.30,v), veil=smoothstep(th-.28,th+.12,v);
         float ed=min(vUv.x,1.-vUv.x)*2., fray=.12+.42*lnNoise(vec2(vUv.x>.5?3.:7.,r*.5+vF.y))*(.35+loose)+.35*brief; float edge=smoothstep(0.,fray,ed+(b-.5)*.16);
-        float al=edge*(veil*.34+body*.62)*vF.z; al*=smoothstep(0.,.35,d+.12)*mix(smoothstep(vF.w,vF.w*.80,d+(a-.5)*vF.w*.16),1.,step(200.,vF.w)); if(vF.w>200.) al*=.10+.90*exp(-d/95.);
-        vec3 L=airLight(vP,V)+uSunColor*lnSunTap(vP)*lnGlassSun(vP)*.05; vec3 col=L*mix(vec3(.30,.36,.41),vec3(.92,.94,.95),clamp(body*.75+.5*c*body,0.,1.))*(1.-.18*loose);
+        // the sheet tears into ropes as it falls, and the ropes into rags near the end
+        float run=clamp(d/min(vF.w,60.),0.,1.), wide=step(8.,vF.x), rope=lnNoise(vec2(x*.95+.8*lnNoise(vec2(x*.3,r*.16)),vF.y*3.+uTime*.05))*.72+a*.36, gap=mix(-.05,.54,smoothstep(.02,.85,run)); body*=smoothstep(gap,gap+.20,rope); veil*=mix(1.,smoothstep(gap-.10,gap+.22,rope),.82);
+        float rag=smoothstep(.55,1.,run)*step(vF.w,200.); body*=1.-rag*smoothstep(.62,.30,b*.55+a*.6); veil*=1.-.45*rag;
+        float al=edge*(veil*.26+body*.66)*vF.z; al*=smoothstep(0.,.35,d+.12)*mix(smoothstep(vF.w,vF.w*.80,d+(a-.5)*vF.w*.16),1.,step(200.,vF.w)); if(vF.w>200.) al*=.10+.90*exp(-d/95.);
+        vec3 L=airLight(vP,V)+uSunColor*lnSunTap(vP)*lnGlassSun(vP)*.05; L*=1./(1.+.55*dot(L,vec3(.3,.6,.1))); float th2=clamp(body*(.25+.55*c+.45*b),0.,1.); vec3 col=L*mix(vec3(.28,.32,.35),vec3(.90,.91,.90),th2*th2*.55+th2*.45)*(1.-.14*loose);
         gl_FragColor=vec4(lnHaze(col,vP,dist),clamp(al,0.,.97)); }` });
 
   /*
    * Grass that follows the visitor. Each clump owns a cell of a square that wraps round the camera; its height and
    * whether it grows come from the ground map, so nothing is stored per plant. uR = half-width of the square.
    */
-  const grass = (R, tall) => { const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .85, side: THREE.DoubleSide }); return patch(m, 'falls-grass', {
-    uniforms: { tF: { value: field }, uR: { value: R }, uTall: { value: tall } },
-    vPars: /* glsl */`attribute vec4 aCell; uniform highp sampler2D tF; uniform float uR,uTall,uTime,uOriginX; uniform vec3 uWind; varying vec4 vG; varying vec3 vGN;
+  const edge = edgeTexture(), grass = (R, tall, mound) => { const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .85, side: THREE.DoubleSide }); return patch(m, mound ? 'falls-mound' : 'falls-grass', {
+    uniforms: { tF: { value: field }, tE: { value: edge }, uR: { value: R }, uTall: { value: tall } },
+    vPars: (mound ? '#define MOUND\n' : '') + /* glsl */`attribute vec4 aCell; uniform highp sampler2D tF,tE; uniform float uR,uTall,uTime,uOriginX; uniform vec3 uWind; varying vec4 vG; varying vec3 vGN;
       float gh(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
       float gn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(gh(i),gh(i+vec2(1.,0.)),f.x),mix(gh(i+vec2(0.,1.)),gh(i+vec2(1.,1.)),f.x),f.y); }
       vec4 gf(vec2 g){ vec2 q=clamp((g-${FLD})*2.,vec2(0.),vec2(${FIELD.w - 2}.,${FIELD.h - 2}.)); ivec2 i=ivec2(floor(q)); vec2 f=fract(q); return mix(mix(texelFetch(tF,i,0),texelFetch(tF,i+ivec2(1,0),0),f.x),mix(texelFetch(tF,i+ivec2(0,1),0),texelFetch(tF,i+ivec2(1,1),0),f.x),f.y)*vec4(0.,1.,1.,1.)+vec4(texelFetch(tF,ivec2(floor(q+.5)),0).x,0.,0.,0.); }`,
-    vertex: /* glsl */`{ vec2 S=vec2(cameraPosition.x+uOriginX-5740.,cameraPosition.z), g=aCell.xy*2.*uR; g=S+mod(g-S+uR,2.*uR)-uR; vec4 F=gf(g); float r=distance(g,S);
+    vertex: /* glsl */`{ vec2 S=vec2(cameraPosition.x+uOriginX-5740.,cameraPosition.z), H=vec2(uR,min(uR,19.5)), O=vec2(S.x,clamp(S.y,37.+min(uR,19.),75.-min(uR,19.))), g=aCell.xy*2.*H; g=O+mod(g-O+H,2.*H)-H;   // the planted steps lie between z = 37 and 75
+       vec4 F=gf(g); float r=distance(g,S);
       float n=gn(g*.16+7.), n2=gn(g*.55+31.), in_=step(-209.5,g.x)*step(g.x,209.5)*step(15.,g.y)*step(g.y,96.4);
-      float on=in_*step(aCell.z,F.y*(.16+1.25*smoothstep(.25,.75,n*.65+n2*.35)))*step(300.,F.x); float sz=on*(1.-smoothstep(uR*.72,uR*.99,r+aCell.w*4.))*uTall*(.30+.95*n*n+.35*aCell.w)*(.55+.45*F.y);
+      float on=in_*step(aCell.z,F.y*(.60+.9*smoothstep(.25,.75,n*.65+n2*.35)))*step(300.,F.x); float sz=on*(1.-smoothstep(uR*.72,uR*.99,r+aCell.w*4.))*uTall*(.30+.95*n*n+.35*aCell.w)*(.55+.45*F.y);
+      #ifdef MOUND   // cushions along the front of each step, higher drifts behind; one kind of plant to a drift
+      float be=texelFetch(tE,ivec2(clamp(floor((g-${FLD})*2.+.5),vec2(0.),vec2(840.,167.))),0).x, kd=gn(g*.10+51.); on=in_*step(be,90.)*step(300.,F.x)*step(aCell.z,be<1.1?1.:1.8*smoothstep(.30,.52,n)+.2);
+      sz=on*(1.-smoothstep(uR*.80,uR*.99,r+aCell.w*4.))*(be<1.1?.62+.34*aCell.w:mix(.6,1.5,smoothstep(.45,.72,n2))*(.7+.6*aCell.w)); n2=kd;
+      #endif
       float a=aCell.w*6.283, c=cos(a), s=sin(a); vec3 p=vec3(c*position.x+s*position.z,position.y,c*position.z-s*position.x)*vec3(max(sz,.35*on),sz,max(sz,.35*on));
       float sp=clamp(length(uWind.xz)/20.,0.,1.6)*.5, gu=sin(uTime*1.6+g.x*.31+g.y*.23)+.5*sin(uTime*3.1+g.x*.9); p.xz+=normalize(uWind.xz+1e-4)*uv.y*uv.y*sz*(.05+.22*sp)*(gu*.5+.6);
       transformed=on>0.?vec3(g.x+5740.-uOriginX,F.x-.05,g.y)+p:vec3(0.,-1e4,0.); vG=vec4(uv.x,uv.y,clamp(F.w+(n-.5)*.9,0.,1.),n2); vGN=normalize(vec3(c*normal.x+s*normal.z,1.,c*normal.z-s*normal.x)); }`,
-    fPars: BOUNCE + 'varying vec4 vG; varying vec3 vGN;',
-    color: /* glsl */`{ vec3 c=mix(vec3(.13,.135,.040),vec3(.50,.385,.195),smoothstep(.05,.62,vG.z+(vG.x-.5)*.6)); c=mix(c,vec3(.55,.45,.26),step(.88,vG.x)*.7); c*=mix(.42,1.35,smoothstep(0.,.8,vG.y))*(.8+.4*vG.w); diffuseColor.rgb=c; }`,
+    fPars: CLEAR + BOUNCE + 'varying vec4 vG; varying vec3 vGN;',
+    color: mound ? /* glsl */`{ float k=vG.w; vec3 lo=k<.38?vec3(.060,.082,.030):k<.52?vec3(.115,.125,.082):k<.64?vec3(.045,.066,.028):vec3(.105,.105,.036), fl=k<.38?vec3(.62,.56,.48):k<.52?vec3(.30,.20,.36):k<.64?vec3(.55,.24,.20):vec3(.60,.43,.14);
+      vec3 c=lo*(.95+1.5*vG.x); c=mix(c,fl,step(.8,vG.x)*step(.35,fract(vG.z*7.3))); c*=mix(.22,1.25,smoothstep(.05,.9,vG.y)); diffuseColor.rgb=c; }` : /* glsl */`{ vec3 c=mix(vec3(.13,.135,.040),vec3(.50,.385,.195),smoothstep(.05,.62,vG.z+(vG.x-.5)*.6)); c=mix(c,vec3(.55,.45,.26),step(.88,vG.x)*.7); c*=mix(.42,1.35,smoothstep(0.,.8,vG.y))*(.8+.4*vG.w); diffuseColor.rgb=c; }`,
     normal: 'normal=normalize(mat3(viewMatrix)*vGN);',
     emissive: 'totalEmissiveRadiance+=diffuseColor.rgb*RECIPROCAL_PI*hfBounce(vWP,normalize(vGN+vec3(0.,0.,.75)))*(1.+1.5*smoothstep(46.,74.,vWP.z)*vec3(1.12,.96,.70));',
     final: '{ vec3 V=normalize(vWP-cameraPosition); gl_FragColor.rgb+=diffuseColor.rgb*vec3(1.2,1.1,.6)*directLight.color*(.10+.55*pow(max(dot(V,uSunDir),0.),3.))*RECIPROCAL_PI*vG.y; }' + HAZE,
@@ -235,6 +266,6 @@ export function materials(field) {
 /** Greenery's leaf material with this district's bounce light added. */
 export function leafLight(src) {
   const m = src.clone(), base = src.onBeforeCompile;
-  m.onBeforeCompile = (sh, r) => { base.call(src, sh, r); sh.fragmentShader = sh.fragmentShader.replace('#include <fog_pars_fragment>', '#include <fog_pars_fragment>\n' + BOUNCE).replace('#include <fog_fragment>', 'gl_FragColor.rgb+=diffuseColor.rgb*RECIPROCAL_PI*hfBounce(vWP,vec3(.0,.35,.35))*1.2;\n#include <fog_fragment>\ngl_FragColor.rgb=hfHaze(gl_FragColor.rgb,vWP,distance(cameraPosition,vWP));'); };
+  m.onBeforeCompile = (sh, r) => { base.call(src, sh, r); sh.fragmentShader = sh.fragmentShader.replace('#include <fog_pars_fragment>', '#include <fog_pars_fragment>\n' + CLEAR + BOUNCE).replace('#include <fog_fragment>', 'gl_FragColor.rgb+=diffuseColor.rgb*RECIPROCAL_PI*hfBounce(vWP,vec3(.0,.35,.35))*1.2;\n#include <fog_fragment>\ngl_FragColor.rgb=hfHaze(gl_FragColor.rgb,vWP,distance(cameraPosition,vWP));'); };
   m.customProgramCacheKey = () => 'ln:falls-leaf:' + src.customProgramCacheKey(); return m;
 }

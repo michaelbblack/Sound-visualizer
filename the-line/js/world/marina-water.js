@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { patch, shaderMaterial } from '../core/shared.js';
 import { waterNormal } from '../materials.js';
 import { WATER_Y } from '../config.js';
+import { HALL_HAZE } from './marina-kit.js';
 
 /** The outer basin in front of the portal: open water between the quays, absolute X. */
 export const BASIN = { x0: -1000, x1: -112, z: 320 };
@@ -12,12 +13,14 @@ export const BASIN = { x0: -1000, x1: -112, z: 320 };
  * Haze for things outside the portal seen from inside it: thin desert air first, then only the
  * canyon air between the eye and the portal. Put it last in fPars of a patched material.
  */
-export const PORTAL_HAZE = /* glsl */`
+export const PORTAL_HAZE = HALL_HAZE + /* glsl */`
+  vec3 mwAir(vec3 col, vec3 wp, float dist){ return lnHaze(col,wp,dist); }
+  #undef lnHaze
   vec3 mwHaze(vec3 col, vec3 wp, float dist){
-    float Xw=wp.x+uOriginX, Xc=cameraPosition.x+uOriginX; if(uInside<.001||Xw>-72.||Xc<-70.) return lnHaze(col,wp,dist);
+    float Xw=wp.x+uOriginX, Xc=cameraPosition.x+uOriginX; if(uInside<.001||Xw>-72.||Xc<-70.) return mwAir(col,wp,dist);
     float t=dist*(Xc+70.)/(Xc-Xw); vec3 V=(wp-cameraPosition)/dist; float my=max(mix(cameraPosition.y,wp.y,.5),0.);
     vec3 outC=mix(lineSky(normalize(vec3(V.x,max(V.y,.015),V.z))),uSkyAmb,.2); col=mix(col,outC,(1.-exp(-(dist-t)*exp(-my/1500.)/16000.))*(1.-uDust)+uDust*(1.-exp(-(dist-t)/900.)));
-    return lnHaze(col,cameraPosition+V*t,t*.55); }
+    return mwAir(col,cameraPosition+V*t,t*.55); }
   #define lnHaze mwHaze
 `;
 
@@ -49,8 +52,10 @@ const mat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .
       vec3 V=normalize(cameraPosition-vWP); float facing=max(dot(mwN,V),0.);
       diffuseColor.rgb=mix(vec3(.004,.030,.052),vec3(.002,.014,.032),facing); diffuseColor.rgb=mix(vec3(.006,.044,.070),diffuseColor.rgb,out1);
       // glitter: the share of wave facets that turn the sun to the eye, broken into sparks where they are a pixel wide
-      vec3 H=normalize(uSunDir+V); vec2 sl=H.xz/max(H.y,.05)+n*.8; float D=exp(-dot(sl,sl)/.05)/.157, spk=lnHash(floor(p/max(.35,d*.0012))+floor(t*5.)); 
-      mwSp=D*(.02+.98*pow(1.-max(dot(H,V),0.),5.))/(4.*max(V.y,.08))*(.35+7.*smoothstep(.90,1.,spk))*lnSunFar(vWP)*step(0.,uSunDir.y);
+      vec3 H=normalize(uSunDir+V); vec2 sl=H.xz/max(H.y,.05)+n*.8; float D=exp(-dot(sl,sl)/.05)/.157, gc=exp2(floor(log2(max(.05,d*.0045)))); vec2 gp=p/gc+n*3., gi=floor(gp); float spk=lnHash(gi+floor(t*5.));
+      vec2 gq=gp-gi-.5-.22*vec2(lnHash(gi+3.7)*2.-1.,lnHash(gi+9.1)*2.-1.); float dotR=smoothstep(.30,.10,length(gq));   // round sparks a few pixels wide at any distance
+      
+      mwSp=D*(.02+.98*pow(clamp(1.-dot(H,V),0.,1.),5.))/(4.*max(V.y,.08))*(.45+13.*smoothstep(.90,1.,spk)*dotR)*lnSunFar(vWP)*step(0.,uSunDir.y);
       // sunlit shallows by the embankments
       float edge=smoothstep(4.,0.,60.-abs(vWP.z))*step(p.x,-1000.); diffuseColor.rgb+=edge*vec3(.03,.06,.055); }`,
   rough: 'roughnessFactor=mix(.07,.24,mwFar); metalnessFactor=0.;',
@@ -75,7 +80,13 @@ export function createWater(ctx, extents, keep = []) {
   const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }); rt.depthTexture = new THREE.DepthTexture(4, 4, THREE.FloatType); R.tMir.value = rt.texture;
   const cam = new THREE.PerspectiveCamera(), src = new THREE.PerspectiveCamera(); src.rotation.order = 'YXZ';
   const size = new THREE.Vector2(), look = new THREE.Vector3(), up = new THREE.Vector3(), pos = new THREE.Vector3(), plane = new THREE.Plane(), N = new THREE.Vector3(), q = new THREE.Vector4(), cl = new THREE.Vector4(), hidden = [], bias = new THREE.Matrix4().set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1);
-  let n = 0, warm = false;
+  let warm = false;
+  /** Things nobody would miss in rippled water: glass, leaves on the walls, small fittings, minor parts of further bays. */
+  const verdict = new WeakMap();
+  function trifling(o, lod) {
+    let v = verdict.get(o); if (v !== undefined) return v; const g = o.geometry, m = o.material, n = (g.index ? g.index.count : g.attributes.position?.count || 0) / 3 * (o.isInstancedMesh ? o.count : 1);
+    v = !!(m.transparent || g.userData.small || m.alphaTest > 0 && lod || n < (lod ? 1200 : 250) || /green-skin|green-imp/.test(m.customProgramCacheKey?.() || '')); verdict.set(o, v); return v;
+  }
   function mirror() {
     const p = ctx.player, C = ctx.camera, r = ctx.renderer;
     src.position.set(p.X - ctx.originX, p.y + p.eye, p.z); src.rotation.set(p.pitch, -p.yaw - Math.PI / 2, 0); src.updateMatrixWorld();
@@ -93,18 +104,22 @@ export function createWater(ctx, extents, keep = []) {
     if (rev) { const k = 1 / s; e[2] = -k * cl.x; e[6] = -k * cl.y; e[10] = -1 - k * cl.z; e[14] = -k * cl.w; }
     else { const k = 2 / s; e[2] = k * cl.x; e[6] = k * cl.y; e[10] = k * cl.z + 1; e[14] = k * cl.w; }
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-    r.getDrawingBufferSize(size); const k = ctx.q.name === 'high' ? .5 : .36, w = Math.max(8, Math.round(size.x * k)), h = Math.max(8, Math.round(size.y * k)); if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
-    hidden.length = 0; const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } }; hide(group); hide(wakes); if (ctx.sky.dome) hide(ctx.sky.dome); for (const o of ctx.scene.children) if (o.isInstancedMesh && !keep.includes(o)) hide(o); for (const [, c] of ctx.chunks.live) { if (c.lod > 1) hide(c.group); else for (const o of c.group.children) if (o.material.alphaTest > 0 && c.lod || o.material.transparent || o.geometry.userData.small) hide(o); }
+    r.getDrawingBufferSize(size); const k = ctx.q.name === 'high' ? .5 : .32, w = Math.max(8, Math.round(size.x * k)), h = Math.max(8, Math.round(size.y * k)); if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
+    hidden.length = 0; const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } }; hide(group); hide(wakes); const land = ctx.scene.getObjectByName('exterior'); if (land) hide(land);   // the low far shore is lost in the ripples anyway
+     if (ctx.sky.dome) hide(ctx.sky.dome); for (const o of ctx.scene.children) if (o.isInstancedMesh && !keep.includes(o)) hide(o); for (const [, c] of ctx.chunks.live) { if (c.lod > 1) hide(c.group); else for (const o of c.group.children) if (o.visible && trifling(o, c.lod)) hide(o); }
     const oldT = r.getRenderTarget(), auto = r.shadowMap.autoUpdate, need = r.shadowMap.needsUpdate, xr = r.info.autoReset; r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = false;
     const ca = r.getClearAlpha(); r.setClearAlpha(0);
     r.setRenderTarget(rt); r.clear(); r.render(ctx.scene, cam); r.setRenderTarget(oldT); r.setClearAlpha(ca); r.shadowMap.autoUpdate = auto; r.shadowMap.needsUpdate = need; r.info.autoReset = xr;
     for (const o of hidden) o.visible = true; return true;
   }
+  // On medium the reflection is redrawn every second frame, on the frames when the near shadow map is not
+  let mapDrawn = false, idle = 0; const sh = ctx.shadows, was = sh?.update; if (was) sh.update = (...a) => { was(...a); mapDrawn = sh.lights[0].shadow.needsUpdate; };
+  const due = () => { if (ctx.shot || ctx.q.name === 'high' || ++idle > 2 || mapDrawn && idle > 1) { idle = 0; return true; } return false; };
   return {
     group, wakes, material: mat, target: rt,
     update(near) {
       group.position.set(ctx.rx(0), WATER_Y, 0);
-      const on = near && ctx.q.name !== 'low' && ctx.chunks.root.visible; if (on && (ctx.shot || n++ % (ctx.q.name === 'high' ? 1 : 2) === 0)) R.uMirOn.value = mirror() ? 1 : 0; else if (!on) R.uMirOn.value = 0;
+      const on = near && ctx.q.name !== 'low' && ctx.chunks.root.visible; if (on && due()) R.uMirOn.value = mirror() ? 1 : 0; else if (!on) R.uMirOn.value = 0;
     },
   };
 }
@@ -116,7 +131,7 @@ export function wake(len, width, beam) {
     vertexShader: 'uniform vec3 uD; varying vec2 vQ; varying vec3 vWP; void main(){ vQ=vec2((.5-position.x)*uD.x,position.z*2.*uD.y); vec4 w=modelMatrix*vec4((position.x-.5)*uD.x,0.,position.z*2.*uD.y,1.); vWP=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
     fragmentShader: /* glsl */`varying vec2 vQ; varying vec3 vWP; uniform vec3 uD; uniform float uS;
       void main(){ float s=vQ.x, z=abs(vQ.y); vec2 p=vWP.xz+vec2(uOriginX,0.); float n=lnFbm(p*vec2(.7,.9)/max(.35,uD.z*.12)), n2=lnFbm(p*1.7+3.);
-        float arm=uD.z*.9+s*.19, w=.25+uD.z*.10+s*.025; float a=exp(-pow((z-arm)/w,2.))*smoothstep(0.,uD.z*2.,s)*exp(-s/uD.x*2.6);
+        float arm=uD.z*.9+s*.19, w=.25+uD.z*.10+s*.025; float k=(z-arm)/w; float a=exp(-k*k)*smoothstep(0.,uD.z*2.,s)*exp(-s/uD.x*2.6);
         float core=smoothstep(uD.z*(1.+s*.004),uD.z*.2,z)*smoothstep(uD.x*.14,uD.x*.24,s)*exp(-s/uD.x*1.8)*.9;
         float f=(a*.8*smoothstep(.30,.62,n)+core*smoothstep(.34,.66,n2))*uS*smoothstep(uD.x,uD.x*.8,s);
         vec3 c=(uSkyAmb*lnSkyVis(vWP)*.75+uSunColor*max(uSunDir.y,0.)*.16*mix(1.,.15,lnInside(vWP))+lnArt(vWP)*vec3(.08,.06,.04)); gl_FragColor=vec4(lnHaze(c,vWP,distance(cameraPosition,vWP)),clamp(f,0.,.85)); }` });

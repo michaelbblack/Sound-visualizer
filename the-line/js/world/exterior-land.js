@@ -1,11 +1,19 @@
 // Desert, sea, scrub and stones: meshes that follow the camera.
 import * as THREE from 'three';
-import { outdoor } from './exterior-ground.js';
-import { SEA_Y, geoTable, fbm, lagoonDistance, shoreDistance } from './exterior-geo.js';
+import { outdoor, G as shared } from './exterior-ground.js';
+import { SEA_Y, geoTable, fbm, noise, lagoonDistance, shoreDistance, channels, cragFoot } from './exterior-geo.js';
 import { rng } from '../core/rng.js';
 
-// shade roofs with people about them: [X, z, bearing of the path]
-export const CAMPS = [[92905, 440, .15], [92420, 300, .1], [93800, -330, .1], [4760, 640, .5], [5400, 330, 0], [8300, 420, .2], [420, -690, .3], [-560, -640, .1], [9080, -190, .05], [61000, 330, 0], [120100, -340, 0]];
+// shade roofs with people about them: [X, z, bearing of the roof, bearing of the path if it differs]
+export const CAMPS = [[93020, 330, .15], [92420, 300, .1], [93800, -330, .1], [4742, 670, .5, -.93], [5400, 330, 0], [8300, 420, .2], [420, -690, .3], [-590, -688, .1], [9080, -190, .05], [61000, 330, 0], [120100, -340, 0]];
+
+const bend = l => 2.2 * Math.sin(l / 17);            // the swing of a path; the same as pathBend in exterior-ground.js
+// is a point on the floor of a shade roof or on its path?
+function kept(x, z) {
+  for (const [X, Z, , b0] of CAMPS) { const dx = x - X, dz = z - Z, d2 = dx * dx + dz * dz; if (d2 > 14400) continue; if (d2 < 200) return true;
+    const b = b0 ?? CAMPS.find(c => c[0] === X)[2], c = Math.cos(b), s = Math.sin(b), l = dx * c + dz * s; if (Math.abs(dz * c - dx * s - bend(l)) < 2.6) return true; }
+  return false;
+}
 
 const RINGS = 12;                      // clip-map: cells of 1, 2, 4 ... 2048 m
 
@@ -85,24 +93,21 @@ export function createLand(ctx) {
   // Desert scrub and stones, scattered by hash on a grid of cells around the camera. The list of cells that carry
   // something is made here, with the same hash as the shaders, so that empty cells cost nothing.
   const mul = Math.imul, h2 = (x, y, key) => { let h = (mul(x, 374761393) + mul(y, 668265263) + key) | 0; h = mul(h ^ (h >>> 13), 1274126177); h ^= h >>> 15; return h >>> 0; };
-  const gh = (x, y) => { let h = (mul(x, 374761393) + mul(y, 668265263)) | 0; h = mul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h & 0xffffff) / 16777215; };
-  const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let f = x - i, g = y - j; f = f * f * f * (f * (f * 6 - 15) + 10); g = g * g * g * (g * (g * 6 - 15) + 10);
-    const a = gh(i, j), b = gh(i + 1, j), c = gh(i, j + 1), d = gh(i + 1, j + 1); return (a + (b - a) * f) * (1 - g) + (c + (d - c) * f) * g; };
   const granite = X => geoTable.image.data[(256 + Math.max(0, Math.min(255, Math.round(X / 1000 + 40)))) * 4], sand = X => geoTable.image.data[Math.max(0, Math.min(255, Math.round(X / 1000 + 40))) * 4 + 3];
   const scatters = [];
-  // alive(r, X, z, clump) decides which cells are used; the shader's `body` sets the size k
+  // size(r, X, z) gives the size of what stands in a cell, 0 for nothing; the shader's `body` may trim it
   const scatter = (geo, side, cell, key, max, alive, body, tint, extra = {}, share = null) => {
     const g = new THREE.InstancedBufferGeometry(); g.index = geo.index; for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]);
-    const at = share ? share.at : new THREE.InstancedBufferAttribute(new Float32Array(max * 2), 2); at.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aCell', at); g.instanceCount = 0;
+    const at = share ? share.at : new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3); at.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aCell', at); g.instanceCount = 0;
     const uBase = share ? share.uBase : { value: new THREE.Vector2(1e9, 0) };
     const m = new THREE.Mesh(g, outdoor({
       ground: true, ...extra, uniforms: { uBase },
-      vertexShader: /* glsl */`attribute vec2 aCell; attribute float aTone; varying vec3 vP,vN; varying float vT,vR; varying vec2 vQ; uniform vec3 uSunDir; uniform vec2 uBase;
+      vertexShader: /* glsl */`attribute vec3 aCell; attribute float aTone; varying vec3 vP,vN; varying float vT,vR; varying vec2 vQ; uniform vec3 uSunDir; uniform vec2 uBase;
         uvec2 h2(ivec2 p){ uint h=uint(p.x)*374761393u+uint(p.y)*668265263u+${key}u; h=(h^(h>>13))*1274126177u; h^=h>>15; return uvec2(h,h*2246822519u); }
-        void main(){ const float C=${cell.toFixed(1)}; ivec2 id=ivec2(uBase+aCell); uvec2 h=h2(id);
+        void main(){ const float C=${cell.toFixed(1)}; ivec2 id=ivec2(uBase+aCell.xy); uvec2 h=h2(id);
           vec4 r=vec4(h.x&255u,(h.x>>8)&255u,(h.x>>16)&255u,(h.y>>12)&255u)/255.;
           vec2 a=(vec2(id)+.12+.76*r.xy)*C; vec2 p=a-vec2(uOriginX,0.); vec4 g=ground(p); float az=abs(a.y);
-          float far=length(p-cameraPosition.xz)/(C*${side / 2}.), k=1.;
+          float far=length(p-cameraPosition.xz)/(C*${side / 2}.), k=aCell.z;
           ${body}
           k*=smoothstep(1.,.85,far)*step(${(SEA_Y + 1.6).toFixed(1)},g.x);
           float an=r.x*6.2831+r.y*40.; mat2 rot=mat2(cos(an),sin(an),-sin(an),cos(an)); vec3 v=position; 
@@ -125,61 +130,82 @@ export function createLand(ctx) {
     S.uBase.value.set(bx, bz); const R = side / 2, a = at.array; let n = 0;
     for (let j = -R; j < R; j++) for (let i = -R; i < R; i++) {
       if (i * i + j * j > R * R || n >= S.max) continue; const h = h2(bx + i, bz + j, key), r0 = (h & 255) / 255, r1 = (h >>> 8 & 255) / 255, r2 = (h >>> 16 & 255) / 255, r3 = (mul(h, 2246822519) >>> 12 & 255) / 255;
-      const x = (bx + i + .12 + .76 * r0) * C, y = (bz + j + .12 + .76 * r1) * C, az = Math.abs(y); if (az < 105 || Math.abs(az - 124) < 11 && x > -80 || !S.alive(r2, r3, x, y, az)) continue;
-      a[n * 2] = i; a[n * 2 + 1] = j; n++;
+      const x = (bx + i + .12 + .76 * r0) * C, y = (bz + j + .12 + .76 * r1) * C, az = Math.abs(y); if (az < 105 || Math.abs(az - 124) < 11 && x > -80) continue;
+      const k = S.alive(r2, r3, x, y, az); if (!k || kept(x, y)) continue; a[n * 3] = i; a[n * 3 + 1] = j; a[n * 3 + 2] = k; n++;
     }
-    S.n = S.g.instanceCount = n; at.clearUpdateRanges(); at.addUpdateRange(0, n * 2); at.needsUpdate = true;
+    S.n = S.g.instanceCount = n; at.clearUpdateRanges(); at.addUpdateRange(0, n * 3); at.needsUpdate = true;
   }
-  const shadeBy = bump => /* glsl */`vec3 N=normalize((gl_FrontFacing?vN:-vN)${bump}); float sh=wallSun(vP)*groundVis(vP.xz);
-    vec3 E=uSunColor*PI1*sh*(max(dot(N,uSunDir),0.)*.8+.12)+uSunColor*PI1*.5*wallGlare(vP)*max(dot(N,uSunDir*vec3(1.,1.,-1.)),0.)+uSkyAmb*(.6+.4*N.y)*mix(.35,1.,vT);
+  const shadeBy = bump => /* glsl */`vec3 N=normalize((gl_FrontFacing?vN:-vN)${bump}); float pth, hill=groundVis(vP.xz), sh=wallSun(vP)*hill;
+    vec3 E=uSunColor*PI1*sh*(max(dot(N,uSunDir),0.)*.8+.12)+uSunColor*PI1*.5*mix(.22,1.,hill)*wallGlare(vP)*max(dot(N,uSunDir*vec3(1.,1.,-1.)),0.)+(uSkyAmb*(.72+.38*N.y)*(1.+.7*uNight)+uSunColor*vec3(.030,.022,.015)*smoothstep(0.,.14,uSunDir.y)*(1.-.6*N.y))*mix(.45,1.,vT)+campLight(vP,pth)*.8*(.7-.3*N.y);
     gl_FragColor=vec4(outdoorHaze(alb*mix(.45,1.,vT)*E,vP),1.);`, lit = shadeBy(''), rough = shadeBy('+rn*.9');
   // foliage: leaf-sized light and dark, and a ragged edge where the shell turns away from the eye
-  const leafy = k => `float lk=${k.toFixed(1)}, le=gNoise((vP.xz+vP.y*vec2(.7,1.3))*lk)*.6+gNoise((vP.zx-vP.y*vec2(1.1,.6))*lk*2.3)*.4; le=mix(le,.5,smoothstep(.7,2.4,length(fwidth(vP))*lk));
+  const leafy = k => `float lk=${k.toFixed(1)}, le=gNoise((vP.xz+vP.y*vec2(.7,1.3))*lk)*.6+gNoise((vP.zx-vP.y*vec2(1.1,.6))*lk*2.3)*.4; float fw=length(fwidth(vP))*lk; le=mix(le,.5,smoothstep(.7,2.4,fw)); if(fw<.14) le=mix(le,gNoise((vP.xz*1.3-vP.y*vec2(.9,1.7))*lk*7.),.5*smoothstep(.14,.05,fw));
     if(abs(dot(normalize(vN),normalize(cameraPosition-vP)))<.75*le-.12) discard; alb*=.35+1.3*le;`;
-  const bush = scatter(bushGeometry(), 26, 9, 11, 400, (r, w, x, z, az) => r > (az < 400 ? .74 : .40) && noise(x / 70, z / 70) * .75 + r * .5 > .52, 'k=(.35+1.0*r.w*r.w)*mix(1.,.45,g.w)*mix(.75,1.,smoothstep(300.,480.,az));',
+  // scrub follows the water: thick along the banks of the braids, sparse between them
+  const bushK = 'k*=mix(1.,.45,g.w);', bush = scatter(bushGeometry(), 26, 9, 11, 400, (r, w, x, z, az) => { const base = noise(x / 70, z / 70) * .75 + r * .5; if (base < .52 || az < 150) return 0; const c = channels(x, z); return base + .27 * c[2] - .12 * c[0] > .79 ? (.28 + 1.25 * w * w * w) * (1 + .35 * c[2]) : 0; }, bushK,
     'vec3 alb=mix(vec3(.21,.18,.11),vec3(.13,.14,.075),vR)*(.8+.5*vT);' + lit); bush.m.material.side = THREE.DoubleSide;
   const shade = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2); shade.setAttribute('aTone', new THREE.Float32BufferAttribute([1, 1, 1, 1], 1));
-  const bushShade = scatter(shade, 26, 9, 11, 0, null, 'k=(.35+1.0*r.w*r.w)*mix(1.,.45,g.w)*mix(.75,1.,smoothstep(300.,480.,az));', 'float a=smoothstep(1.,.25,length(vQ)); a*=.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a);', { defines: { SHADOW: 1 }, transparent: true, depthWrite: false }, bush);
+  const bushShade = scatter(shade, 26, 9, 11, 0, null, bushK, 'float a=smoothstep(1.,.25,length(vQ)); a*=.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a);', { defines: { SHADOW: 1 }, transparent: true, depthWrite: false }, bush);
   bushShade.m.renderOrder = 21; bushShade.m.material.side = THREE.DoubleSide;
   const chip = k => `vec3 rn=vec3(0.); float rt=0., rp=length(fwidth(vP))*.7; if(rp<.4) rockFace(vP*${k.toFixed(1)},normalize(vN),max(rp*${k.toFixed(1)},.01),rn,rt); alb*=clamp(1.+rt*1.1,.35,1.9);`;
-  scatter(stoneGeometry(1), 40, 7, 977, 420, (r, w, x, z, az) => r > (az < 420 ? .93 : granite(x) > .5 ? .5 : .72) && w > .25, 'k=(.10+.32*pow(r.w,5.)+g.w*1.5*pow(r.w,7.));', 'vec3 alb=mix(vec3(.30,.215,.16),vec3(.42,.35,.27),vR);' + chip(9) + rough);
-  // farther out: shrubs as dark dots with a hash shared with the painted ones (shadeGround), and boulders under the crags
+  const wash = c => Math.max(c[0], c[1] * .8), stony = 'vec3 alb=mix(vec3(.150,.105,.078),vec3(.30,.232,.168),vR*vR);';
+  // cobbles in the beds, close to the visitor only
+  scatter(stoneGeometry(0), 44, 2.2, 6151, 950, (r, w, x, z, az) => { if (az < 142 || r < .3) return 0; const c = channels(x, z), f = cragFoot(x, z); return r > .97 - .62 * wash(c) - .4 * smooth(-90, 20, f) ? .04 + .20 * w * w * w : 0; }, '', stony + lit);
+  scatter(stoneGeometry(1), 40, 7, 977, 420, (r, w, x, z, az) => { if (r < .3) return 0; const c = channels(x, z), f = cragFoot(x, z); return r > .95 - .40 * wash(c) - .35 * smooth(-120, 20, f) ? .10 + .62 * w ** 4 : 0; }, '', stony + chip(9) + rough);
+  // farther out: shrubs as dark dots with a hash shared with the painted ones (shadeGround), and boulders in trains below the crags, thinning away from them
   const D = { low: 80, medium: 112 }[ctx.q.name] || 128;
-  scatter(tuftGeometry(), D, 14, 37, 6500, (r, w, x, z, az) => az > 200 && noise(x / 90, z / 90) * .9 + r * .35 > .62 && sand(x) < .9, 'k=(.40+1.5*r.w*r.w*r.w)*(1.-g.w*.6)*smoothstep(70.,110.,length(p-cameraPosition.xz));', 'vec3 alb=mix(vec3(.135,.112,.066),vec3(.078,.084,.042),vR);' + leafy(5) + lit);
-  scatter(stoneGeometry(0), D * .625, 13, 4401, 2200, (r, w, x, z, az) => az > 230 && r > .55 && w > .3 && (granite(x) > .6 || z > 0 && x > 5600 && x < 9800), 'k=(.6+3.*pow(r.w,6.))*smoothstep(.05,.3,g.w);', 'vec3 alb=mix(vec3(.09,.056,.041),vec3(.21,.14,.095),vR);' + chip(3) + rough);
+  scatter(tuftGeometry(), D, 14, 37, 6500, (r, w, x, z, az) => { const base = noise(x / 90, z / 90) * .9 + r * .35; return az > 170 && base > .49 && sand(x) < .9 && base + .17 * channels(x, z)[2] > .66 ? .40 + 1.7 * w * w * w : 0; }, 'k*=(1.-g.w*.6)*smoothstep(70.,110.,length(p-cameraPosition.xz));', 'vec3 alb=mix(vec3(.135,.112,.066),vec3(.078,.084,.042),vR);' + leafy(5) + lit);
+  const boulder = (r, w, x, z, az) => { const f = cragFoot(x, z); if (f < -170 || az < 150) return 0;
+    const near = smooth(-170, 5, f) * mix(1, .45, smooth(60, 160, f)), train = smooth(.40, .68, noise(x / 38 + 4, 7)) ; return r < near * near * (.25 + .75 * train) * .95 ? (.32 + 2.9 * w ** 5) * mix(.55, 1, near) : 0; };
+  const granite1 = 'vec3 alb=mix(vec3(.150,.105,.080),vec3(.31,.225,.165),vR);', rocks = scatter(stoneGeometry(0), D * .75 & ~1, 11, 4401, 2600, boulder, 'k*=step(75.,length(p-cameraPosition.xz));', granite1 + chip(3) + rough);
+  scatter(stoneGeometry(1), 20, 11, 4401, 180, boulder, 'k*=step(length(p-cameraPosition.xz),75.);', granite1 + chip(3) + rough);      // the same ones, better cut, within 75 m
+  /** Is a point inside a boulder? Those over half a metre stop a walker. */
+  function solid0(X, y, z, rad) { const C = rocks.cell, i0 = Math.floor(X / C), j0 = Math.floor(z / C);
+    for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) { const h = h2(i, j, rocks.key), x = (i + .12 + .76 * (h & 255) / 255) * C, q = (j + .12 + .76 * (h >>> 8 & 255) / 255) * C, k = boulder((h >>> 16 & 255) / 255, (mul(h, 2246822519) >>> 12 & 255) / 255, x, q, Math.abs(q));
+      if (k > .55 && Math.hypot(x - X, q - z) < k * .85 + rad && !kept(x, q)) return true; } return false; }
 
-  // forest crowns on the canal banks, thickest near the water; shadeGround paints the floor under them
-  const grove = instanced(crownGeometry(), 4200, (put, r) => { for (let n = 0; n < 9000; n++) { const s = r() < .5 ? -1 : 1, X = r.range(-2380, s > 0 ? 420 : -110), z = s * ((X > -90 ? 150 : 80) + 420 * r() ** 1.5), c = noise(X / 60 + 3, z / 60) + .2 * r(), clear = fbm(X / 170, z / 170, 4); if (c > .5 && clear > .42 && (z > 0 || -z < 430 - (clear - .5) * 420)) put(X, z, r.range(2.6, 5.2) * (.6 + c * .6), r() * 6.28, r(), 0); } },
-    'vec3 alb=mix(vec3(.020,.034,.013),vec3(.080,.100,.036),clamp(vT*.8+vR*.5-.2,0.,1.));' + leafy(.55) + lit);
+  // Forest crowns on the canal banks, thickest near the water, and the salt-tolerant belts round the lagoon, which stand
+  // into the shallows. shadeGround paints the litter under them with the same noise.
+  const grove = instanced(crownGeometry(), 9400, (put, r) => {
+    const C = 36, NX = 120, NZ = 62, x0 = -2300, z0 = -2670, sh = new Float32Array((NX + 1) * (NZ + 1)); for (let j = 0; j <= NZ; j++) for (let i = 0; i <= NX; i++) sh[j * (NX + 1) + i] = shoreDistance(x0 + i * C, z0 + j * C);
+    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) { const o = j * (NX + 1) + i, a = sh[o], b = sh[o + 1], c = sh[o + NX + 1], d = sh[o + NX + 2]; if (Math.max(a, b, c, d) < -6 || Math.min(a, b, c, d) > 330) continue;
+      for (let n = 0; n < 16; n++) { const u = ((n & 3) + r()) / 4, v = ((n >> 2) + r()) / 4, X = x0 + (i + u) * C, z = z0 + (j + v) * C, s = (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v; if (s < -5 || s > 330 || z > -440) continue;
+        const f = fbm(X / 85 + 3, z / 85 + 3, 4) + (noise(X / 7, z / 7) - .5) * .10 + .13 * (1 - smooth(20, 170, s)) - (s < 3 ? .03 : 0) - .10 * smooth(200, 330, s); if (f > .625) put(X, z, r.range(2.4, 5.4) * (.55 + Math.min(.6, (f - .60) * 5)), r() * 6.28, r(), 0); } }
+ for (let n = 0; n < 9000; n++) { const s = r() < .5 ? -1 : 1, X = r.range(-2380, s > 0 ? 420 : -110), z = s * ((X > -90 ? 150 : 80) + 420 * r() ** 1.5), c = noise(X / 60 + 3, z / 60) + .2 * r(), clear = fbm(X / 170, z / 170, 4); if (c > .5 && clear > .42 && (z > 0 || -z < 430 - (clear - .5) * 420)) put(X, z, r.range(2.6, 5.2) * (.6 + c * .6), r() * 6.28, r(), 0); } },
+    'vec3 alb=mix(vec3(.030,.042,.020),vec3(.115,.128,.058),clamp(vT*.8+vR*.5-.2,0.,1.));' + leafy(.75).replace('.75*le-.12', '1.15*le-.22') + 'vec3 rn=vec3(gNoise(vP.xz*.9+vP.y),gNoise(vP.zx*.8-vP.y*1.1+7.),gNoise(vP.xz*1.1+vP.yy*.7+19.))*2.-1.; rn+=(vec3(gNoise(vP.xz*3.1+vP.y*2.),gNoise(vP.zx*3.3-vP.y*2.3),gNoise(vP.xz*2.7-vP.y*3.))*2.-1.)*smoothstep(.5,.1,fw); alb*=.72+.56*smoothstep(-.8,.8,rn.y);' + rough);
   // sails and yachts, for scale: some in the lagoon, the rest off the point
   const boats = instanced(boatGeometry(), 30, (put, r) => { for (let n = 0, k = 0; n < 4000 && k < 30; n++) { const lagoon = k < 11, X = lagoon ? r.range(-1000, 900) : r.range(-5600, -2700), z = lagoon ? r.range(-1600, -650) : r.range(-2300, 2300);
       if (lagoon ? lagoonDistance(X, z) < 60 : Math.abs(z) < 160 || shoreDistance(X, z) > -120) continue; put(X, z, r.range(.9, 1.5), r.range(-.5, .5) + (r() < .5 ? Math.PI : 0), r(), 1); k++; } },
     'if(vT>1.5){ float a=.22*(1.-vN.x); gl_FragColor=vec4(outdoorHaze(uSkyAmb*.8+uSunColor*.1,vP)*a,a); return; } vec3 alb=mix(vec3(.80,.78,.74),vec3(.10,.12,.15),step(vT,.2));' + lit.replace('gl_FrontFacing?vN:-vN', 'dot(vN,cameraPosition-vP)>0.?vN:-vN'), { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, side: THREE.DoubleSide });
   // walkers in the wadis and on the shore, and the shade roofs they walk to: a person is what makes 500 m of glass 500 m
-  const cloth = 'if(vT>1.5){ float a=.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a); return; } ', solid = { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, side: THREE.DoubleSide, defines: { STAND: 1 } };
-  const each = f => { for (const [X, z, a] of CAMPS) f(X, z, a); };
-  const folk = instanced(walkerGeometry(), 260, (put, r) => each((X, z, a) => {
+  const cloth = 'if(vT>1.5){ float a=vT>2.5?.55*smoothstep(1.,.1,length(vN.xz)):.62*wallSun(vP)*groundVis(vP.xz)*smoothstep(.0,.05,uSunDir.y); gl_FragColor=vec4(0.,0.,0.,a); return; } ', solid = { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, side: THREE.DoubleSide, defines: { STAND: 1 } };
+  const each = f => { for (const [X, z, a, b = a] of CAMPS) f(X, z, a, b); };
+  const folk = instanced(walkerGeometry(), 260, (put, r) => each((X, z, a, b) => {
     for (let n = 0; n < 9; n++) { const t = r() * 6.28, d = r.range(2, 13); put(X + Math.cos(t) * d, z + Math.sin(t) * d * .7, r.range(.93, 1.05), r() * 6.28, r(), 0); }
-    for (let g = 0; g < 6; g++) { const d = (g + 1) * r.range(16, 26) * (g & 1 ? 1 : -1), n = 1 + Math.floor(r() * 4); for (let k = 0; k < n; k++) put(X + Math.cos(a) * d + r.range(-2, 2), z + Math.sin(a) * d + r.range(-2, 2), r.range(.9, 1.05), -a + r.range(-.4, .4) + (g & 2 ? 3.14 : 0), r(), 0); } }),
+    for (let g = 0; g < 6; g++) { const d = (g + 1) * r.range(16, 26) * (g & 1 ? 1 : -1), n = 1 + Math.floor(r() * 4); for (let k = 0; k < n; k++) { const q = d + r.range(-2, 2), t = bend(q) + r.range(-1, 1), x = X + Math.cos(b) * q - Math.sin(b) * t, y = z + Math.sin(b) * q + Math.cos(b) * t; if (Math.hypot(x - 4718.5, y - 699) > 7) put(x, y, r.range(.9, 1.05), -b + r.range(-.4, .4) + (g & 2 ? 3.14 : 0), r(), 0); } } }),
     cloth + 'vec3 alb=vT<.35?vec3(.16,.085,.05):vR<.35?vec3(.72,.69,.63):vR<.55?vec3(.33,.20,.12):vR<.72?vec3(.09,.12,.17):vR<.86?vec3(.45,.13,.06):vec3(.05,.05,.055);' + lit.replace('mix(.45,1.,vT)*E', 'E'), solid);
-  const roofs = instanced(shelterGeometry(), 24, put => each((X, z, a) => put(X, z, 1, -a, .5, 0)), cloth + 'vec3 alb=vT>.8?vec3(.70,.64,.54):vT>.4?vec3(.36,.235,.15)*(.75+.5*gNoise(vec2(vP.y*9.,3.))):vec3(.13,.10,.08);' + lit.replace('mix(.45,1.,vT)*E', 'E'), solid);
+  const lamplit = lit.replace('mix(.45,1.,vT)*E', 'E'), roofs = instanced(shelterGeometry(), 24, put => each((X, z, a) => put(X, z, 1, -a, .5, 0)), cloth + `if(vT>1.1){ gl_FragColor=vec4(outdoorHaze(mix(vec3(.30,.27,.22)*(uSkyAmb+uSunColor*.05),vec3(1.,.60,.27)*2.2,uNight),vP),1.); return; }
+      float rib=.86+.14*smoothstep(.06,.10,abs(fract(vQ.x*1.111)-.5)); vec3 alb=vT>.8?vec3(.47,.40,.31)*rib:vT>.65?vec3(.33,.275,.21)*(.9+.2*gNoise(vP.xz*3.)):vT>.4?vec3(.36,.235,.15)*(.75+.5*gNoise(vec2(vP.y*9.,3.))):vec3(.15,.105,.072);` + lamplit.replace('*.8*(.7-.3*N.y)', '*(vT>.8?1.1*step(N.y,0.):.85)'), solid);
+  // low marker lamps along the paths: a post, and a head that glows
+  const posts = instanced(postGeometry(), 240, put => each((X, z, a, b) => { for (let i = -11; i <= 11; i++) { if (Math.abs(i) < 2) continue; const l = i * 9, t = bend(l) + ((i & 1) * 2 - 1) * 1.7; put(X + Math.cos(b) * l - Math.sin(b) * t, z + Math.sin(b) * l + Math.cos(b) * t, 1, -b, .5, 0); } }),
+    'if(vT>.9){ gl_FragColor=vec4(outdoorHaze(mix(vec3(.42,.38,.32)*(uSkyAmb+uSunColor*.1),vec3(1.,.62,.29)*3.,uNight),vP),1.); return; } vec3 alb=vec3(.15,.12,.095);' + lamplit, { defines: { STAND: 1 } });
   function instanced(geo, max, place, tint, extra = {}) {
     const a = [], b = [], r = rng(8086); place((X, z, k, an, tone, sea) => { if (a.length < max * 4) { a.push(X, z, k, an); b.push(tone, sea); } }, r);
     const g = new THREE.InstancedBufferGeometry(); g.index = geo.index; for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]);
     g.setAttribute('aAt', new THREE.InstancedBufferAttribute(new Float32Array(a), 4)); g.setAttribute('aVar', new THREE.InstancedBufferAttribute(new Float32Array(b), 2)); g.instanceCount = a.length / 4;
     const m = new THREE.Mesh(g, outdoor({ ground: true, ...extra,
-      vertexShader: /* glsl */`attribute vec4 aAt; attribute vec2 aVar; attribute float aTone; varying vec3 vP,vN; varying float vT,vR; uniform float uTime; uniform vec3 uSunDir;
+      vertexShader: /* glsl */`attribute vec4 aAt; attribute vec2 aVar; attribute float aTone; varying vec3 vP,vN; varying float vT,vR; varying vec2 vQ; uniform float uTime; uniform vec3 uSunDir;
         void main(){ vec2 p=aAt.xy-vec2(uOriginX,0.); float y=aVar.y>.5?${SEA_Y.toFixed(1)}:ground(p).x; float c=cos(aAt.w),s=sin(aAt.w); vec3 v=position*aAt.z,n=normal; if(aVar.y>.5){ float roll=.03*sin(uTime*.9+aAt.x); v.z+=v.y*roll; }
           #ifndef STAND
             else v.y*=.75+.5*aVar.x;
           #endif
 
-          v.xz=mat2(c,s,-s,c)*v.xz; vN=aTone>1.5?n:vec3(mat2(c,s,-s,c)*n.xz,n.y).xzy; vT=aTone; vR=aVar.x;
+          vQ=position.xz; v.xz=mat2(c,s,-s,c)*v.xz; vN=aTone>1.5?n:vec3(mat2(c,s,-s,c)*n.xz,n.y).xzy; vT=aTone; vR=aVar.x;
           #ifdef STAND
-            if(aTone>1.5){ v.xz-=uSunDir.xz/max(uSunDir.y,.10)*v.y; v.y=.05; y=ground(p+v.xz).x; }      // its shadow, laid out on the ground
+            if(aTone>1.5&&aTone<2.5){ v.xz-=uSunDir.xz/max(uSunDir.y,.10)*v.y; v.y=.05; y=ground(p+v.xz).x; }      // its shadow, laid out on the ground
           #endif
           vP=vec3(p.x,y,p.y)+v; gl_Position=projectionMatrix*viewMatrix*vec4(vP-vec3(0.,gDrop(p),0.),1.); }`,
-      fragmentShader: `varying vec3 vP,vN; varying float vT,vR; void main(){ ${tint} }` }));
+      fragmentShader: `varying vec3 vP,vN; varying float vT,vR; varying vec2 vQ; void main(){ ${tint} }` }));
     m.frustumCulled = false; m.renderOrder = extra.transparent ? 22 : 4; m.raycast = () => {}; root.add(m); return m;
   }
 
@@ -200,11 +226,14 @@ export function createLand(ctx) {
     sea.visible = X < 150000;
     const near = !inside && y < 260 || y < 60 && X < -60, mid = !inside && y < 700;
     for (const S of scatters) if ((S.m.visible = S.cell > 10 ? mid : near)) fill(S, X, z);
-    grove.visible = X < 2600 && X > -5000; boats.visible = X < 5000; folk.visible = roofs.visible = !inside && y < 420 && CAMPS.some(c => Math.hypot(c[0] - X, c[1] - z) < 900);
+    grove.visible = X < 3600 && X > -5000; boats.visible = X < 5000; 
+    let c = CAMPS[0], best = 1e9; for (const q of CAMPS) { const d = Math.hypot(q[0] - X, q[1] - z); if (d < best) { best = d; c = q; } }
+    folk.visible = roofs.visible = posts.visible = !inside && y < 420 && best < 900; shared.uCamp.value.set(c[0] - ctx.originX, c[1], c[3] ?? c[2], best < 1500 ? 1 : 0); shared.uCampR.value = c[2];
   }
-  return { root, update, rings, sea };
+  return { root, update, rings, sea, solid: solid0 };
 }
 
+const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }, mix = (a, b, t) => a + (b - a) * t;
 const geometry = (p, n, t) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); g.setAttribute('aTone', new THREE.Float32BufferAttribute(t, 1)); return g; };
 // a shrub seen from more than 100 m: a low, uneven cushion of 12 faces
 function tuftGeometry() {
@@ -236,10 +265,11 @@ function walkerGeometry() {
     const [y, w, d, o = 0, q = 0] = rings[a], c = b / S1 * 6.283; p.push(Math.cos(c) * d + o, y, z0 + q + Math.sin(c) * w); n.push(Math.cos(c), .15, Math.sin(c)); t.push(tone); } };
   // two legs in mid stride, a loose tunic, arms, neck, head and scarf
   lathe([[0, .05, .09, .13], [.45, .065, .075, .09], [.88, .09, .10]], .3, -.09, 4); lathe([[0, .05, .09, -.17], [.45, .065, .075, -.05], [.88, .09, .10]], .3, .09, 4);
-  lathe([[.66, .20, .16], [1.05, .165, .115], [1.34, .215, .12], [1.46, .07, .07]], 1);
-  for (const q of [-1, 1]) lathe([[.80, .035, .04, q * .12, q * .06], [1.10, .045, .05, q * .02, q * .05], [1.36, .05, .06, 0, -q * .02], [1.42, .012, .02, 0, -q * .05]], q > 0 ? 1 : .9, q * .2, 4);
+  lathe([[.34, .25, .22], [.80, .22, .175], [1.10, .20, .145], [1.36, .245, .14], [1.47, .08, .075]], 1);      // a robe to the shin, full at the shoulders
+  for (const q of [-1, 1]) lathe([[.80, .035, .04, q * .12, q * .06], [1.10, .045, .05, q * .02, q * .05], [1.36, .05, .06, 0, -q * .02], [1.42, .012, .02, 0, -q * .05]], q > 0 ? 1 : .9, q * .235, 4);
   lathe([[1.44, .05, .055], [1.53, .075, .09, .01], [1.66, .075, .095], [1.74, .02, .03]], .2);
   p.push(0, 0, -.18, 0, 0, .18, 0, 1.7, .1, 0, 0, -.18, 0, 1.7, .1, 0, 1.7, -.1, -.16, 0, 0, .16, 0, 0, .1, 1.7, 0, -.16, 0, 0, .1, 1.7, 0, -.1, 1.7, 0); for (let i = 0; i < 12; i++) { n.push(0, 1, 0); t.push(2); }
+  for (const [x, z] of [[-1, -1], [-1, 1], [1, 1], [-1, -1], [1, 1], [1, -1]]) { p.push(x * .62, .05, z * .5); n.push(x, .3, z); t.push(3); }      // soft contact shadow; the normal carries its radius
   return geometry(p, n, t);
 }
 // a shade roof: one thin folded sheet, 18 x 9 m, on six timber posts beside a wall of rammed earth
@@ -250,8 +280,18 @@ function shelterGeometry() {
     quad(tone, [-1, 0, 0], [X[0], Y[0], Z[0]], [X[0], Y[0], Z[1]], [X[0], Y[1], Z[1]], [X[0], Y[1], Z[0]]); quad(tone, [0, 1, 0], [X[0], Y[1], Z[0]], [X[0], Y[1], Z[1]], [X[1], Y[1], Z[1]], [X[1], Y[1], Z[0]]); };
   const F = [[-9, 3.3], [-4.5, 4.2], [0, 3.5], [4.5, 4.6], [9, 3.7]];
   for (let i = 0; i < 4; i++) { const [a, ya] = F[i], [b, yb] = F[i + 1], k = (ya - yb) / 4.5; quad(1, [k, 1, 0], [a, ya, -4.5], [a, ya, 4.5], [b, yb, 4.5], [b, yb, -4.5]); quad(.2, [0, 0, 1], [a, ya - .18, 4.5], [b, yb - .18, 4.5], [b, yb, 4.5], [a, ya, 4.5]); quad(.2, [0, 0, -1], [a, ya - .18, -4.5], [a, ya, -4.5], [b, yb, -4.5], [b, yb - .18, -4.5]); quad(2, [0, 1, 0], [a, ya, -4.5], [a, ya, 4.5], [b, yb, 4.5], [b, yb, -4.5]); }
-  for (const x of [-8, 0, 8]) for (const z of [-3.9, 3.9]) box(.2, x, -.4, z, .16, x ? 4 : 3.8, .16);
+  for (const x of [-8, 0, 8]) for (const z of [-3.9, 3.9]) box(.2, x, -.4, z, .24, x ? 4 : 3.8, .24);
+  box(.7, 0, -1.9, 0, 19.4, 2.02, 10.2); box(1.3, -4.5, 3.86, 0, .10, .08, 8); box(1.3, 4.5, 4.22, 0, .10, .08, 8);      // floor slab, and two lines of light under the ridges
   box(.6, -2, -.6, -3.1, 13, 2.9, .55); box(.6, 3, -.4, 1.6, 6, .85, .6);
+  return geometry(p, n, t);
+}
+
+// a marker lamp 0.8 m high
+function postGeometry() {
+  const p = [], n = [], t = [], ring = (w, y0, y1, tone) => { for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2, c = Math.cos(a), s = Math.sin(a), A = [(c - s) * w, (s + c) * w], B = [(c + s) * w, (s - c) * w];
+    for (const [q, y] of [[A, y0], [A, y1], [B, y1], [A, y0], [B, y1], [B, y0]]) { p.push(q[0], y, q[1]); n.push(c, 0, s); t.push(tone); } } };
+  ring(.055, -.3, .66, .2); ring(.05, .66, .76, 1); ring(.085, .76, .82, .2);
+  for (const [x, z] of [[-1, -1], [-1, 1], [1, 1], [-1, -1], [1, 1], [1, -1]]) { p.push(x * .085, .82, z * .085); n.push(0, 1, 0); t.push(.2); }
   return geometry(p, n, t);
 }
 

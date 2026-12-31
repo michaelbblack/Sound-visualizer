@@ -58,9 +58,9 @@ const [DA, DB, DC] = DISHES, toward = (a, b) => Math.atan2(b[1] - a[1], b[0] - a
 /** Pours: [dish, direction, half angle, level it lands on, land s, land z]. */
 const pour = (d, a, w, y) => ({ d, a, w, y, s: d[0] + Math.cos(a) * (d[3] + 2.2), z: d[1] + Math.sin(a) * (d[3] + 2.2) });
 export const POURS = [pour(DA, toward(DA, DB), .30, DB[2] - .3), pour(DB, toward(DB, DC), .22, DC[2] - .3), pour(DB, 1.30, .23, T + 1.5), pour(DB, 1.72, .07, T + 1.5), pour(DB, .86, .05, T + 1), pour(DC, -.30, .20, WATER), pour(DC, .06, .06, WATER), pour(DC, -.62, .045, WATER)];
+/** Runs of s along the pool's outer bank with a planted trough and a bench */
+export const BANKS = [[-15, -3], [2, 14], [20, 30], [35, 45], [89, 97]];
 export const splash = (s, z) => { let f = 0; for (const p of POURS) if (p.y < 330) f = Math.max(f, 1.15 * Math.exp(-(((s - p.s) ** 2 + (z - p.z) ** 2) / (6 + 170 * p.w * p.w * 4)))); return f; };
-/** Foam on a dish whose rim is at y: where another one pours into it, or round the source */
-export const dishFoam = (s, z, y) => { let f = y === DA[2] ? 1.1 * Math.exp(-(((Math.hypot(s - DA[0], z - DA[1]) - 2.6) / 1.3) ** 2)) : 0; for (const p of POURS) if (Math.abs(p.y - y) < 1) f = Math.max(f, 1.1 * Math.exp(-((s - p.s) ** 2 + (z - p.z) ** 2) / 14)); return f; };
 
 /** Height of the walking surface at (s, z), or null where there is none */
 export function floorAt(s, z) {
@@ -72,14 +72,30 @@ export function floorAt(s, z) {
 export const ground = (s, z) => floorAt(s, z) ?? T;
 
 /** Half-metre map for shaders that plant or wet things by position: height, open to grass, wet, dryness. */
+/** Metres behind the front edge of a planted step (99 elsewhere), on the same grid as fieldTexture */
+export function edgeTexture() {
+  const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h).fill(99), c = new Float32Array(TIERS);
+  for (let i = 0; i < w; i++) { const s = s0 + i / 2, x = Math.abs(s - Math.round(s / 140) * 140); for (let k = 0; k < TIERS; k++) c[k] = contour(k, s);
+    for (let j = 0; j < h; j++) { const z = z0 + j / 2; let k = 0; while (k < TIERS && c[k] < z) k++; if (k && k < TIERS && kindAt(k, s) === 'plant' && !(x < 11 && z > 42 && z < 65)) d[j * w + i] = z - c[k - 1]; } }
+  const t = new THREE.DataTexture(d, w, h, THREE.RedFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
+}
 export const FIELD = { s0: -210, z0: 14, w: 841, h: 168, k: 2 };
 export function fieldTexture() {
   const { s0, z0, w, h } = FIELD, d = new Float32Array(w * h * 4), c = new Float32Array(TIERS);
   for (let i = 0; i < w; i++) { const s = s0 + i / 2, x = Math.abs(s - Math.round(s / 140) * 140); for (let k = 0; k < TIERS; k++) c[k] = contour(k, s);
     for (let j = 0; j < h; j++) { const z = z0 + j / 2, q = (j * w + i) * 4; let k = 0; while (k < TIERS && c[k] < z) k++; const kind = kindAt(k, s), a = k ? z - c[k - 1] : 9, b = k < TIERS ? c[k] - z : 9;
       let near = 99; if (k <= WET && k) { const [p, r] = basin(k); near = Math.max(p - s, s - r, 0); }
-      d[q] = T + RISE * k; d[q + 1] = kind === 'plant' && a > .55 && b > .2 && !(x < 11 && z > 42 && z < 65) ? 1 : 0; d[q + 2] = k ? smooth(3, .3, near) : 0; d[q + 3] = .30 + .035 * k + .55 * (noise(s * .05 + 3, z * .09) - .3) - .4 * smooth(9, 0, near); } }
+      d[q] = T + RISE * k; d[q + 1] = kind === 'plant' && a > .35 && b > .05 && !(x < 11 && z > 42 && z < 65) ? 1 : 0; d[q + 2] = k ? smooth(3, .3, near) : 0; d[q + 3] = .30 + .035 * k + .55 * (noise(s * .05 + 3, z * .09) - .3) - .4 * smooth(9, 0, near); } }
   const t = new THREE.DataTexture(d, w, h, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t;
+}
+
+/** One low mound of leaves, unit size, for the shader that spreads it round the visitor. uv = tone, height; tones above .8 are flowers */
+export function moundGeometry(seed, leaves) {
+  const r = rng(seed, 23), P = [], N = [], U = [], I = [], V = (x, y, z) => new THREE.Vector3(x, y, z);
+  for (let i = 0; i < leaves; i++) { const a = i * 2.39996 + r.range(-.4, .4), h = Math.sqrt((i + .4) / leaves), q = Math.sqrt(1 - h * h * .92), k = r.range(.72, 1.06), out = V(Math.cos(a) * q, h * .8 + .1, Math.sin(a) * q).normalize(), p = V(Math.cos(a) * q * .56 * k, .06 + h * .62 * k, Math.sin(a) * q * .56 * k);
+    const flower = r() < .3 && h > .35, s = flower ? r.range(.035, .055) : r.range(.07, .115), nn = out.clone().add(V(r.range(-.6, .6), r.range(-.1, .6), r.range(-.6, .6))).normalize(), t = V(r.range(-1, 1), r.range(.2, 1), r.range(-1, 1)).cross(nn).normalize(), b = nn.clone().cross(t), base = P.length / 3, tone = flower ? r.range(.84, 1) : r.range(0, .76); if (flower) p.addScaledVector(out, .05);
+    for (const [e, f] of [[0, -1], [.42, .1], [0, 1.15], [-.42, .1]]) { const w = flower ? 1.8 : 1, v = p.clone().addScaledVector(t, e * s * w).addScaledVector(b, f * s); P.push(v.x, Math.max(0, v.y), v.z); N.push(out.x, out.y, out.z); U.push(tone, Math.min(1, v.y / .72)); } I.push(base, base + 1, base + 2, base, base + 2, base + 3); }
+  return { P, N, U, I };
 }
 
 export const floorPath = s => -9 * Math.sin(s * .031 + .6) - 3.5 * Math.sin(s * .083);
@@ -105,9 +121,9 @@ export function landMeshes(K, lod) {
     const y = T + RISE * k, f = c(k - 1), g = k < TIERS ? c(k) : s => Math.min(97.2, gallery(0, s) + 4), cuts = new Set([-210, 210, THEATRE]); for (const a of AISLES) { cuts.add(a - 1.6); cuts.add(a + 1.6); } const B = k <= WET ? basin(k) : null; if (B) for (const b of B) { cuts.add(b); for (const q of [...cuts]) if (q > B[0] && q < B[1]) cuts.delete(q); }
     const L = [...cuts].sort((a, b) => a - b);
     for (let i = 1; i < L.length; i++) { const a = L[i - 1], b = L[i], kind = kindAt(k, (a + b) / 2);
-      if (kind === 'water') { const w = lod ? 3 : 1.3; K.sweep(a, b, w, flat(f, g, y - .05, lod ? 1 : 3), { m: 'water' }, { uv: ground2, hint: up, fx: (s, yy, z) => [1, Math.max(splash(s, z), .5 * smooth(.5, .1, g(s) - z)), .45, .34] });
+      if (kind === 'water') { const w = lod ? 3 : 1.3; K.sweep(a, b, w, flat(f, g, y - .05, lod ? 1 : 3), { m: 'water' }, { uv: ground2, hint: up, fx: (s, yy, z) => [1, Math.max(splash(s, z), .22 * smooth(.5, .1, g(s) - z)), .45, .34] });
         // the thin sheet over the front: uv = metres along, seconds travelled
-        const y1 = (k > 1 ? y - RISE : WATER) - .05, d = y - .05 - y1; K.sweep(a, b, w, s => [[y - .05, f(s) + .10], [y - .08, f(s)], [y - .05 - d * .4, f(s) - .06], [y1, f(s) - .10]], { m: 'water' }, { uv: (s, yy) => [s, .25 + .5 * Math.sqrt(Math.max(0, y - .05 - yy))], hint: [0, .4, -1], fx: (s, yy) => [0, .55 + .3 * smooth(y - .1, y1, yy) + .5 * splash(s, f(s)), .8, .25] });
+        const y1 = (k > 1 ? y - RISE : WATER) - .05, d = y - .05 - y1; K.sweep(a, b, w, s => [[y - .05, f(s) + .10], [y - .08, f(s)], [y - .05 - d * .4, f(s) - .06], [y1, f(s) - .10]], { m: 'water' }, { uv: (s, yy) => [s, .25 + .5 * Math.sqrt(Math.max(0, y - .05 - yy))], hint: [0, .4, -1], fx: (s, yy) => [0, .20 + .24 * smooth(y - .1, y1, yy) + .4 * splash(s, f(s)), .8, .25] });
         if (!lod) for (const s of [a, b]) { const L = z => [[s - .16, y - .5, z], [s - .16, y + .1, z], [s + .16, y + .1, z], [s + .16, y - .5, z]]; K.in(s).loft(L(f(s) - .16), L(g(s)), COPE, COPE, COPE).in(null); }
         if (k === PATH && lod < 2) for (let s = a + 1; s < b - 1; s += 1.5) { const m = (f(s) + g(s)) / 2; K.in(s).box(s - .5, s + .5, y - .4, y + .03, m - .55, m + .55, { side: WALL, top: COPE }).in(null); }
         continue; }

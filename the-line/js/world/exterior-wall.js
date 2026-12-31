@@ -46,7 +46,7 @@ export function createWall(ctx) {
         float h1=gHash(id),h2=gHash(id+ivec2(913,77)),h3=gHash(id+ivec2(41,1907));
         // each pane is hung a hair out of true, and bows a little in its frame
         float keep=smoothstep(3.6,1.2,max(px.x*.8,px.y)); float rare=1.+2.2*step(.985,h3);
-        vec2 tilt=(vec2(h1,h2)-.5)*vec2(.0022,.0025)*rare*keep;
+        vec2 tilt=(vec2(h1,h2)-.5)*vec2(.0022,.0025)*rare*keep*mix(.30,1.,smoothstep(420.,60.,dist));       // far off the steps between panes would only fray the picture
         float near=smoothstep(.9,.12,max(px.x*.8,px.y)); tilt+=f*(h3-.42)*.0030*near; tilt+=.0007*vec2(sin(u.y*.9+h1*6.),sin(u.x*.7+h2*6.))*near;
         // the whole 500 m sheet breathes in a gale
         float X=vP.x+uOriginX; tilt+=uFlex*vec2(sin(X/61.-uTime*.9)*cos(u.y/90.),.7*sin(u.y/75.+X/140.-uTime*.7));
@@ -56,7 +56,7 @@ export function createWall(ctx) {
         float sun=max(dot(uFace,uSunDir),0.)*groundVis(vP.xz+uFace.xz*3.);
         // the glass has a body: coating and dust scatter a little daylight, which is why the sheet reads pale against the sky
         vec3 veil=(uSkyAmb*.075+uSunColor*sun*.030+uSunColor*.003*step(0.,uSunDir.y))*vec3(.90,.97,.88);
-        vec3 refl=mirrorWorld(vP,R,dist,uPix)*F*vec3(.90,.97,.93)+veil*(1.+.8*graze);
+        vec3 seen=mirrorWorld(vP,R,dist,uPix), refl=seen*F*vec3(.90,.97,.93)+veil*(1.+.8*graze);
         // desert dust: a thin film, heavier in the first metres
         float film=.02+.06*exp(-vP.y/7.)+.010*lnFbm(vec2(X/9.,vP.y/60.))*exp(-vP.y/160.);
         vec3 dirt=vec3(.62,.54,.44)*(uSunColor*sun*PI1+uSkyAmb*.6);
@@ -64,10 +64,10 @@ export function createWall(ctx) {
         // joints between panes near by; from afar only the floors every 20 m and an expansion joint every 70 m remain
         float jv=gline(u.x,5.,.035,px.x)*smoothstep(2.4,.8,px.x), jh=gline(u.y,4.,.035,px.y)*smoothstep(2.,.7,px.y);
         float fl=min(gline(u.y,20.,max(.30,px.y*.42),px.y*.55),1.)*smoothstep(7.,3.,px.y), vj=side?min(gline(u.x+70.,140.,max(.25,px.x*.40),px.x*.55),1.)*smoothstep(24.,9.,px.x):0.;
-        float j=max(max(jv,jh)*.75,max(fl*.52,vj*.42));
-        vec3 jc=refl*.30+veil*.55; c=mix(c,jc,j);
+        float j=max(max(jv,jh)*.75,max(fl*.52,vj*.42)*mix(.45,1.,smoothstep(.05,.45,dot(seen,vec3(.3,.6,.1))/max(dot(uSkyAmb,vec3(.3,.6,.1)),1e-3))));   // the lines sink into a dark reflection
+        vec3 jc=refl*.42+veil*.35; c=mix(c,jc,j);
         // rooms behind the glass: loose clusters of lamplight that show where the reflection is dark
-        float dusk=max(uNight,smoothstep(.27,.05,uSunDir.y)*step(0.,uSunDir.y)); 
+        float bright=dot(refl,vec3(.3,.6,.1)), dusk=uNight*uNight*mix(smoothstep(.42,.10,bright),1.,smoothstep(.55,.9,uNight));      // by daylight a lit room is lost in any bright reflection
         if(dusk>.001){ float deck=mod(vP.y+16.,100.), slab=smoothstep(15.,17.,deck)*smoothstep(99.,97.,deck); vec2 cw=vec2(1.,1.); ivec2 w=ivec2(floor(cs/cw)); if(side) w.x+=int(uOriginX/5.+.5);
           float grp=gNoise(vec2(w)*vec2(5.,4.)/vec2(74.,31.)+40.), g2=gNoise(vec2(w)*vec2(5.,4.)/vec2(410.,170.)+11.), dens=smoothstep(.62,.92,grp*.62+g2*.46)*mix(.26,.42,uNight);
           int run=2+int(gHash(ivec2(w.y,w.x/40)+ivec2(3,9))*4.); ivec2 wr=ivec2((w.x+w.y*7)/run,w.y);                 // lights come on in runs along a floor, room by room
@@ -75,7 +75,10 @@ export function createWall(ctx) {
           float pane=smoothstep(.0,.06+px.x*.05,fw.x-.08)*smoothstep(.0,.06+px.x*.05,.92-fw.x)*smoothstep(.0,.1+px.y*.1,fw.y-.12)*smoothstep(.0,.1+px.y*.1,.86-fw.y);
           float lit=mix(dens*.5,step(hc,dens)*mix(pane,.62,smoothstep(1.,4.,px.y)),fine)*slab*(.45+1.1*hd*hd); vec3 warm=mix(vec3(1.,.40,.085),vec3(1.,.56,.20),hd);
           c+=warm*lit*dusk*mix(.32,.15,uNight)*(1.-j)*mix(.5,1.,c0)*smoothstep(60.,420.,dist); }
-        gl_FragColor=vec4(airOut(c,cameraPosition.y,V,dist),1.);
+        // the coping: a thin pale line that never falls below a pixel, so that the top edge stays drawn to the horizon
+        float cp=side?clamp((vP.y-(501.25-max(1.5,px.y*1.2)))/px.y+.5,0.,1.)*min(1.,2.4/px.y+.25):0.; c=mix(c,vec3(.60,.58,.53)*(uSunColor*(max(uSunDir.y,0.)*.22+sun*.10)+uSkyAmb*1.05),cp*.8);
+        c=airOut(c,cameraPosition.y,V,dist); c*=1.-.15*smoothstep(1500.,9000.,dist)*(1.-cp)*(1.-uNight);
+        gl_FragColor=vec4(c,1.);
         #ifdef NIGHT
           // the real rooms are seen through the coating only from near by; farther off they would shimmer
           float o=uOpen*(.25+.75*c0)*(1.-j)*smoothstep(420.,120.,dist); gl_FragColor.a=1.-o;

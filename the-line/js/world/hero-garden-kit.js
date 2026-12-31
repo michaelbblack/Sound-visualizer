@@ -1,13 +1,14 @@
 // Geometry writer and the one solid material of the garden district.
-// Everything hard (concrete, bronze, pale metal, perforated screens, rooms, paving,
-// lawn) is a single draw call per bay: a finish number travels with each vertex.
-// aU = position on the face in metres, aE = distance to up to four edges, aM = [finish, seed].
+// Everything hard (ribbed concrete, timber, glazed tile, rooms, paving, lawn, clipped
+// hedges) shares one material: a finish number travels with each vertex.
+// aU = position on the face in metres, aE = distance to up to four edges, aM = [finish, seed],
+// aL = baked light: x openness under the basins overhead, y share of the roof mirrors' beams, z lamp glow.
 import * as THREE from 'three';
 import { patch } from '../core/shared.js';
 import { tex } from '../core/assets.js';
 import { leafTile } from './hero-garden-atlas.js';
 
-export const F = { CONCRETE: 0, BRONZE: 1, PALE: 2, PERF: 3, TIMBER: 4, ROOM: 5, PAVE: 6, LAWN: 7, DARK: 8, IVY: 9, SCRIM: 10, LAMP: 11, PLEAT: 12, SOFFIT: 13, GLASS: 14, STEEL: 15, ROCK: 16, SOIL: 17, SKIN: 18, GLEAM: 19 };
+export const F = { CONCRETE: 0, BRONZE: 1, PALE: 2, SLAT: 3, TIMBER: 4, ROOM: 5, PAVE: 6, LAWN: 7, DARK: 8, IVY: 9, GLAZE: 10, LAMP: 11, HEDGE: 12, SOFFIT: 13, GILL: 14, STEEL: 15, ROCK: 16, SOIL: 17, STEM: 18 };
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -33,7 +34,7 @@ export function inset(p, w) {
 }
 
 export class Writer {
-  constructor(ox = 0) { this.ox = ox; this.P = []; this.N = []; this.D = []; this.I = []; this.n = 0; }
+  constructor(ox = 0) { this.ox = ox; this.P = []; this.N = []; this.D = []; this.I = []; this.G = []; this.glow = 0; this.n = 0; }
   get tris() { return this.I.length / 3; }
   /** convex planar polygon; o: { u: direction of the texture's long axis, seed, n: normal, uv: origin } */
   poly(p, finish, o = {}) {
@@ -45,9 +46,22 @@ export class Writer {
     for (const q of p) {
       this.P.push(q[0] - this.ox, q[1], q[2]); this.N.push(n[0], n[1], n[2]); const r = [q[0] - org[0] - 3500, q[1] - org[1], q[2] - org[2]];
       this.D.push(dot(r, U), dot(r, V)); for (let i = 0; i < 4; i++) this.D.push(e[i] ? Math.max(0, dot(sub(q, e[i][0]), e[i][1])) : FAR);
-      this.D.push(finish, seed); this.n++;
+      this.D.push(finish, seed); this.G.push(this.glow); this.n++;
     }
     for (let i = 2; i < k; i++) this.I.push(b, b + i - 1, b + i);
+    return this;
+  }
+  /**
+   * Smooth surface through a grid of points. at(i, j) -> [x, y, z, u, v, glow]; i runs over `cols`
+   * steps, j over `rows`. The front is on the side of dP/di x dP/dj. o.closed joins the first and last column.
+   */
+  grid(cols, rows, at, finish, o = {}) {
+    const b = this.n, C = cols + 1, q = []; for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) q.push(at(i, j)); const g = (i, j) => q[j * C + i];
+    for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
+      const p = g(i, j), l = i ? g(i - 1, j) : o.closed ? g(cols - 1, j) : p, r = i < cols ? g(i + 1, j) : o.closed ? g(1, j) : p; let n = cross(sub(r, l), sub(j < rows ? g(i, j + 1) : p, j ? g(i, j - 1) : p)); if (dot(n, n) < 1e-9) n = [0, o.flip ? -1 : 1, 0]; n = unit(n); if (o.flip) n = [-n[0], -n[1], -n[2]];
+      this.P.push(p[0] - this.ox, p[1], p[2]); this.N.push(n[0], n[1], n[2]); this.D.push(p[3], p[4], FAR, FAR, FAR, FAR, finish, p[6] ?? o.seed ?? 0); this.G.push(p[5] ?? this.glow); this.n++;
+    }
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) { const a = b + j * C + i, c = a + C; if (o.flip) this.I.push(a, c, c + 1, a, c + 1, a + 1); else this.I.push(a, a + 1, c + 1, a, c + 1, c); }
     return this;
   }
   quad(a, b, c, d, finish, o) { return this.poly([a, b, c, d], finish, o); }
@@ -97,11 +111,15 @@ export class Writer {
     }
     return this;
   }
-  geometry() {
+  /** takes over everything another writer holds */
+  append(o) { const b = this.n, put = (a, c) => { for (let i = 0; i < c.length; i++) a.push(c[i]); }; put(this.P, o.P); put(this.N, o.N); put(this.D, o.D); put(this.G, o.G); for (let i = 0; i < o.I.length; i++) this.I.push(o.I[i] + b); this.n += o.n; }
+  /** shade(x, y, z) -> [openness, beam]; called once per vertex */
+  geometry(shade) {
+    const L = new Uint8Array(this.n * 4); for (let i = 0; i < this.n; i++) { const [a, h] = shade ? shade(this.P[i * 3] + this.ox + this.N[i * 3] * .1, this.P[i * 3 + 1] + this.N[i * 3 + 1] * .1, this.P[i * 3 + 2] + this.N[i * 3 + 2] * .1) : [1, 1]; L[i * 4] = a * 255; L[i * 4 + 1] = h * 255; L[i * 4 + 2] = Math.min(1, this.G[i]) * 255; }
     const g = new THREE.BufferGeometry(), ib = new THREE.InterleavedBuffer(new Float32Array(this.D), 8);
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(Int8Array.from(this.N, v => Math.round(v * 127)), 3, true));
     g.setAttribute('aU', new THREE.InterleavedBufferAttribute(ib, 2, 0)); g.setAttribute('aE', new THREE.InterleavedBufferAttribute(ib, 4, 2)); g.setAttribute('aM', new THREE.InterleavedBufferAttribute(ib, 2, 6));
-    g.setIndex(this.I); g.computeBoundingSphere(); return g;
+    g.setAttribute('aL', new THREE.BufferAttribute(L, 4, true)); g.setIndex(this.I); g.computeBoundingSphere(); return g;
   }
 }
 
@@ -109,112 +127,130 @@ export class Writer {
 // light handed on by the sunlit upper walls and the haze between them: the slot at
 // the top of the canyon is a bright, warm source for everything within about 100 m
 export const BOUNCE = /* glsl */`
+// The basins break the long view into rooms, so the air of the district is clearer and cooler between 60 and 400 m
+// than the general canyon haze; towards both ends of the district it returns to the common value.
+vec3 hgAirIn(vec3 c, vec3 p, float d){ float X=abs(p.x+uOriginX-3500.), k=uInside*(1.-smoothstep(150.,215.,X))*smoothstep(25.,110.,d); float s=1.-.50*k; vec3 h=lnHaze(c,cameraPosition+(p-cameraPosition)*s,d*s); float L=dot(h,vec3(.3,.6,.1)); return h*mix(vec3(1.),vec3(.86,.92,.98),k*smoothstep(.12,.7,L)*(1.-uNight)); }
+#define lnHaze(c,p,d) hgAirIn(c,p,d)
 float hgVis(vec3 p){ return mix(1.,.10+.90*exp(-max(500.-p.y,0.)/150.),lnInside(p)); }
 // how much of the ambient light reaches into recesses and under ledges, |z| being depth from the canyon
-float hgOcc(vec3 p, vec3 n){ float d=abs(p.z), park=smoothstep(410.,416.,p.y)*step(0.,p.z)*step(p.y,484.); return mix(1.,mix(1.-.42*smoothstep(380.,430.,p.y)*step(p.y,496.),mix(.36,.58,park),smoothstep(20.,40.,d))*(.30+.70*smoothstep(-.9,.1,n.y)),lnInside(p)*smoothstep(96.,80.,d)); }
-// Light sent down by the mirror trusses on the roof edge (heliostats): the sun cannot reach
-// these places by itself. One soft beam rakes the north side and the lawn, a second falls
-// in patches on the forest. Slabs in the way are tested analytically, there is no shadow map for it.
+float hgOcc(vec3 p, vec3 n){ float d=abs(p.z); return mix(1.,mix(1.-.30*smoothstep(380.,430.,p.y)*step(p.y,496.),.40,smoothstep(21.,42.,d))*(.30+.70*smoothstep(-.9,.1,n.y)),lnInside(p)*smoothstep(96.,80.,d)); }
+// Light sent down by the mirror wheels on top of the stems (heliostats): the sun cannot reach these
+// places by itself. The beams fall in patches; the shade of the basins above is baked per vertex.
 vec3 hgHelio(vec3 p, vec3 n, float wrap){
-  float X=p.x+uOriginX, day=1.-uNight; if(X<3288.||X>3712.||day<.01) return vec3(0.);
-  vec3 L=normalize(vec3(-.42,.60,.68)), c=vec3(0.); float gob=smoothstep(.30,.62,lnNoise(vec2(X*.075-p.y*.05,p.z*.09+p.y*.06)+2.)*.7+lnNoise(vec2(X*.6,p.z*.6-p.y*.4))*.3);
-  if(p.y>398.&&p.y<497.){ float m=smoothstep(3505.,3512.,X)*smoothstep(3634.,3612.,X);
-    if(p.z<-20.){ float yc=p.y+(-23.-p.z)*L.y/L.z; float open=p.z>-23.6?1.:max(smoothstep(416.8,415.6,yc),smoothstep(420.,422.4,yc)*smoothstep(431.2,430.,yc)); m*=open*mix(.55+.45*gob,gob*.95,smoothstep(432.,440.,p.y))*smoothstep(-80.,-60.,p.z)*1.3; }
-    else m*=smoothstep(3632.,3606.,X)*(.12+gob*.9)*smoothstep(3528.,3536.,X)+smoothstep(3536.,3528.,X)*.8;
-    c+=m*(max(dot(n,L),0.)*(1.-wrap)+wrap*(.35+.65*max(dot(n,L),0.))); }
-  if(p.y<120.){ vec3 D=normalize(vec3(-.30,.92,.22)); vec2 q=vec2(X-p.y*D.x/D.y,p.z-p.y*D.z/D.y); float pa=smoothstep(.36,.64,lnNoise(q*.045+1.7)); float edge=smoothstep(50.,36.,abs(p.z));
-    c+=pa*edge*(max(dot(n,D),0.)*(1.-wrap)+wrap*(.3+.7*max(dot(n,D),0.)))*.66*smoothstep(-2.,18.,p.y); }
-  return c*mix(1.,.58,step(398.,p.y))*uSunColor*mix(vec3(1.,.97,.92),vec3(1.,.93,.80),smoothstep(100.,300.,p.y))*day; }
+  float day=1.-uNight, edge=smoothstep(47.,31.,abs(p.z)); if(day*edge*step(p.y,498.)<.01) return vec3(0.); float X=p.x+uOriginX;
+  vec3 L=normalize(vec3(-.30,.90,.22)); vec2 q=vec2(X-p.y*L.x/L.y,p.z-p.y*L.z/L.y); float pa=smoothstep(.43,.58,lnNoise(q*.052+3.7)*.68+lnNoise(q*.19)*.32);
+  pa*=mix(.35,1.,smoothstep(.30,.55,lnNoise(q*1.1+9.)*.6+lnNoise(q*2.7)*.4));             // broken up by leaves on the way down
+  float d=max(dot(n,L),0.); return uSunColor*vec3(1.,.93,.80)*pa*edge*day*(d*(1.-wrap)+wrap*(.3+.7*d))*mix(.50,.72,smoothstep(80.,330.,p.y)); }
 vec3 hgBounce(vec3 p, vec3 n){ float up=smoothstep(330.,470.,p.y), in_=smoothstep(70.,20.,abs(p.z)); vec3 to=normalize(vec3(uSunDir.x*.8,.45,-sign(p.z)*.55*smoothstep(4.,20.,abs(p.z))));
   float w=.10+.90*pow(max(.5+.5*dot(n,to),0.),1.7); return (uSunColor*mix(vec3(.84,.92,.93),vec3(1.,.90,.74),smoothstep(90.,320.,p.y))*(.036+.040*smoothstep(130.,30.,p.y))+uSkyAmb*.03)*w*(.10+.34*up+.55*smoothstep(130.,40.,p.y)+.36*smoothstep(60.,140.,p.y)*(1.-up))*(.16+.84*in_)*lnInside(p)
     // the open side of the middle streets takes cool light from the canyon
     +uSkyAmb*vec3(.86,.98,1.10)*.040*smoothstep(85.,105.,p.y)*smoothstep(420.,330.,p.y)*smoothstep(48.,22.,abs(p.z))*max(.35+.4*n.y-.45*n.z*sign(p.z),0.)*lnInside(p); }
 `;
 const FPARS = /* glsl */`
-varying vec2 vU; varying vec4 vE; varying vec2 vM; uniform sampler2D tConc, tGrass, tTimber, tMetal, tLeaf;
+varying vec2 vU; varying vec4 vE; varying vec2 vM; varying vec3 vL; uniform sampler2D tConc, tGrass, tTimber, tMetal, tLeaf;
 float hgRough, hgMetal, hgH, hgFw; vec3 hgE, hgT, hgB;
 // antialiased line at multiples of p, w wide
 float hgLine(float x, float p, float w){ float f=fwidth(x), d=abs(fract(x/p+.5)-.5)*p; float q=max(w,f); return (1.-smoothstep(q*.5-f*.35,q*.5+f*.65,d))*min(1.,w/f)*step(f,p*.7); }
-// slatted sunlight thrown on a surface: position measured across the sun's direction
-float hgDapple(vec3 p){ vec3 s=uSunDir, a=normalize(cross(s,vec3(0.,1.,.01))), b=cross(a,s); vec2 q=vec2(dot(p,a),dot(p,b));
-  float row=floor(q.y/.62), h=lnHash(vec2(row,3.)); float c=lnNoise(vec2(q.x*.55+h*40.,row*.9)); float big=smoothstep(.42,.72,lnNoise(q*.09+7.3));
-  float f=abs(fract(q.y/.62)-.5); return smoothstep(.5,.9,c)*smoothstep(.45,.1,f)*big*(.4+.6*h); }
 // one lit room behind the glass, by tracing the view ray into a box
-vec3 hgRoom(vec2 u, vec3 v, float seed, out float lit){
-  vec2 size=vec2(5.2,3.45), c=floor(u/size), f=u-c*size; float h=lnHash(c+seed*7.1), k=lnHash(c.yx+seed*3.7+5.);
-  float deep=4.+3.*k; vec3 r=vec3(v.xy,max(-v.z,.05)); r.x=abs(r.x)<1e-3?1e-3:r.x; r.y=abs(r.y)<1e-3?1e-3:r.y; vec3 t=vec3((r.x>0.?size.x-f.x:-f.x)/r.x,(r.y>0.?size.y-f.y:-f.y)/r.y,deep/r.z);
-  float m=min(t.x,min(t.y,t.z)); vec3 p=vec3(f,0.)+r*m; vec3 wall=mix(vec3(.55,.42,.29),vec3(.62,.58,.52),step(.5,k)); vec3 col;
-  if(m==t.z){ col=wall; vec2 s=vec2(p.x,p.y); if(k>.35){ float sh=step(.12,fract(s.y/.46)); float bk=lnHash(floor(vec2(s.x/.13,s.y/.46))+c); col=mix(vec3(.20,.13,.08),mix(vec3(.42,.22,.13),vec3(.65,.6,.5),bk),sh*step(.3,bk)*step(s.y,2.8)); } else { vec2 q=abs(s-vec2(size.x*.5,1.8))-vec2(1.,.6); col=mix(vec3(.25,.30,.28),wall,step(0.,max(q.x,q.y))); } }
+vec3 hgRoom(vec2 u, vec2 size, vec3 v, float seed, out float lit){
+  vec2 c=floor(u/size), f=u-c*size; float h=lnHash(c+seed*7.1), k=lnHash(c.yx+seed*3.7+5.);
+  float h3=lnHash(c+seed*1.9+31.), h4=lnHash(c.yx*1.7+seed+11.), deep=2.6+6.5*h3; vec3 r=vec3(v.xy,max(-v.z,.05)); r.x=abs(r.x)<1e-3?1e-3:r.x; r.y=abs(r.y)<1e-3?1e-3:r.y; vec3 t=vec3((r.x>0.?size.x-f.x:-f.x)/r.x,(r.y>0.?size.y-f.y:-f.y)/r.y,deep/r.z);
+  float m=min(t.x,min(t.y,t.z)); vec3 p=vec3(f,0.)+r*m; vec3 wall=h4<.28?vec3(.46,.33,.21):h4<.55?vec3(.50,.47,.42):h4<.78?vec3(.30,.33,.30):vec3(.42,.25,.17); vec3 col;
+  if(m==t.z){ col=wall; vec2 s=vec2(p.x,p.y); if(k>.35){ float sh=step(.12,fract(s.y/.46)); float bk=lnHash(floor(vec2(s.x/.13,s.y/.46))+c); col=mix(vec3(.24,.16,.10),mix(vec3(.27,.17,.11),vec3(.44,.36,.27),bk),sh*step(.2,bk)*step(s.y,2.8)); } else { vec2 q=abs(s-vec2(size.x*.5,1.8))-vec2(1.,.6); col=mix(vec3(.25,.30,.28),wall,step(0.,max(q.x,q.y))); } }
   else if(m==t.y){ col=r.y>0.?vec3(.7,.62,.52)+vec3(4.,3.,2.)*step(abs(p.x-size.x*.5),.16)*step(1.2,p.z)*step(p.z,3.4):vec3(.30,.20,.13); }
-  else col=wall*.85; col*=.35+.65*exp(-p.z*.16);
+  else { float bk=lnHash(floor(vec2(p.z/.16,p.y/.42))+c); col=h3>.5?mix(vec3(.13,.085,.055),mix(vec3(.24,.13,.08),vec3(.40,.35,.27),bk),step(.14,fract(p.y/.42))*step(.3,bk)*step(p.y,2.6)):wall*.8; }
+  // light falls from a lamp at half depth, so ceilings, corners and floors differ
+  vec3 lp=p-vec3(size.x*(.3+.4*k),size.y-.5,deep*.45); col*=.10+1.35/(1.+dot(lp,lp)*.42);
   float per=step(.72,k)*smoothstep(.27,.2,abs(p.x-size.x*(.25+.5*h)))*step(p.y,1.7)*step(1.,m); if(per>.5) col*=.18;
-  lit=step(.60,h)*(.45+.75*k); return col; }
+  // a share of the rooms is dark, the others differ in level and warmth; blinds hang at any height, some curtains are half drawn
+  float on=step(.50,h); lit=on*mix(.22,1.25,h4*h4); col*=mix(vec3(1.10,.88,.62),vec3(.90,.97,1.04),step(.80,h3));
+  float drop=lnHash(c+seed*2.3+71.); drop=drop>.46?(drop-.46)*1.55*size.y:0.; float cw=lnHash(c.yx+seed+90.); cw=cw>.62?(cw-.5)*size.x*.9:0.; float cu=step(abs(f.x-(h<.75?0.:size.x)),cw);
+  if(cu>.5) col=mix(vec3(.23,.18,.13),vec3(.27,.26,.23),h3)*(.62+.38*sin(f.x*26.)*sin(f.x*9.+h*9.));
+  if(size.y-f.y<drop) col=mix(vec3(.25,.20,.14),vec3(.25,.25,.24),k)*(.72+.28*smoothstep(.2,.5,abs(fract(f.y/.13)-.5)*2.));
+  return col; }
 `;
 const COLOR = /* glsl */`{
   int id=int(vM.x+.5); vec2 u=vU; float e=min(min(vE.x,vE.y),min(vE.z,vE.w)), sd=vM.y; hgFw=max(fwidth(u.x),fwidth(u.y));
   hgE=vec3(0.); hgMetal=0.; hgRough=.8; hgH=0.; vec3 c=vec3(.5);
   { vec3 px=dFdx(vWP),py=dFdy(vWP); vec2 ux=dFdx(u),uy=dFdy(u); float dt=ux.x*uy.y-ux.y*uy.x; float s=dt<0.?-1.:1.; hgT=(px*uy.y-py*ux.y)*s; hgB=(py*ux.x-px*uy.x)*s; hgT/=max(length(hgT),1e-12); hgB/=max(length(hgB),1e-12); }
-  float day=1.-uNight, near=smoothstep(.12,.02,hgFw), mid=smoothstep(.7,.12,hgFw), vis=hgVis(vWP);
+  float day=1.-uNight, fine=smoothstep(.006,.002,hgFw), near=smoothstep(.12,.02,hgFw), mid=smoothstep(.7,.12,hgFw), vis=hgVis(vWP);
   vec3 sunlit=uSunColor*.30+uSkyAmb;                       // what leaks through a screen that has the sun behind it
   float g1=lnNoise(u*.21+sd), g2=lnNoise(u*vec2(.9,2.3)+sd*3.);
-  if(id==0||id==13||id==9){                                       // board-marked concrete
+  if(id==0||id==13||id==9||id==18){                                       // board-marked concrete
     float bw=.22, row=floor(u.y/bw), len=3.4; float bx=u.x+lnHash(vec2(row,sd))*len; float board=lnHash(vec2(row,floor(bx/len)+sd));
     vec3 tx=texture2D(tConc,u*.22+sd).rgb; float tl=dot(tx,vec3(.33));
     c=(id!=13?vec3(.405,.357,.300):vec3(.26,.213,.165))*(.50+.80*tl)*(1.+(board-.5)*(id==0?.13:.08)*mid);
     c*=.80+.4*g1; c=mix(c,c*vec3(.60,.58,.55),smoothstep(.52,.85,lnNoise(vec2(u.x*.8+sd,u.y*.07))*.7+lnNoise(vec2(u.x*2.9+sd,u.y*.11))*.3)*.75);
     float jn=max(hgLine(u.y,bw,.012),hgLine(bx,len,.012)*.8); c*=1.-jn*.16*mid;
     vec2 th=(fract(u/vec2(2.7,1.32))-.5)*vec2(2.7,1.32); float hole=smoothstep(.034,.022,length(th)); c*=1.-hole*.6*near;
-    hgH=((board-.5)*.012+tl*.018-jn*.01-hole*.02)*mid; hgRough=.78; c*=1.+.28*smoothstep(.07,.0,e)*near+.12*smoothstep(.25,.0,e)*mid;
-    float damp=smoothstep(190.,20.,vWP.y); c*=mix(vec3(1.),mix(vec3(.60,.62,.55),vec3(.36,.42,.30),smoothstep(.45,.75,g1*.6+lnNoise(vec2(u.x*.5+sd,u.y*.05))*.4)),damp); } // darker, mossy concrete down in the wet air
+    hgH=((board-.5)*.012+tl*.014*smoothstep(.014,.004,hgFw)-(jn*.01+hole*.02)*fine)*mid; hgRough=.78;
+    if(id==18){                                           // stems: cast in lifts of 3.6 m, each its own tone, with a shadowed joint and streaks of lime and damp below it
+      float ly=u.y/3.6, lf=fract(ly), lh=lnHash(vec2(floor(ly),sd+2.)); c=mix(c,vec3(.36,.33,.29)*(.55+.9*tl),.55)*(.94+.34*lh); float gr=smoothstep(.024,.007,.5-abs(lf-.5)); c*=1.-.62*gr*mid; hgH-=.05*gr*mid; hgH*=.5;
+      float run=lnNoise(vec2(u.x*2.3+sd,u.y*.05))*.6+lnNoise(vec2(u.x*6.1,floor(ly)*3.))*.4; c=mix(c,vec3(.42,.40,.35)*(.7+.4*tl),smoothstep(.62,.80,run)*smoothstep(.0,.9,lf)*.55); c=mix(c,c*vec3(.46,.47,.42),smoothstep(.50,.28,run)*(.25+.35*lf)); }
+    c*=1.+.28*smoothstep(.07,.0,e)*near+.12*smoothstep(.25,.0,e)*mid;
+    float damp=smoothstep(190.,20.,vWP.y); c*=mix(vec3(1.),mix(vec3(.68,.67,.62),vec3(.42,.45,.36),smoothstep(.45,.75,g1*.6+lnNoise(vec2(u.x*.5+sd,u.y*.05))*.4)),damp); } // darker, mossy concrete down in the wet air
   else if(id==1||id==2||id==15){                           // weathered bronze, pale metal, dark steel sheet
     vec2 ps=vec2(6.4,2.9); vec2 q=u+vec2(sd*1.7,sd*.9); q.x+=step(1.,mod(floor(q.y/ps.y),2.))*2.1; vec2 cell=floor(q/ps); float ph=id==15?.5:lnHash(cell+sd);
     float brush=texture2D(tMetal,vec2(u.x*.06,u.y*.5)).r; float jn=max(hgLine(q.x,ps.x,.035),hgLine(q.y,ps.y,.035));
     vec3 a=id==1?mix(vec3(.62,.43,.265),vec3(.44,.285,.17),g1):id==2?mix(vec3(.54,.525,.505),vec3(.42,.41,.39),g1):mix(vec3(.17,.165,.16),vec3(.11,.105,.10),g1);
     c=a*(1.+(ph-.5)*(id==15?.10:.24)*mid)*(.88+.24*g2*mid); c=mix(c,c*vec3(.62,.60,.60),smoothstep(.5,.9,lnNoise(vec2(u.x*1.3+sd,u.y*.10)))*.5);
-    c*=1.-jn*.75; hgH=-jn*.02+(brush-.5)*.003*near+(ph-.5)*.0; hgRough=(id==15?.40:id==2?.68:.46)+.16*g2+(ph-.5)*.05; hgMetal=id==2?.34:id==1?.52:.66;
+    c*=1.-jn*.75; hgH=-jn*.02*fine+(brush-.5)*.003*near+(ph-.5)*.0; hgRough=(id==15?.40:id==2?.68:.46)+.16*g2+(ph-.5)*.05; hgMetal=id==2?.34:id==1?.52:.66;
     c*=1.+.55*smoothstep(.05,.0,e)*near; }
-  else if(id==3){                                          // perforated screen, bright behind
-    float open=0.; for(int k=0;k<2;k++){ float rh=k==0?.34:.21; float row=floor(u.y/rh), h=lnHash(vec2(row,sd+float(k)*7.)); float n=lnNoise(vec2(u.x*(k==0?.75:1.6)+h*31.,row*.53+sd)); float cl=lnNoise(vec2(u.x*.16+sd+float(k)*9.,u.y*.21))*.7+lnNoise(vec2(u.x*.5+u.y*.35,u.y*.6+sd))*.3;
-      float o=smoothstep(.70,.84,n*.52+cl*.62); float f=abs(fract(u.y/rh)-.5); o*=mix(.34,smoothstep(.34,.20,f),smoothstep(.30,.08,hgFw)); open=max(open,o*(k==0?1.:.7)*(.35+.9*h)); }
-    c=vec3(.42,.30,.20)*(.75+.5*g1)*(.86+.28*lnHash(floor(u/vec2(4.2,2.1))+sd)); float jn=max(hgLine(u.x,4.2,.05),hgLine(u.y,2.1,.04)); c*=1.-jn*.55; hgMetal=.55; hgRough=.42;
-    float glow=smoothstep(.25,.8,lnNoise(vec2(u.x*.12+sd,u.y*.10)));
-    hgE=(sunlit*vis*(open*2.2+glow*.10)*vec3(1.,.88,.70)*day+open*vec3(2.4,1.5,.8)*lnArt(vWP)*.5)*smoothstep(0.,.5,e); c*=1.-min(open,1.); hgH=-min(open,1.)*.03; }
-  else if(id==4){ vec3 t=texture2D(tTimber,u.yx*vec2(.35,.35)).rgb; float jn=hgLine(u.x,.24,.014); c=t*vec3(.92,.72,.52)*(.7+.6*lnHash(vec2(floor(u.x/.24),sd)))*(1.-jn*.7*mid); hgRough=.55; hgH=-jn*.01; if(sd>2.5) hgE=c*vec3(1.,.86,.52)*1.25*hgVis(vWP); }
-  else if(id==5){ vec3 v=normalize(vWP-cameraPosition); float lit; vec3 n=inverseTransformDirection(normalize(vNormal),viewMatrix); if(dot(n,v)>0.) n=-n;
-    vec3 rm=hgRoom(u,vec3(dot(v,hgT),dot(v,hgB),dot(v,n)),sd,lit); float mull=max(hgLine(u.x,1.3,.06),hgLine(u.y,3.45,.22)); float art=max(lnArt(vWP)*mix(1.,.42,day),.22*day);
-    hgE=rm*(lit*art*1.15+.05)*(1.-mull); hgE=mix(vec3(dot(hgE,vec3(.33)))*.7,hgE,.9); c=mix(vec3(.018,.02,.02),vec3(.10,.085,.07),mull); hgRough=mix(.07,.5,mull); hgMetal=.0; hgH=mull*.03; }
+  else if(id==3){                                          // upright timber slats, a warm room between them
+    float p=.42, f=abs(fract(u.x/p)-.5)*2., slat=smoothstep(.42,.42+max(fwidth(u.x)/p*2.,.04),f); slat=mix(slat,.56,smoothstep(.12,.3,hgFw)); float h=lnHash(vec2(floor(u.x/p),sd));
+    vec3 t=texture2D(tTimber,u.yx*.35).rgb*vec3(.80,.62,.46)*(.7+.5*h); float room=step(.35,lnHash(vec2(floor(u.x/6.3),sd+3.))), art=max(lnArt(vWP)*mix(1.,.45,day),.24*day); c=t*slat; hgE=(1.-slat)*vec3(.62,.40,.20)*art*(.12+.75*room)*(.6+.5*g1); hgH=slat*.04*mid; hgRough=.6; }
+  else if(id==4){ vec3 t=texture2D(tTimber,u.yx*vec2(.35,.35)).rgb; t=mix(vec3(dot(t,vec3(.33))),t,.55); float jn=hgLine(u.x,.24,.014); c=t*vec3(1.,.84,.65)*(.7+.6*lnHash(vec2(floor(u.x/.24),sd)))*(1.-jn*.7*mid); hgRough=.55; hgH=-jn*.01*fine; }
+  else if(id==5){ vec3 v=normalize(vWP-cameraPosition); float lit, st=step(mod(vWP.y+.5,100.),15.); vec2 rs=mix(vec2(5.2,3.45),vec2(7.8,4.9),st), ru=st>.5?vec2(u.x,mod(vWP.y,100.)):u; vec3 n=inverseTransformDirection(normalize(vNormal),viewMatrix); if(dot(n,v)>0.) n=-n;
+    vec3 rm=hgRoom(ru,rs,vec3(dot(v,hgT),dot(v,hgB),dot(v,n)),sd,lit); float mull=max(hgLine(ru.x,1.3*(1.+st*.5),.06),hgLine(ru.y,rs.y,.24)); float art=max(lnArt(vWP)*mix(.36,.42,day),.22*day);
+    hgE=rm*(max(lit,st*.42)*art*3.0+.05)*(1.-mull); c=mix(vec3(.018,.02,.02),vec3(.10,.085,.07),mull); hgRough=mix(.07,.5,mull); hgMetal=.0; hgH=mull*.03; }
   else if(id==6){ vec2 ps=vec2(1.8,.6); vec2 q=u; q.x+=.6*mod(floor(q.y/ps.y),3.); float jn=max(hgLine(q.x,ps.x,.018),hgLine(q.y,ps.y,.018)); float ph=lnHash(floor(q/ps)+sd);
-    c=vec3(.52,.485,.43)*(.80+.3*ph*mid)*(.85+.3*texture2D(tConc,u*.3).r)*(1.-jn*.45*mid)*(.86+.28*g1); hgRough=.72; hgH=-jn*.008; }
-  else if(id==7){ vec3 t=texture2D(tGrass,vWP.xz*.25).rgb, t2=texture2D(tGrass,vWP.xz*.0371+.3).rgb; float p=lnNoise(vWP.xz*.11+4.); float mow=smoothstep(-.3,.3,sin(vWP.x*2.24+sin(vWP.z*.1)*2.)), wear=smoothstep(.62,.86,lnNoise(vWP.xz*.23+11.)); c=t*mix(vec3(1.),t2*3.,.5)*mix(vec3(.62,.72,.42),vec3(.98,.98,.52),smoothstep(.25,.8,p))*.95; c=mix(vec3(dot(c,vec3(.3,.6,.1))),c,.66)*.88*(.94+.12*mow); c=mix(c,vec3(.16,.125,.075)*(.6+t.g*2.),wear*.38); hgRough=.95; hgH=t.g*.06; }
+    c=vec3(.205,.190,.170)*(.72+.46*ph*mid)*(.85+.3*texture2D(tConc,u*.3).r)*(1.-jn*.45*mid)*(.86+.28*g1); hgRough=.72; hgH=-jn*.008*fine; }
+  else if(id==7){ vec3 t=texture2D(tGrass,vWP.xz*.25).rgb, t2=texture2D(tGrass,vWP.xz*.0371+.3).rgb; float p=lnNoise(vWP.xz*.11+4.); float mow=smoothstep(-.3,.3,sin(vWP.x*2.24+sin(vWP.z*.1)*2.)), wear=smoothstep(.55,.86,lnNoise(vWP.xz*.23+11.)*.7+lnNoise(vWP.xz*1.3)*.3); c=t*mix(vec3(1.),t2*3.,.5)*mix(vec3(.50,.60,.38),vec3(.74,.76,.50),smoothstep(.25,.8,p))*.70; c*=.72+.5*lnNoise(vWP.xz*3.1)*mid+.12*lnNoise(vWP.xz*13.)*near; c=mix(vec3(dot(c,vec3(.3,.6,.1))),c,.56)*.84*(.94+.12*mow); c=mix(c,vec3(.16,.125,.075)*(.6+t.g*2.),wear*.38); hgRough=.95; hgH=t.g*.06; }
   else if(id==8){ c=vec3(.05,.045,.04); hgRough=.5; }
-  else if(id==10){ float jn=max(hgLine(u.x,3.,.12),hgLine(u.y,3.4,.12)); c=vec3(.3); hgE=(uSkyAmb*.55+uSunColor*.034)*day*(1.-jn*.7)*mix(.75,1.2,g1)*mix(.26,1.,smoothstep(150.,430.,vWP.y))+vec3(.02,.03,.05)*uNight; }
+  else if(id==10){                                         // celadon glaze on narrow upright tiles
+    vec2 ps=vec2(.16,.62), q=u; q.y+=.31*mod(floor(q.x/ps.x),2.); vec2 k=floor(q/ps); float h=lnHash(k+sd), jn=max(hgLine(q.x,ps.x,.010),hgLine(q.y,ps.y,.010)); float far=smoothstep(.02,.10,hgFw); float t=mix(h,.5,far)*.55+g1*.45;
+    c=mix(vec3(.120,.168,.138),vec3(.37,.42,.345),t*t*1.3); c=mix(c,vec3(.30,.33,.24),smoothstep(.6,.9,g2)*.4); c*=1.-jn*.5*(1.-far); hgRough=mix(.16+.12*h,.34,far); hgH=(-jn*.006+(h-.5)*.002)*near; }
   else if(id==11){ c=vec3(.8,.7,.55); hgE=vec3(1.,.72,.42)*(.25+lnArt(vWP)*7.); }
-  else if(id==12){ float p=abs(fract(u.x/1.1+.5*step(1.,mod(u.y/2.6,2.)))-.5)*2.; c=vec3(.66,.63,.59)*(.7+.35*p); hgH=0.; hgRough=.7; hgE=c*vec3(1.,.84,.66)*(.10+.42*hgVis(vWP)); }
-  else if(id==14){ c=vec3(.02,.03,.03); hgRough=.05; hgMetal=0.; float jn=max(hgLine(u.x,3.2,.08),hgLine(u.y,3.5,.08)); c=mix(c,vec3(.18,.15,.12),jn); hgRough=mix(.05,.5,jn); hgE=(uSkyAmb*.18+uSunColor*.01)*vis*(1.-jn)*vec3(.8,1.,.95); }
-  else if(id==16){ float n=lnFbm(u*.6+sd), s=lnFbm(vec2(u.x*.5,u.y*2.)+sd); c=mix(vec3(.16,.14,.115),vec3(.34,.30,.25),n)*(.7+.6*s); hgH=(n*.4+s*.2); hgRough=.55; if(sd>50.){ c*=.34; hgRough=.16; } }
-  else if(id==17){ vec3 l=texture2D(tLeaf,u*.43).rgb, l2=texture2D(tLeaf,u*.21+.4).rgb; float ms=smoothstep(.45,.70,lnNoise(u*.17+3.)*.7+lnNoise(u*.9)*.3); // leaf litter with moss in drifts
-    c=mix(mix(vec3(.060,.043,.030),vec3(.21,.135,.075),l.b)*(.35+1.3*l.r),mix(vec3(.040,.055,.028),vec3(.115,.140,.062),l2.r)*(.6+.7*l.g),ms)*(.7+.5*g2); hgRough=.95; hgH=l.r*.05; }
-  else if(id==19){ float br=lnNoise(vec2(u.x*.35+sd,u.y*3.)); c=vec3(.66,.50,.33)*(.8+.3*br); hgMetal=.5; hgRough=.34; vec3 vv=normalize(cameraPosition-vWP), n=inverseTransformDirection(normalize(vNormal),viewMatrix); float k=pow(max(dot(n,normalize(vv+uSunDir)),0.),3.); hgE=c*uSunColor*(.034+.15*k)*(.6+.8*br)*vis*day; }
-  else if(id==18){ c=vec3(.42,.30,.23); }
+  else if(id==12){                                         // clipped body of a hedge: the dark leafy mass that finer sprays stand on
+    vec3 l=texture2D(tLeaf,u/.92).rgb, l2=texture2D(tLeaf,u/3.7+.37).rgb; float lump=lnNoise(u*1.1)*.6+lnNoise(u*2.7)*.4, hue=lnNoise(vec2(u.x*.045+sd*3.1,sd));
+    vec3 a=mix(vec3(.050,.064,.040),vec3(.150,.170,.080),lump*.7+l.b*.3); a=mix(a,mix(vec3(.09,.040,.030),vec3(.17,.075,.045),l.b),smoothstep(.86,.93,hue)*step(.70,l.b)); a=mix(a,mix(vec3(.16,.15,.06),vec3(.30,.20,.05),l.b),smoothstep(.17,.11,hue)*step(.55,l.b));
+    c=a*pow(l.r,1.4)*1.25*mix(.6,1.25,l2.g)*(.35+1.0*lump); hgRough=.9; hgH=l.r*.03+lump*.30; }
+  else if(id==14){                                         // timber gills under a basin, grazed by the lamps at its neck
+    vec3 t=texture2D(tTimber,u.yx*.30).rgb; float jn=hgLine(u.x,.24,.012); t=mix(vec3(dot(t,vec3(.33))),t,.55); c=t*vec3(.98,.80,.60)*(.72+.5*lnHash(vec2(floor(u.x/.24),sd)))*(1.-jn*.6*mid); hgRough=.55; hgH=-jn*.008*fine; }
+  else if(id==16){ float n=lnFbm(u*1.6+sd), s=lnFbm(vec2(u.x*1.1,u.y*3.)+sd), up=inverseTransformDirection(normalize(vNormal),viewMatrix).y; c=mix(vec3(.13,.12,.10),vec3(.29,.27,.23),n)*(.6+.7*s); c=mix(c,vec3(.052,.066,.034)*(.6+.9*n),smoothstep(.35,.75,up*.6+lnNoise(u*1.3+sd)*.55)*(sd>50.?.45:.8)); hgH=(n*.4+s*.2); hgRough=.55; if(sd>50.){ c*=.50; hgRough=.24; } }
+  else if(id==17){ vec3 l=texture2D(tLeaf,u*.83).rgb, l2=texture2D(tLeaf,u*.37+.4).rgb; float wet=clamp(sd,0.,1.), ms=smoothstep(.50,.80,lnNoise(u*.17+3.)*.55+lnNoise(u*.9)*.3+l2.g*.15)*(1.-wet*.7); // leaf litter with moss in drifts
+    c=mix(mix(vec3(.050,.040,.030),mix(vec3(.098,.080,.059),vec3(.118,.086,.054),step(.8,l.b)),l.b)*(.30+1.3*l.r),mix(vec3(.034,.043,.024),vec3(.083,.098,.052),l2.r)*(.5+.9*l.g),ms)*(.55+.8*lnNoise(u*.31+sd));
+    float peb=lnNoise(u*4.3)*.6+lnNoise(u*9.7)*.4; c=mix(c,mix(vec3(.040,.036,.030),vec3(.135,.125,.105),smoothstep(.4,.75,peb)),smoothstep(.35,.8,wet+(g2-.5)*.5)); c*=1.-.45*wet; hgRough=mix(.95,.52,wet*wet); hgH=l.r*.05*(1.-wet)+peb*.05*wet; }
   if(id==9){                                               // climbing leaves over the concrete, in vertical drifts
     float s0=floor(sd), m=lnNoise(vec2(u.x*.13+s0*1.7,u.y*.032+s0))*.62+lnNoise(vec2(u.x*.41+s0,u.y*.13+7.))*.38-(.50+(.5-fract(sd))*.62), hue=lnNoise(vec2(u.x*.055+s0*3.1,u.y*.045+40.));
     vec3 l=texture2D(tLeaf,u/1.55).rgb, l2=texture2D(tLeaf,u/5.3+.37).rgb; float lump=lnNoise(u*.9+s0)*.6+lnNoise(u*2.3)*.4; float k=smoothstep(-.012,.012,m+(l.g-.5)*.10*(1.-smoothstep(.02,.2,hgFw))+(lump-.5)*.07);
     c*=1.-.45*smoothstep(-.10,0.,m)*(1.-k);                  // stained and shaded concrete round the growth
-    vec3 a=mix(vec3(.056,.070,.050),vec3(.160,.176,.112),lump*.75+l.b*.25); a=mix(a,mix(vec3(.15,.034,.032),vec3(.33,.085,.055),l.b),smoothstep(.79,.86,hue)*step(.42,l.b)); a=mix(a,mix(vec3(.20,.17,.06),vec3(.50,.24,.04),l.b),smoothstep(.14,.09,hue)*step(.42,l.b));
+    vec3 a=mix(vec3(.056,.070,.050),vec3(.160,.176,.112),lump*.75+l.b*.25); a=mix(a,mix(vec3(.15,.034,.032),vec3(.33,.085,.055),l.b),smoothstep(.86,.92,hue)*step(.55,l.b)); a=mix(a,mix(vec3(.20,.17,.06),vec3(.50,.24,.04),l.b),smoothstep(.14,.09,hue)*step(.42,l.b));
     c=mix(c,a*pow(l.r,1.5)*1.75*mix(.6,1.25,l2.g)*(.32+1.15*lump),k); hgRough=mix(hgRough,.72,k); hgH=mix(hgH,l.r*.05+lump*.38,k); }
-  if(id<=4||id==12||id==13||id==15){ vec3 n=inverseTransformDirection(normalize(vNormal),viewMatrix); float k=sd-floor(sd); if(k>.5&&uNight<.9) hgE+=c*uSunColor*.11*hgDapple(vWP)*vis*mid; }
-  if(id!=5&&id!=10&&id!=11) hgE+=c*hgBounce(vWP,inverseTransformDirection(normalize(vNormal),viewMatrix));
+  if(id==18){ vec2 q=hgStrand(u,sd); vec3 l=texture2D(tLeaf,u/1.1).rgb, l2=texture2D(tLeaf,u/4.1+.37).rgb; float w=q.y, m=w-q.x+(l.g-.5)*.16*near+(lnNoise(u*2.6)-.5)*.22; float k=smoothstep(-.012,.012+hgFw,m)*step(.03,w), wood=smoothstep(.035+hgFw,.02,q.x)*step(.001,w)*mid;
+    c*=1.-.5*smoothstep(-.22,0.,m)*step(.03,w); c=mix(c,vec3(.085,.065,.045),wood); c=mix(c,mix(vec3(.036,.048,.030),vec3(.105,.128,.066),l2.r*.6+l.b*.4)*pow(l.r,1.3)*2.1,k); hgRough=mix(hgRough,.72,k); hgH=mix(hgH,l.r*.06+.06,k); }
+  if(id==13){ vec2 g=(fract(u/vec2(2.8,2.8))-.5)*2.8; float r=length(g); float cof=max(hgLine(u.x,2.8,.22),hgLine(u.y,2.8,.22)); c*=1.-.45*cof*mid; hgE+=vec3(1.,.70,.40)*smoothstep(.15,.10,r)*(lnArt(vWP)*5.+.10)*step(.45,lnHash(floor(u/2.8)+sd))*smoothstep(.13,.04,hgFw)+vec3(1.,.70,.40)*lnArt(vWP)*.022*smoothstep(.04,.13,hgFw); }   // coffers with a lamp in some of them
+  hgE+=c*vL.z*vec3(1.,.77,.50)*(2.2*lnArt(vWP)+1.5*day*hgVis(vWP)+.22);              // lamps close by
+  if(id!=5&&id!=11) hgE+=vL.x*c*hgBounce(vWP,inverseTransformDirection(normalize(vNormal),viewMatrix));
   diffuseColor.rgb=c; }`;
 
+// Climbers on a stem: 14 strands round it, each a wandering woody stem in a ribbon of leaves. The same sums place the
+// sprays (climber() in hero-garden-build.js), so leaves in relief sit on the painted ones. x: distance from the strand, y: half width of leaves.
+const IVYF = /* glsl */`
+const float HGC=.98730;
+vec2 hgStrand(vec2 u, float sd){ vec2 best=vec2(9.,0.); float b=floor(u.x/HGC); for(int k=-1;k<=1;k++){ float i=mod(b+float(k)+14.,14.), y=u.y; float x=(b+float(k)+.5)*HGC+.36*sin(y*.23+i*2.4+sd)+.17*sin(y*.61+i*4.1);
+  float s=.5+.5*sin(y*.045+i*1.9+sd*2.), w=.30*smoothstep(.30,.85,s)*(.75+.25*sin(y*.9+i))+.55*exp(-max(y,0.)/7.); float d=abs(u.x-x); if(d-w<best.x-best.y) best=vec2(d,w); } return best; }
+`;
 const N = { F: BOUNCE + FPARS };
 export const solidMat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide }), 'hg-solid', {
   uniforms: { tConc: { value: null }, tGrass: { value: null }, tTimber: { value: null }, tMetal: { value: null }, tLeaf: { value: null } },
-  vPars: 'attribute vec2 aU; attribute vec4 aE; attribute vec2 aM; varying vec2 vU; varying vec4 vE; varying vec2 vM;', vertex: 'vU=aU; vE=aE; vM=aM;',
-  fPars: N.F, color: COLOR, rough: 'roughnessFactor=clamp(hgRough,.04,1.); metalnessFactor=hgMetal;',
+  vPars: 'attribute vec2 aU; attribute vec4 aE; attribute vec2 aM; attribute vec4 aL; varying vec2 vU; varying vec4 vE; varying vec2 vM; varying vec3 vL;', vertex: 'vU=aU; vE=aE; vM=aM; vL=aL.xyz;',
+  fPars: N.F + IVYF, color: COLOR, rough: 'roughnessFactor=clamp(hgRough,.04,1.); metalnessFactor=hgMetal;',
   normal: `{ vec3 vp=-vViewPosition; vec3 sx=dFdx(vp), sy=dFdy(vp); vec3 r1=cross(sy,normal), r2=cross(normal,sx); float dt=dot(sx,r1); vec2 dh=vec2(dFdx(hgH),dFdy(hgH)); vec3 g=sign(dt)*(dh.x*r1+dh.y*r2); vec3 nn=abs(dt)*normal-clamp(g,-abs(dt)*.9,abs(dt)*.9); float nl=length(nn); if(nl>1e-12) normal=nn/nl; }`,
   emissive: 'totalEmissiveRadiance=hgE;',
-  final: `if(vM.x!=10.&&vM.x!=11.){ vec3 n=inverseTransformDirection(normal,viewMatrix); float oc=hgOcc(vWP,n); gl_FragColor.rgb-=(reflectedLight.indirectDiffuse+reflectedLight.indirectSpecular)*(1.-oc);
-    gl_FragColor.rgb+=diffuseColor.rgb*(directLight.color*max(dot(n,uSunDir),0.)*.16*lnInside(vWP)+hgHelio(vWP,n,0.)*RECIPROCAL_PI*1.2); }`,
+  final: `if(vM.x!=11.){ vec3 n=inverseTransformDirection(normal,viewMatrix); float oc=hgOcc(vWP,n)*vL.x; gl_FragColor.rgb-=(reflectedLight.indirectDiffuse+reflectedLight.indirectSpecular)*(1.-oc);
+    gl_FragColor.rgb+=diffuseColor.rgb*(directLight.color*max(dot(n,uSunDir),0.)*.16*lnInside(vWP)+(vL.y>.01?hgHelio(vWP,n,0.)*vL.y*RECIPROCAL_PI*1.2*clamp(1.-1.4*directLight.color.g/max(uSunColor.g,1e-3),0.,1.):vec3(0.)));
+    if(vM.x!=5.){ float L=dot(gl_FragColor.rgb,vec3(.3,.6,.1)); if(L>.24) gl_FragColor.rgb*=(.24+(L-.24)/(1.+(L-.24)*2.6))/L; } }`,   // pale floors in full sun keep their joints
 });
 export function loadTextures() {
   const o = solidMat; const u = { tConc: tex('textures/concrete_light_albedo.webp', { srgb: true }), tGrass: tex('textures/grass_albedo.webp', { srgb: true }), tTimber: tex('textures/timber_deck_albedo.webp', { srgb: true }), tMetal: tex('textures/metal_brushed_albedo.webp', {}), tLeaf: leafTile() };

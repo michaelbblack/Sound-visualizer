@@ -27,7 +27,7 @@ import { M } from '../materials.js';
 import { Scatter, X0, BAY0 } from './hero-falls-kit.js';
 import { materials, leafLight, BOUNCE, HAZE } from './hero-falls-materials.js';
 import { architecture } from './hero-falls-arch.js';
-import { T, WATER, ground, floorAt, contour, tierAt, kindAt, basin, fieldTexture, landMeshes, fallMeshes, rockGeometry, savannaTree, grassClump, figure, noise, floorPath, gallery, RISE, POURS, DISHES, FLOOR_POOL } from './hero-falls-land.js';
+import { T, WATER, BANKS, poolOut, moundGeometry, ground, floorAt, contour, tierAt, kindAt, basin, fieldTexture, landMeshes, fallMeshes, rockGeometry, savannaTree, grassClump, figure, noise, floorPath, gallery, RISE, POURS, DISHES, FLOOR_POOL } from './hero-falls-land.js';
 
 export const views = [
   { id: 'falls', name: 'Water parasols', X: X0 + 101, y: T, z: 11, yaw: 157, pitch: 15, hour: 17.2, fov: 66 },
@@ -58,7 +58,7 @@ export async function create(ctx) {
     gumA: [1, 14, { flat: .25, fork: .30, cells: OLV, cards: 5, leaf: .34 }], gumB: [2, 16, { flat: .35, fork: .16, stems: 3, cells: MIX, cards: 4, leaf: .36 }],
     umbA: [7, 9, { flat: .8, fork: .30, cells: ['acacia', 'olive'], cards: 5, leaf: .30 }], umbB: [12, 7, { flat: .75, fork: .2, stems: 3, cells: ['acacia', 'olive'], cards: 4, leaf: .27 }],
     oak: [5, 10, { flat: .45, fork: .18, stems: 3, cells: OLV, cards: 5, leaf: .33 }], weep: [9, 9, { flat: .5, fork: .3, droop: 1, cells: OLV, cards: 5, leaf: .28 }],
-    dry: [8, 6, { flat: .5, fork: .2, stems: 3, depth: 4, cells: ['olive', 'olive', 'amber'], cards: 6, leaf: .24 }], sap: [15, 4.4, { flat: .1, fork: .3, depth: 3, cells: OLV, cards: 8, leaf: .22 }],
+    dry: [8, 6, { flat: .5, fork: .2, stems: 3, depth: 4, cells: ['olive', 'olive', 'acacia'], cards: 6, leaf: .24 }], sap: [15, 4.4, { flat: .1, fork: .3, depth: 3, cells: OLV, cards: 8, leaf: .22 }],
     gumR: [3, 11, { flat: .6, fork: .24, cards: 4, leaf: .8, depth: 3 }], gumS: [2, 13, { flat: .45, fork: .3, cards: 4, leaf: .85, depth: 3 }], dryS: [8, 6, { flat: .5, fork: .26, cards: 6, leaf: .43, depth: 2 }] };
   /** draws nothing itself, but its shadow counts */
   const ghost = m => { if (ghost.m) return ghost.m; ghost.m = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false, fog: false }); return ghost.m; };
@@ -71,9 +71,9 @@ export async function create(ctx) {
       const L = leaf(), c = (geometry, cast = false) => ({ geometry, ...L, cast }), k = key.replace(/[01F]$/, ''), lo = key.endsWith('1'), fine = key.endsWith('F');
       if (TREES[k]) { // F: finest, for trees beside the paths. Shadows are cast by the plain version of the same tree
         const [seed, H, o] = TREES[k], make = p => savannaTree(plants, CELL, seed, H, { ...o, ...p }), plain = { lod: true, depth: 2, cards: 4, leaf: o.leaf * 3 };
-        v = k === 'dryS' ? c(make({ lod: true, cards: 4, leaf: o.leaf * 1.25 })) : lo ? c(make(lo ? { lod: true, depth: 3, cards: 4, leaf: o.leaf * 2.1 } : {}), true) : [c(make(fine ? { cards: Math.round(o.cards * 1.7), leaf: o.leaf * .68 } : { depth: Math.max(3, (o.depth ?? 5) - 1), cards: Math.max(3, Math.round(o.cards * .8)), leaf: o.leaf * 1.45 })), { geometry: make(plain), material: ghost(L.material), depthMaterial: L.depthMaterial, cast: true, receive: false }]; }
+        v = k === 'dryS' ? c(make({ lod: true, cards: 4, leaf: o.leaf * 1.25 })) : lo ? c(make(lo ? { lod: true, depth: 3, cards: 4, leaf: o.leaf * 2.1 } : {}), true) : [c(make(fine ? { cards: Math.round(o.cards * 1.7), leaf: o.leaf * .68 } : { depth: Math.max(3, (o.depth ?? 5) - 1), cards: Math.max(3, Math.round(o.cards * .62)), leaf: o.leaf * 1.62 })), { geometry: make(plain), material: ghost(L.material), depthMaterial: L.depthMaterial, cast: true, receive: false }]; }
       else if (key === 'grass') v = c(plants.tuft('grass', 1.1, .75)); else if (key === 'reed') v = c(plants.tuft('reed', 1.3, 1.9));
-      else if (key === 'bush') v = c(plants.shrub('olive', 2, 20, .4)); else if (key === 'bushB') v = c(plants.shrub('round', 1, 18, .42)); else if (key === 'gold') v = c(plants.shrub('amber', 6, 16, .38)); else if (key === 'white') v = c(plants.shrub('glossy', 5, 16, .4));
+      else if (key === 'bush') v = c(plants.shrub('olive', 2, 20, .4)); else if (key === 'bushB') v = c(plants.shrub('round', 1, 18, .42)); else if (key === 'white') v = c(plants.shrub('glossy', 5, 16, .4));
       else if (key === 'vine') v = c(plants.vine(2, 6, 4, 5)); else if (key === 'vineFar') v = c(plants.vine(2, 6, 4, 2, 1)); else if (key === 'broad') v = c(plants.tree('broad', 0, density), true); else if (key === 'broad1') v = c(plants.tree('broad', 1, density), true); else if (key === 'blob') v = c(plants.blob('blob'));
       for (const p of [].concat(v || [])) p.geometry.userData.shared = true;
     }
@@ -82,7 +82,7 @@ export async function create(ctx) {
 
   /* ---------- placement ---------- */
   const DRY = [2.0, 1.5, .86], DUSK = [1.15, .95, .68], OL = [1.6, 1.4, 1.0], FRESH = [1.55, 1.55, .9], RUST = [1.7, 1.1, .7], jitter = (r, c, a = .16) => { const k = r.range(1 - a, 1 + a); return [c[0] * k * r.range(.94, 1.06), c[1] * k, c[2] * k]; };
-  const core = s => Math.abs(s - Math.round(s / 140) * 140), SHRUB = ['bush', 'bushB', 'gold', 'bush'];
+  const core = s => Math.abs(s - Math.round(s / 140) * 140), SHRUB = ['bush', 'bushB', 'bushB', 'bush'];
   function planting(I, lod) {
     const zone = y => { const k = Math.floor(y / 100) * 100; I.near(k + 14, k + 84, 30); };
     return {
@@ -111,12 +111,15 @@ export async function create(ctx) {
       for (let s = -209; s < 209; s += step) for (let z = 36; z < 75; z += step) {
         const p = s + r.range(-.5, .5) * step, q = z + r.range(-.5, .5) * step; if (!free(p, q)) continue; const h = ground(p, q), k = tierAt(p, q), B = basin(Math.min(k, 9)), wet = k < 10 ? Math.max(B[0] - p, p - B[1]) : 99, n = noise(p * .07 + 90, q * .09 + 90), u = r();
         if (wet < 3.2 && u < .85) I.add(u < .5 ? 'reed' : r.pick(SHRUB), p, h - .06, q, { k: r.range(.5, .95), yaw: r() * 6, c: jitter(r, r.pick([OL, FRESH])) });
-        else if (n > .44 && u < (n - .3) * 1.7 || u < .06) I.add(r.pick(['bush', 'bushB', 'gold', 'bush', 'bushB', 'white']), p, h - .1, q, { k: r.range(.45, 1.2) * (lod ? 1.6 : 1), ky: r.range(.7, 1.2), yaw: r() * 6, c: jitter(r, r.pick([OL, DUSK, DRY, FRESH])) });
+        else if (n > .44 && u < (n - .3) * 1.7 || u < .06) I.add(r.pick(['bush', 'bushB', 'bush', 'bushB', 'white']), p, h - .1, q, { k: r.range(.45, 1.2) * (lod ? 1.6 : 1), ky: r.range(.7, 1.2), yaw: r() * 6, c: jitter(r, r.pick([OL, DUSK, DRY, FRESH])) });
         else if (lod && u < .6) I.add('grass', p, h - .06, q, { k: r.range(.8, 1.6), ky: .7, yaw: r() * 6, c: jitter(r, DRY) });
       }
       I.near();
     }
-    const rock = (s, z, k, ky, y, sink = .3) => I.add('rock' + r.int(0, 2) + (lod > 1 ? 'c' : 's'), s, (y ?? ground(s, z)) - k * sink, z, { k, ky, kx: r.range(.85, 1.35), yaw: r() * 6, tilt: r.range(-.14, .14), c: jitter(r, [1, 1, 1], .16) });
+    // cushions along the front of the steps, hanging over the coping; low planting in the troughs by the pool
+    if (lod < 2) { if (!lod) I.near(T - 4, T + 16, 110); for (let k = 1; k < 12; k++) { const y = T + RISE * k; for (let s = -208; s < 149; s += lod ? 5 : 3.3) { if (kindAt(k, s) !== 'plant' || noise(s * .09 + k * 5, k * 3.3) < .40) continue; const z = contour(k - 1, s) + .35; if (core(s) < 12 && z < 66 || tierAt(s, z + .3) !== k) continue; I.add(r.pick(['bush', 'bushB', 'bushB', 'white']), s, y - .12, z, { k: r.range(.45, .8) * (lod ? 1.5 : 1), ky: .8, yaw: r() * 6, c: jitter(r, r.pick([OL, FRESH, OL, DRY])) }); } }
+      if (!lod) I.near(T - 4, T + 16, 70); for (const [a, b] of BANKS) for (let s = a + .5; s < b - .3; s += lod ? 2 : .75) I.add(r.pick(['bush', 'bushB', 'white', 'reed']), s, T + .44, poolOut(s) - 1.12, { k: r.range(.45, .75), yaw: r() * 6, c: jitter(r, r.pick([OL, FRESH])) }); I.near(); }
+    const rock = (s, z, k, ky, y, sink = .3) => I.add('rock' + r.int(0, 1) + (lod > 1 ? 'c' : 's'), s, (y ?? ground(s, z)) - k * sink, z, { k, ky, kx: r.range(.85, 1.35), yaw: r() * 6, tilt: r.range(-.14, .14), c: jitter(r, [1, 1, 1], .16) });
     // river stones where the falls land and in twos and threes among the grass
     if (lod < 3) { for (const p of POURS) if (p.y > WATER + .4 && p.y < 330) for (let i = 0; i < 6; i++) rock(p.s + r.range(-3, 3), p.z + r.range(-1.5, 2.2), r.range(.35, .9), .7, undefined, .15); I.near(T - 4, T + 16, 90); for (let i = 0; i < 70; i++) { const s = r.range(-205, 148), z = r.range(37, 72); if (!free(s, z)) continue; const k = r.range(.25, .8); rock(s, z, k, .7); rock(s + k * 1.5, z + .2, k * .4, .7); } I.near(); }
     /* canyon floor: forest and clearings. Whole trees near the ground, plain crowns from above */
@@ -125,11 +128,11 @@ export async function create(ctx) {
         else I.add('blob', p, 8.5, q, { k: 6.6, c: [.8, .9, .6] }); }
       if (lod < 3) for (let i = 0; i < 34; i++) { const a = i / 34 * 6.283; rock(P.s + Math.cos(a) * P.rs * .97, P.z + Math.sin(a) * P.rz * .97, r.range(.5, 1.6), .7, .1); } }
     /* hedges and small trees on the ordinary boulevards, planters in the hall, and the roof */
-    if (lod < 2) for (let k = 1; k <= 5; k++) for (const sg of [-1, 1]) { const hall = k === 3 && sg > 0; if (!lod) I.near(k * 100, k * 100 + 5, 60); for (let s = -205; s < 205; s += lod ? 3 : hall ? .8 : 2.1) { if (core(s) < 12.5 || noise(s * .06 + k * 9, sg + 30) < (hall ? .53 : .4)) continue; I.add(r.pick(['bush', 'bushB', 'white', 'gold']), s, k * 100 + (hall ? .45 : 0), sg * r.range(33, 34.5), { k: r.range(.8, 1.4), yaw: r() * 6, c: jitter(r, OL) }); if (r.chance(lod ? .2 : .1)) I.add('dryS' + lo, s, k * 100 - .1, sg * 34, { k: r.range(.6, .8), yaw: r() * 6, c: jitter(r, OL) }); } I.near(); }
-    if (lod < 3) { if (!lod) I.near(500, 512, 260); for (let i = 0; i < 60; i++) { const s = r.range(-205, 205), sg = r.pick([-1, 1]); I.add(r.pick(['gumR', 'gumS', 'gumR']) + lo, s, 500.2, sg * (core(s) < 14 ? r.range(70, 86) : r.range(52, 86)), { k: r.range(.5, .8), yaw: r() * 6, c: jitter(r, OL) }); } I.near(); }
+    if (lod < 2) for (let k = 1; k <= 5; k++) for (const sg of [-1, 1]) { const hall = k === 3 && sg > 0; if (!lod) I.near(k * 100, k * 100 + 5, 60); for (let s = -205; s < 205; s += lod ? 3 : hall ? .8 : 2.1) { if (core(s) < 12.5 || noise(s * .06 + k * 9, sg + 30) < (hall ? .53 : .4)) continue; I.add(r.pick(['bush', 'bushB']), s, k * 100 + (hall ? .45 : 0), sg * r.range(33, 34.5), { k: r.range(.8, 1.4), yaw: r() * 6, c: jitter(r, OL) }); if (r.chance(lod ? .2 : .1)) I.add('dryS' + lo, s, k * 100 - .1, sg * 34, { k: r.range(.6, .8), yaw: r() * 6, c: jitter(r, OL) }); } I.near(); }
+    if (lod < 3) { if (!lod) I.near(500, 512, 150); for (let i = 0; i < 60; i++) { const s = r.range(-205, 205), sg = r.pick([-1, 1]); I.add(r.pick(['gumR', 'gumS', 'gumR']) + lo, s, 500.2, sg * (core(s) < 14 ? r.range(70, 86) : r.range(52, 86)), { k: r.range(.5, .8), yaw: r() * 6, c: jitter(r, OL) }); } I.near(); }
     /* visitors in the middle distance; every one stands on a floor that exists */
     if (lod < 2) {
-      const fig = (s, z, y) => I.add('fig' + (r.chance(.8) ? r.int(1, 6) : 0), s, y, z, { k: r.range(.93, 1.05), yaw: r() * 6.283, c: jitter(r, [1, 1, 1], .25) });
+      const fig = (s, z, y) => I.add('fig' + r.pick(y > 310 && y < 330 ? [0, 1, 2, 3, 6] : [1, 2]), s, y, z, { k: r.range(.93, 1.05), yaw: r() * 6.283, c: jitter(r, [1, 1, 1], .25) });
       const group = (s, z, n, spread) => { for (let i = 0; i < n; i++) { const p = s + r.range(-1, 1) * spread, q = z + r.range(-1, 1) * spread * .7, h = floorAt(p, q); if (h !== null && h >= T && (h === T || kindAt(tierAt(p, q), p) === 'paved')) fig(p, q, h); } };
       I.near(T - 4, T + 16, 90);
       for (const [s, z, n, d] of [[114, 14, 5, 1.6], [116, 20, 4, 1.6], [98, 24, 6, 3], [88, 26, 6, 3], [72, 27.6, 5, 3], [58, 24, 6, 2.4], [44, 22, 7, 3], [30, 21, 6, 3], [12, 21, 7, 4], [-14, 22, 6, 4], [-36, 22, 9, 4], [20, 1, 5, 2.4], [4, 6, 4, 2], [50, 33, 6, 3], [30, 32, 7, 4], [-24, 32, 8, 5], [-70, 32, 9, 6], [-110, 32, 8, 7], [-170, 31, 8, 7], [150, 32, 7, 5], [172, 38, 8, 5], [196, 38, 6, 5]]) group(s, z, n, d);
@@ -139,7 +142,7 @@ export async function create(ctx) {
     /* spray and mist */
     const mist = (s, y, z, w, h, a, warm = 0, drift = .2) => I.add('mist', s, y, z, { kx: w, ky: h, c: [a, warm, drift] });
     if (lod < 3) {
-      for (const p of POURS) if (p.y < 330) { const w = p.d[3] * p.w * 2; mist(p.s, p.y + 1.2, p.z, w + 7, 3.4, .5, 0, 1); mist(p.s, p.y + 5, p.z, w + 4, 11, .16, 0, 1); } else mist(p.s, p.y + 1, p.z, p.d[3] * p.w * 2 + 3, 2.4, .3, 0, 1);
+      for (const p of POURS) if (p.y < 330) { const w = p.d[3] * p.w * 2; for (let i = 0; i < 4; i++) { const u = (i - 1.5) / 4; mist(p.s - Math.sin(p.a) * u * w, p.y + r.range(.9, 1.7), p.z + Math.cos(p.a) * u * w, w * .45 + r.range(2.4, 4.5), r.range(1.9, 3.4), .17, 0, 1); } mist(p.s, p.y + 5, p.z, w + 3, 10, .09, 0, 1); } else mist(p.s, p.y + .9, p.z, p.d[3] * p.w * 2 + 2, 1.8, .16, 0, 1);
       mist(75, T, -15, 24, 2.6, .12, .1, .6);
       mist(75, 300, -17, 30, 22, .14, 0, .8); mist(75, 260, -17, 34, 60, .13, 0, .6); mist(75, 190, -16, 40, 80, .12, 0, .5); mist(75, 90, -14, 44, 90, .14, 0, .5); mist(75, 8, -14, 46, 24, .5, 0, .6); mist(75, 26, -14, 30, 50, .24, 0, .6);
       for (let i = 0; i < 7; i++) mist(r.range(-10, 60), 318.5 + r.range(0, 4), r.range(48, 90), r.range(24, 44), r.range(5, 9), r.range(.04, .08), .6, .1);
@@ -151,7 +154,7 @@ export async function create(ctx) {
   /* ---------- one build of the whole district per level of detail ---------- */
   const built = new Map();
   function district(lod) {
-    let d = built.get(lod); if (d) return d; const I = new Scatter(density < 1 ? density * .84 : 1), K = architecture(lod, planting(I, lod)); landMeshes(K, lod); populate(I, K, lod);
+    let d = built.get(lod); if (d) return d; const I = new Scatter(density < 1 ? density * .84 : 1), K = architecture(lod, planting(I, lod)); K.over(); landMeshes(K, lod); K.over(false); populate(I, K, lod);
     d = { K, I, falls: fallMeshes(lod, ctx.q.name === 'high' ? 2 : 1), parts: {} }; built.set(lod, d); return d;
   }
   function buildBay(i, lod) {
@@ -171,12 +174,12 @@ export async function create(ctx) {
 
   /* ---------- grass round the visitor: a fine ring and a coarse one ---------- */
   const lawns = [];
-  if (ctx.q.name !== 'low') for (const [R, count, blades, seg, width, tall, seed] of [[13, 2600, 7, 2, .0066, .50, 3], [48, 4400, 5, 1, .026, .55, 5]]) {
-    const n = Math.round(count * density), g = new THREE.InstancedBufferGeometry(), c = grassClump(seed, blades, seg, width), r = rng(seed, 77), cell = new Float32Array(n * 4); for (let i = 0; i < cell.length; i++) cell[i] = r();
+  if (ctx.q.name !== 'low') for (const [R, count, blades, seg, width, tall, seed] of [[10.5, 4600, 7, 2, .011, .62, 3], [32, 6000, 5, 1, .034, .62, 5], [16, 1700, 0, 52, 0, 0, 8]]) {
+    const n = Math.round(count * density), g = new THREE.InstancedBufferGeometry(), c = blades ? grassClump(seed, blades, seg, width) : moundGeometry(seed, seg), r = rng(seed, 77), cell = new Float32Array(n * 4); for (let i = 0; i < cell.length; i++) cell[i] = r();
     g.setAttribute('position', new THREE.Float32BufferAttribute(c.P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(c.N, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(c.U, 2)); g.setIndex(c.I); g.setAttribute('aCell', new THREE.InstancedBufferAttribute(cell, 4)); g.instanceCount = n;
-    const m = new THREE.Mesh(g, mats.grass(R, tall)); m.frustumCulled = false; m.receiveShadow = true; m.visible = false; m.raycast = () => {}; ctx.scene.add(m); lawns.push(m); }
+    const m = new THREE.Mesh(g, mats.grass(R, tall, !blades)); m.frustumCulled = false; m.receiveShadow = true; m.visible = false; m.raycast = () => {}; m.userData.near = R < 30 ? 37 - R : 5; ctx.scene.add(m); lawns.push(m); }
 
-  /* ---------- the pool's reflection: big shapes, trees and falls seen from below the surface, at half size ---------- */
+  /* ---------- the pool's reflection: big shapes and falls seen from below the surface, at half size ---------- */
   let glass = null, lit = false; const LAYER = 7, px = new THREE.Vector2(), vp = new THREE.Vector3(), look = new THREE.Vector3(), MAPPED = new Set([mats['clad+'], mats['glow+'].material, mats.fall.material]);
   function reflect() {
     const cam = ctx.camera, R = ctx.renderer, size = R.getDrawingBufferSize(px), f = ctx.q.name === 'high' ? .5 : .36, w = Math.max(2, Math.round(size.x * f)), h = Math.max(2, Math.round(size.y * f));
@@ -184,13 +187,13 @@ export async function create(ctx) {
     if (glass.rt.width !== w || glass.rt.height !== h) glass.rt.setSize(w, h);
     const v = glass.cam; vp.setFromMatrixPosition(cam.matrixWorld); cam.getWorldDirection(look); v.position.set(vp.x, 2 * WATER - vp.y, vp.z); v.up.set(0, 1, 0).applyQuaternion(cam.quaternion); v.up.y *= -1; look.y *= -1; v.lookAt(look.add(v.position)); v.updateMatrixWorld(); v.projectionMatrix.copy(cam.projectionMatrix); v.projectionMatrixInverse.copy(cam.projectionMatrixInverse);
     mats.mirror.uMirM.value.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, 1, 0, 0, 0, 0, 1).multiply(v.projectionMatrix).multiply(v.matrixWorldInverse);
-    for (let i = 40; i <= 42; i++) { const c = ctx.chunks.live.get(i); if (!c || c.mirrored === c.group.children.length) continue; c.mirrored = c.group.children.length; for (const o of c.group.children) if (o.userData.reach === undefined && (MAPPED.has(o.material) || o.isInstancedMesh && leaf && o.material === leaf.m?.material && o.geometry.index?.count > 1500)) o.layers.enable(LAYER); }
+    for (let i = 40; i <= 42; i++) { const c = ctx.chunks.live.get(i); if (!c || c.mirrored === c.group.children.length) continue; c.mirrored = c.group.children.length; for (const o of c.group.children) if (o.userData.reach === undefined && (MAPPED.has(o.material))) o.layers.enable(LAYER); }
     const old = R.getRenderTarget(), auto = R.shadowMap.autoUpdate, need = R.shadowMap.needsUpdate; mats.mirror.uMir.value = 0; R.shadowMap.autoUpdate = false; R.shadowMap.needsUpdate = false; if (!lit) { lit = true; ctx.scene.traverse(o => { if (o.isLight) o.layers.enable(LAYER); }); }
     const ca = R.getClearAlpha(); R.setClearAlpha(0); R.setRenderTarget(glass.rt); R.clear(); R.render(ctx.scene, v); R.setClearAlpha(ca); R.setRenderTarget(old); R.shadowMap.autoUpdate = auto; R.shadowMap.needsUpdate = need; mats.mirror.uMir.value = 1;
   }
   let tick = 0;
   function update() {
-    const p = ctx.player, s = p.X - X0, here = Math.abs(s) < 260 && p.y > T - 8 && p.y < 420; for (const m of lawns) m.visible = here && p.y < T + 45 && p.z > -40;
+    const p = ctx.player, s = p.X - X0, here = Math.abs(s) < 260 && p.y > T - 8 && p.y < 420; for (const m of lawns) m.visible = here && p.y > T - 1 && p.y < T + 16 && p.z > m.userData.near;
     mats.mirror.uMir.value = 0; if (ctx.q.name === 'low' || !here || p.y < T - 1 || s < -120 || s > 200) return; if (tick++) reflect();   // the first frame has no shadow maps yet
   }
   return { name: 'hero-falls', heroes: ['falls'], buildBay, views, update };

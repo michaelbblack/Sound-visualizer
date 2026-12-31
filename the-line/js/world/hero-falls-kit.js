@@ -60,9 +60,9 @@ export class Kit {
     for (let i = 0; i < n - 1; i++) for (let j = 0; j < m - 1; j++) { const k = k0 + i * m + j, q = [k, k + m, k + m + 1, k, k + m + 1, k + 1]; if (sg < 0) q.reverse(); B.i.push(...q); }
     return this;
   }
-  /** Section cols(s) = [[y, z], ...] drawn along s from a to b, cut at the bay joints. o as surf, plus y(s, z) for the height */
+  /** Section cols(s) = [[y, z], ...] drawn along s from a to b, cut at the bay joints (ground and water overlap there by 2 cm, against hairline gaps). o as surf, plus y(s, z) for the height */
   sweep(a, b, step, cols, st, o = {}) {
-    for (const [p, q] of spans(a, b)) { const n = Math.max(1, Math.ceil((q - p) / step - 1e-6)), rows = []; for (let i = 0; i <= n; i++) { let t = i / n; if (o.ease) t = .5 - .5 * Math.cos(Math.PI * t); const s = p + (q - p) * t; rows.push(cols(s).map(([y, z]) => [s, o.y ? o.y(s, z) : y, z])); } this.in((p + q) / 2).surf(rows, st, o); } return this.in(null);
+    for (const [p, q] of spans(a, b)) { const n = Math.max(1, Math.ceil((q - p) / step - 1e-6)), rows = []; for (let i = 0; i <= n; i++) { let t = i / n; if (o.ease) t = .5 - .5 * Math.cos(Math.PI * t); const s = p + (q - p + (q < b && st.m ? .02 : 0)) * t; rows.push(cols(s).map(([y, z]) => [s, o.y ? o.y(s, z) : y, z])); } this.in((p + q) / 2).surf(rows, st, o); } return this.in(null);
   }
   /**
    * Prism between two matching loops A and B. sides: one style, or one per edge (null leaves it open).

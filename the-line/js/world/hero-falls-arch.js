@@ -3,7 +3,7 @@
 import { rng } from '../core/rng.js';
 import { planOf } from '../layout.js';
 import { Kit, spans, BAY0 } from './hero-falls-kit.js';
-import { T, WATER, edgeAt, lipZ, noise, contour, gallery, STAIR, SLAB, WEIRS, MOON, poolOut, SLOTS, STOREY, STOREYS, DISHES, dishFoam } from './hero-falls-land.js';
+import { T, WATER, POURS, smooth, edgeAt, lipZ, noise, contour, gallery, STAIR, SLAB, WEIRS, MOON, poolOut, SLOTS, BANKS, STOREY, STOREYS, DISHES } from './hero-falls-land.js';
 
 /* ---------- finishes ---------- */
 const S = (c, p, o = {}) => ({ c, p, ...o });
@@ -25,7 +25,7 @@ function deck(K, k, sg, lod, o = {}) {
   else { K.long(-210, 210, y - 15.2, y - .9, ...Z(31.4, 32), { side: DARK, x: null, X: null });
     if (lod < 2) for (let s = -210, n = 0; s < 209; s += 7, n++) { const z = sg * 26.3, up = n % 2; bar(K, [s, up ? y - 15.2 : y - .9, z], [s + 7, up ? y - .9 : y - 15.2, z], .45, BRONZE_FASCIA); if (!up) K.in(s + .1).box(s - .22, s + .22, y - 15.2, y - .9, ...Z(26.08, 26.52), { side: BRONZE_FASCIA }); K.in(null); } }
 }
-const BRONZE_FASCIA = S(0x6a5140, 0);
+const BRONZE_FASCIA = S(0x6a5140, 0), TREAD = S(0xb7ab98, 0, { g: .6 });
 function bar(K, a, b, w, st) { // flat strut in the plane of a facade
   const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy), nx = -dy / l * w / 2, ny = dx / l * w / 2, f = (p, z) => [[p[0] + nx, p[1] + ny, p[2] - z], [p[0] - nx, p[1] - ny, p[2] - z], [p[0] - nx, p[1] - ny, p[2] + z], [p[0] + nx, p[1] + ny, p[2] + z]];
   K.in((a[0] + b[0]) / 2).loft(f(a, .2), f(b, .2), st).in(null);
@@ -86,10 +86,15 @@ function parasol(K, [s0, z0, rim, R, kind], lod, base) {
     around(Array.from({ length: n + 1 }, (_, i) => { const [r, y] = prof((i / n) ** .8); return ring(r, y); }), STAVE, out, true); K.quiet();
     around([[R - .3, under], [R - .06, under + .12], [R, under + .34]].map(([r, y]) => ring(r, y)), NOSE, p => [p[0] - s0, -R * .4, p[2] - z0]); around([[R, under + .34], [R, rim], [R - .12, rim + .05]].map(([r, y]) => ring(r, y)), NOSE, p => [p[0] - s0, .1, p[2] - z0]);
     if (lod < 3) { around([[R - .12, rim + .05], [R - .5, rim + .03], [R - .52, rim - .4]].map(([r, y]) => ring(r, y)), NOSE, () => [0, 1, 0]);
-      const y = kind === 'water' ? rim - .13 : rim - .25; K.surf((lod || kind !== 'water' ? [.02, R * .5, R - .5] : [.02, .12, .22, .32, .45, .58, .7, .8, .9, 1].map(t => t * (R - .52))).map(r => ring(r, y)), kind === 'water' ? { m: 'water' } : S(0x5a4d30, 0, { moss: .95 }), { hint: [0, 1, 0], uv: (s, yy, z) => [s, z], fx: kind === 'water' ? (s, yy, z) => [2, dishFoam(s, z, rim), .4, .1] : undefined }); }
+      if (kind !== 'water') K.surf([.02, R * .5, R - .5].map(r => ring(r, rim - .25)), S(0x5a4d30, 0, { moss: .95 }), { hint: [0, 1, 0], uv: (s, yy, z) => [s, z] });
+      else { // still water a hand below the rim. uv = metres from the place where water arrives, so ripples can run out from it; the last fx is the size of the foam there (negative: a ring)
+        const from = POURS.find(p => Math.abs(p.y - rim) < 1), out = POURS.filter(p => p.d[0] === s0), c = from ? [from.s, from.z] : [s0, z0], size = from ? from.w * from.d[3] * .8 : -2.6;
+        const draw = (s, z) => { const a = Math.atan2(z - z0, s - s0), r = Math.hypot(s - s0, z - z0) / R; let k = 0; for (const p of out) { const d = Math.abs(Math.atan2(Math.sin(a - p.a), Math.cos(a - p.a))); k = Math.max(k, smooth(p.w + .10, p.w - .02, d) * smooth(.86, .99, r)); } return k; };
+        K.surf((lod ? [.02, R * .5, R - .5] : [.001, .2, .4, .6, .78, .88, .95, 1].map(t => t * (R - .52))).map(r => ring(r, rim - .24)), { m: 'water' }, { hint: [0, 1, 0], uv: (s, yy, z) => [s - c[0], z - c[1]], fx: (s, yy, z) => [2, .42 * draw(s, z), .4, size] });
+        if (lod < 2) for (const p of out) { const n = lod ? 4 : 8, arc = (r, y) => Array.from({ length: n + 1 }, (_, i) => { const a = p.a + (i / n * 2 - 1) * p.w; return [s0 + Math.cos(a) * r, y, z0 + Math.sin(a) * r]; });   // the sheet that slides over the rim
+          const rows = [[R - .7, rim - .22], [R - .46, rim + .09], [R - .1, rim + .10], [R + .05, rim - .02], [R + .07, rim - .16]]; K.surf(rows.map(q => arc(...q)), { m: 'water' }, { hint: [0, 1, 0], uv: (s, yy, z, i, j) => [j / n * 2 * p.w * R, i * .16], fx: () => [0, .34, .7, .1] }); } } }
     K.quiet(false);
   }
-  if (kind === 'water' && lod < 2) K.quiet() && around([[R * .56, rim - .3], [R * .56, rim - .07], [R * .56 + .35, rim - .07], [R * .56 + .35, rim - .3]].map(([r, y]) => ring(r, y)), NOSE, () => [0, 1, 0]) && K.quiet(false);   // inner weir
   // ribs: thin blades standing off the staves, deepest where the dish leaves the trunk
   if (lod < 2) { K.quiet(!open); const count = Math.round(R * (open ? 4.4 : 3.6) / (lod ? 2 : 1)), m = lod ? 4 : open ? 6 : 7, t0 = open ? .02 : .2, w = open ? .11 : .07, L = [[], [], []];
     for (let i = 0; i < count; i++) { const a = i / count * 6.28319, c = Math.cos(a), d = Math.sin(a), inn = [], low = [];
@@ -156,7 +161,9 @@ export function architecture(lod, plants) {
   K.over(false);
 
   /* ---- the hanging ground: slab, parapets and the open screen of the hall below ---- */
-  for (let i = -210; i < 210; i += 14) for (const [p, q] of [[i, Math.min(i + 14, 128)], [Math.max(i, 128), i + 14]]) if (q > p) K.in((p + q) / 2).poly([[p, T - 1.9, edgeAt(p)], [q, T - 1.9, edgeAt(q)], [q, T - 1.9, 97.4], [p, T - 1.9, 97.4]], SOFFIT);
+  { const cut = [...new Set([...Array.from({ length: 31 }, (_, i) => -210 + 14 * i), 128, STAIR.s0, STAIR.s1])].sort((a, b) => a - b);   // open over the grand stair, so daylight falls down the flight
+    const soffit = (p, q, f, g) => K.in((p + q) / 2).poly([[p, T - 1.9, f(p)], [q, T - 1.9, f(q)], [q, T - 1.9, g], [p, T - 1.9, g]], SOFFIT);
+    for (let i = 1; i < cut.length; i++) { const p = cut[i - 1], q = cut[i]; if (p >= STAIR.s0 && q <= STAIR.s1) { soffit(p, q, edgeAt, STAIR.z0); soffit(p, q, () => STAIR.z1, 97.4); } else soffit(p, q, edgeAt, 97.4); } }
   K.in(null);
   const edges = [[-210, -64], [128, 210]];
   for (const [s0, s1] of edges) {
@@ -181,13 +188,26 @@ export function architecture(lod, plants) {
     for (const [p, q] of [[a, WEIRS[0][0] - .5], [WEIRS[2][1] + .5, b]]) { if (lod < 2) K.sweep(p, q, st, s => [[T + 1.06, lipZ(s) - .05], [T + 1.13, lipZ(s) - .05], [T + 1.13, lipZ(s) + .05]], BRASS, { hint: [0, .3, -1] }); if (!lod) K.sweep(p, q, st, s => [[T + .1, lipZ(s)], [T + 1.06, lipZ(s)]], { m: 'pane' }, { hint: [0, 0, 1] }); }
     for (let s = a; s < b; s += 2) { const p = lipZ(s), q = lipZ(s + 2); K.block(s, s + 2, T - 1.6, T + 1.1, Math.min(p, q) - .12, Math.max(p, q) + .12); }
     K.in(74).box(SLAB.s0, SLAB.s1, T - .34, T + .03, SLAB.z0, SLAB.z1, { side: COPE, top: PAVE, bottom: CONC }).in(null); K.floor(SLAB.s0, SLAB.s1, SLAB.z0, SLAB.z1, T + .03);
-    // long benches that follow the pool, timber on a stone foot
-    if (lod < 2) for (const [p, q] of [[-14, 0], [6, 18], [90, 98]]) { const f = s => poolOut(s) - 2.2; K.sweep(p, q, 1.5, s => [[T + .38, f(s)], [T + .46, f(s)], [T + .46, f(s) + .6], [T + .38, f(s) + .6]], FIN, { hint: [0, 1, 0] }); for (const [d, h] of [[.1, -1], [.5, 1]]) K.sweep(p + .2, q - .2, 2, s => [[T, f(s) + d], [T + .4, f(s) + d]], CONC, { hint: [0, 0, h] }); for (let s = p; s < q; s += 2) K.block(s, s + 2, T, T + .46, f(s + 1) - .1, f(s + 1) + .7); }
+    // stone troughs of planting that follow the pool, each with a timber bench along its open side
+    if (lod < 3) for (const [p, q] of BANKS) { const f = s => poolOut(s) - 1.7, st2 = lod ? 3 : 1.2; K.quiet(); K.sweep(p, q, st2, s => [[T, f(s)], [T + .52, f(s) - .03], [T + .55, f(s) + .10], [T + .55, f(s) + .16], [T + .48, f(s) + .18]], COPE, { hint: [0, .3, -1] }); K.sweep(p, q, st2, s => [[T + .48, f(s) + .18], [T + .48, f(s) + .95]], S(0x4a3a26, 0, { moss: .9 }), { hint: [0, 1, 0] }); K.sweep(p, q, st2, s => [[T + .48, f(s) + .95], [T + .55, f(s) + .97], [T + .55, f(s) + 1.13], [T, f(s) + 1.15]], COPE, { hint: [0, .3, 1] });
+      for (const [s, d] of [[p, -1], [q, 1]]) K.in(s).box(s - .09, s + .09, T, T + .55, f(s), f(s) + 1.14, { side: COPE, top: COPE }).in(null);
+      if (lod < 2) { K.sweep(p + .5, q - .5, st2, s => [[T + .40, f(s) - .52], [T + .46, f(s) - .52], [T + .46, f(s) + .0]], FIN, { hint: [0, 1, -.2] }); K.sweep(p + .5, q - .5, st2, s => [[T + .08, f(s) - .30], [T + .40, f(s) - .34]], FINDARK, { hint: [0, 0, -1] }); }
+      K.quiet(false); for (let s = p; s < q; s += 2) K.block(s, Math.min(q, s + 2), T, T + .5, f(s + 1) - .52, f(s + 1) + 1.15); }
   }
   // stair up from the level 3 hall
-  { const { s0, s1, z0, z1 } = STAIR, n = lod ? 10 : 88; for (let i = 0; i < n; i++) { const a = s1 - (s1 - s0) * i / n, b = s1 - (s1 - s0) * (i + 1) / n, y = 300 + 16 * (i + 1) / n; K.in(170).box(b, a, y - (lod ? 1.7 : .5), y, z0 + .4, z1 - .4, { X: CONC, top: PAVE, bottom: COP }); }
-    for (const z of [z0 + .2, z1 - .2]) { K.loft([[s1, 299.6, z - .2], [s1, 301.1, z - .2], [s1, 301.1, z + .2], [s1, 299.6, z + .2]], [[s0, 315.2, z - .2], [s0, 317.1, z - .2], [s0, 317.1, z + .2], [s0, 315.2, z + .2]], [COP, BRASS, COP, COP]); K.block(s0 + 2, s1, T, T + 1.1, z - .2, z + .2); }
-    K.box(s1 - .3, s1, T - 1.9, T + 1.1, z0, z1, { side: PALE, top: BRASS }); K.block(s1 - .4, s1, T, T + 1.1, z0, z1); K.in(null); K.floor(s0, s1, z0 + .4, z1 - .4, 316, 300, 'x'); }
+  { const { s0, s1, z0, z1 } = STAIR, n = lod ? 10 : 88; for (let i = 0; i < n; i++) { const a = s1 - (s1 - s0) * i / n, b = s1 - (s1 - s0) * (i + 1) / n, y = 300 + 16 * (i + 1) / n; K.in(170).box(b, a, y - (lod ? 1.7 : .5), y, z0 + .4, z1 - .4, { X: CONC, top: TREAD, bottom: COP }); }
+    const tread = s => 300 + 16 * (s1 - s) / (s1 - s0), slab = { side: PALE, top: COPE, bottom: COP };
+    for (const [z, e] of [[z0 + .2, -1], [z1 - .2, 1]]) {   // stringer, glass and handrail climb with the flight
+      const seg = (y0, y1, w, st) => K.loft(...[s1, s0].map(s => [[s, tread(s) + y0, z - w], [s, tread(s) + y1, z - w], [s, tread(s) + y1, z + w], [s, tread(s) + y0, z + w]]), st);
+      seg(-1.1, .22, .2, [CONC, COPE, CONC, COP]); if (lod < 2) seg(1.0, 1.07, .04, BRASS); if (!lod) K.poly([[s1, 300.2, z], [s0, 316.2, z], [s0, 317, z], [s1, 301, z]], { m: 'pane', c: 0xffffff });
+      for (let s = s0; s < s1 - 1; s += 3) K.block(s, s + 3, tread(s + 3) - .6, tread(s) + 1.1, z - .12, z + .12);
+      // round the opening above: a kerb with the full depth of the floor, and a balustrade on it
+      const q = z + e * .4; K.box(s0, s1 + .5, T - 1.9, T + .16, Math.min(q - .2, q + .2), Math.max(q - .2, q + .2), slab);
+      if (lod < 2) { K.box(s0, s1 + .3, T + 1.16, T + 1.23, q - .04, q + .04, BRASS); for (let s = s0 + .05; s < s1 + .3; s += 4.8) K.box(s - .03, s + .03, T + .16, T + 1.16, q - .03, q + .03, BRASS); }
+      if (!lod) K.poly([[s0, T + .2, q], [s1 + .3, T + .2, q], [s1 + .3, T + 1.12, q], [s0, T + 1.12, q]], { m: 'pane', c: 0xffffff }); K.block(s0, s1 + .5, T, T + 1.2, q - .2, q + .2); }
+    K.box(s1 + .1, s1 + .5, T - 1.9, T + .16, z0, z1, slab); K.box(s0 - .3, s0, T - 1.9, T - .01, z0 - .4, z1 + .4, { side: PALE, bottom: COP });
+    if (lod < 2) { K.box(s1 + .26, s1 + .34, T + 1.16, T + 1.23, z0 - .2, z1 + .2, BRASS); if (!lod) K.poly([[s1 + .3, T + .2, z0], [s1 + .3, T + .2, z1], [s1 + .3, T + 1.12, z1], [s1 + .3, T + 1.12, z0]], { m: 'pane', c: 0xffffff }); }
+    K.block(s1 + .1, s1 + .5, T, T + 1.2, z0, z1); K.in(null); K.floor(s0, s1, z0 + .4, z1 - .4, 316, 300, 'x'); }
   // hall under the terrace: columns, warm ribs of light
   if (lod < 3) for (let s = -196; s <= 200; s += 28) for (const z of [49, 63, 80, 94]) { if (Math.abs(s - Math.round(s / 140) * 140) < 12 && z < 66) continue; if (s > STAIR.s0 - 3 && s < STAIR.s1 + 2 && z > 42 && z < 58) continue; K.in(s).up([[s - 1, z - .8], [s + 1, z - .8], [s + 1, z + .8], [s - 1, z + .8]], 300, 314.1, CONC, null, null, [[s - 2.4, z - 1.6], [s + 2.4, z - 1.6], [s + 2.4, z + 1.6], [s - 2.4, z + 1.6]]); K.block(s - 1.2, s + 1.2, 300, 304, z - 1, z + 1); }
   K.in(null); if (lod < 2) for (const z of [55, 71.5, 87]) K.long(-208, 156, 313.86, 313.96, z - .12, z + .12, { bottom: LAMP });

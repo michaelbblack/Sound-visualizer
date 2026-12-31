@@ -1,11 +1,11 @@
 // Park district, geometry: a box and quad writer whose faces carry their own size (so the
-// shader can round edges and cut joints in metres), the pixel-cuboid facade generator,
+// shader can round edges and cut joints in metres), ribbons for balconies, rooms,
 // cut boulders and grid surfaces.
 import * as THREE from 'three';
 import { rng } from '../core/rng.js';
 
 /** Surface kinds understood by the 'pix' material (hero-park-mat.js). */
-export const K = { PALE: 0, DARK: 1, RUST: 2, STONE: 3, TIMBER: 4, GLOW: 5, BOOKS: 6, CONCRETE: 7, PLAZA: 8, PAVE: 9, SOFFIT: 10, GLASS: 11, GOLD: 12, PLAIN: 13, BLUE: 14, DECK: 15, ROOM: 16, COURSE: 17 };
+export const K = { PALE: 0, DARK: 1, RUST: 2, STONE: 3, TIMBER: 4, GLOW: 5, BOOKS: 6, CONCRETE: 7, PAVE: 9, SOFFIT: 10, GLASS: 11, BOARD: 12, PLAIN: 13, BLUE: 14, DECK: 15, ROOM: 16, EARTH: 18, RIB: 19, WET: 20 };
 
 const FACES = [   // normal, u axis, v axis
   { n: [1, 0, 0], u: 2, v: 1, su: -1 }, { n: [-1, 0, 0], u: 2, v: 1, su: 1 },
@@ -65,68 +65,6 @@ export class Writer {
   }
 }
 
-const TONE = { 0: 0, 3: .5, 14: 1, 2: 2, 11: 3, 1: 4 };
-/**
- * A wall of cuboids. face: { ax: 'x'|'z', dir: 1|-1, at } is the plane; u runs along the other
- * horizontal axis, v is y. o: { u0, u1, v0, v1, holes: [[u0,u1,v0,v1]], cw: [min,max], ch: [min,max],
- * d: [min,max] protrusion, ids: [[id, weight]...], rag: (u)=>lowest y, detail: 0..1, pick?: (u,v,r)=>id }
- */
-export function facade(W, face, o, seed) {
-  const Main = W, Fine = W.fine || W;          // small parts go to the writer that is only drawn from near by
-  const r = rng(seed, 733), holes = o.holes || [], [cw0, cw1] = o.cw || [2.2, 4.8], [ch0, ch1] = o.ch || [5, 17], [d0, d1] = o.d || [0, 4], det = o.detail ?? 1;
-  const back = o.back ?? 1.6, sum = o.ids.reduce((s, q) => s + q[1], 0);
-  // cladding comes in drifts 15-30 m across, ordered by tone, so neighbours are close in value
-  const ids = [...o.ids].sort((a, b) => TONE[a[0]] - TONE[b[0]]);
-  const id = (u, v) => { const p = o.pick?.(u, v, r); if (p != null) return p; const n = .5 + (.7 * nz(u / 19 + seed * .37, v / 26, seed * 1.7) + .3 * nz(u / 7, v / 9, seed + 5) - .5) * 2.5 + (r() - .5) * .2; let t = Math.max(0, Math.min(.999, n)) * sum; for (const q of ids) if ((t -= q[1]) <= 0) return q[0]; return ids[0][0]; };
-  const isX = face.ax === 'x', D = face.dir, behind = isX ? (D > 0 ? XN : XP) : (D > 0 ? ZN : ZP);
-  const put = (k, u0, u1, v0, v1, n0, n1, sd, mask = ALL & ~behind, ex = o.ex ?? 0, W = Main) => {
-    const a = face.at + D * n0, b = face.at + D * n1, lo = Math.min(a, b), hi = Math.max(a, b);
-    if (isX) W.box(k, lo, hi, v0, v1, u0, u1, mask, sd, ex); else W.box(k, u0, u1, v0, v1, lo, hi, mask, sd, ex);
-  };
-  const emit = (u0, u1, v0, v1) => {
-    if (o.rag) { const b = o.rag((u0 + u1) / 2, r); if (v1 < b + 1.2) return; v0 = Math.max(v0, b + r.range(0, 2.5)); if (v1 - v0 < 1) return; }
-    const sd = r.int(0, 255), k = id((u0 + u1) / 2, (v0 + v1) / 2), g = .05, w = u1 - u0, h = v1 - v0;
-    let d = r.chance(.16) ? d0 - r.range(.6, 1.4) : d0 + (d1 - d0) * Math.pow(r(), 1.25); d = Math.round(d / .3) * .3; if (o.lean) d += o.lean((u0 + u1) / 2, (v0 + v1) / 2);
-    const lo = o.rag ? r.range(0, 1.2) : 0, op = W.open; Fine.open = W.open = Math.round(op * (.42 + .58 * Math.max(0, Math.min(1, (d - d0 + 1.4) / (d1 - d0 + 1.4)))));   // blocks set back see less of the light
-    put(k, u0 + g, u1 - g, v0 + g + lo * .3, v1 - g, -back, d, sd);
-    if (det <= 0 || w < 1) { Fine.open = W.open = op; return; }
-    // raised plates and small blocks riding on the big one
-    if (v0 > (Main.fineTop ?? 1e9)) { Fine.open = W.open = op; return; }        // too high above any visitor to be made out
-    const n = r.int(1, 3) * (r() < det ? 1 : 0);
-    for (let i = 0; i < n; i++) {
-      const pw = Math.min(w * .96, r.pick([.35, .5, .6, .85, 1]) * w), ph = Math.min(h * .96, r.pick([.12, .2, .35, .5]) * h + .4), pu = r.chance(.5) ? u0 + .1 : u1 - pw - .1, pv = v0 + r() * (h - ph) + .05;
-      put(r.chance(.75) ? k : id(pu, pv), Math.max(u0 + .1, pu), Math.min(u1 - .1, pu + pw), pv, pv + ph, d - .1, d + r.pick([.12, .2, .35, .7]), sd, ALL & ~behind, 0, Fine);
-    }
-    if (r() < .5 * det) { const s = r.range(.5, 1.3), pu = r.range(u0 + .1, Math.max(u0 + .15, u1 - s)), pv = r.chance(.6) ? v0 - r.range(.2, .9) : v0 + r() * h; put(k, pu, pu + s, pv, pv + r.range(.8, 2.6), d - .3, d + r.range(.1, .6), sd, ALL & ~behind, 0, Fine); }
-    if (r() < .3 * det) for (let i = 0, m = r.int(3, 9), y = v0 + r() * h * .6; i < m; i++) if (y + i * .34 < v1 - .4) put(K.DARK, u0 + w * .12, u1 - w * .12, y + i * .34, y + i * .34 + .1, d - .1, d + .16, 3, ALL & ~behind, 0, Fine);   // vent fins
-    Fine.open = W.open = op;
-  };
-  const split = (u0, u1, v0, v1, dep) => {
-    for (const q of holes) if (q[0] < u1 - .01 && q[1] > u0 + .01 && q[2] < v1 - .01 && q[3] > v0 + .01) {
-      if (q[0] > u0 + .01) { split(u0, q[0], v0, v1, dep); split(q[0], u1, v0, v1, dep); return; }
-      if (q[1] < u1 - .01) { split(u0, q[1], v0, v1, dep); split(q[1], u1, v0, v1, dep); return; }
-      if (q[2] > v0 + .01) { split(u0, u1, v0, q[2], dep); split(u0, u1, q[2], v1, dep); return; }
-      if (q[3] < v1 - .01) { split(u0, u1, v0, q[3], dep); split(u0, u1, q[3], v1, dep); return; }
-      return;
-    }
-    const w = u1 - u0, h = v1 - v0; if (w < .25 || h < .25) return;
-    const lw = r.chance(.12) ? cw1 * 1.7 : cw1, lh = ch0 + (ch1 - ch0) * r();
-    if (w > lw && (w / lw > h / lh * .5 || h <= lh)) { const m = u0 + Math.max(Math.min(cw0, w / 2), Math.min(w - Math.min(cw0, w / 2), r.range(.3, .7) * w)); split(u0, m, v0, v1, dep + 1); split(m, u1, v0, v1, dep + 1); return; }
-    if (h > lh && h > ch0 * 1.3) { const m = v0 + r.range(.3, .7) * h; split(u0, u1, v0, m, dep + 1); split(u0, u1, m, v1, dep + 1); return; }
-    emit(u0, u1, v0, v1);
-  };
-  // columns first, so long vertical shapes dominate
-  for (let u = o.u0; u < o.u1 - .3;) { let w = r.range(cw0, cw1) * (r.chance(.15) ? 1.8 : 1); if (o.u1 - u - w < cw0 * .7) w = o.u1 - u; split(u, u + w, o.v0, o.v1, 0); u += w; }
-}
-/** Ragged underside: blocks of many lengths hanging from y over a rectangle. */
-export function underside(W, x0, x1, z0, z1, y, len, ids, seed, cell = 3.2, keep) {
-  const r = rng(seed, 97), byTone = [...ids].sort((a, b) => TONE[a] - TONE[b]), pick = (x, z) => byTone[Math.floor(Math.max(0, Math.min(.999, .5 + (nz(x / 13 + seed, z / 13, seed * .7) - .5) * 2.4 + (r() - .5) * .2)) * ids.length)];
-  for (let x = x0; x < x1 - .3;) { let w = Math.min(x1 - x, r.range(.55, 1.4) * cell);
-    for (let z = z0; z < z1 - .3;) { const d = Math.min(z1 - z, r.range(.5, 1.6) * cell), L = len[0] + (len[1] - len[0]) * Math.pow(r(), 1.8);
-      if (!keep || keep(x + w / 2, z + d / 2)) { W.box(pick(x, z), x + .05, x + w - .05, y - L, y + .5, z + .05, z + d - .05, ALL & ~YP, r.int(0, 255));
-        if (r.chance(.35)) (W.fine || W).box(K.DARK, x + w * .2, x + w * .7, y - L - r.range(.2, 1.4), y - L, z + d * .2, z + d * .8, ALL & ~YP, r.int(0, 255)); }
-      z += d; } x += w; }
-}
 /** Room cut into a wall: five warm inner faces, light lines, a balustrade and a few pieces of furniture. */
 export function room(W, face, u0, u1, v0, v1, depth, seed, o = {}) {
   const Main = W, fo = W.fine?.open; if (W.fine) W.fine.open = 0;
@@ -139,6 +77,18 @@ export function room(W, face, u0, u1, v0, v1, depth, seed, o = {}) {
   if (v1 - v0 > 6) { const m = v0 + (v1 - v0) * .48; B(K.ROOM, u0, u1, m - .22, m, depth * .55, depth); for (let i = 0; i < 2; i++) B(K.GLOW, u0 + .3, u1 - .3, m - .3 - i * .01, m - .24, depth * (.6 + i * .2), depth * (.6 + i * .2) + .1); }
   for (let i = 0, n = Math.max(1, (u1 - u0) / 2.4 | 0); i < n; i++) { const c = u0 + 1 + r() * Math.max(.1, u1 - u0 - 2), d = r.range(1, depth * .6); B(K.PLAIN, c - .7, c + .7, v0 + .68, v0 + .74, d, d + .8, ALL, 1); B(K.PLAIN, c - .08, c + .08, v0, v0 + .68, d + .3, d + .46, ALL, 0); for (const s of [-1, 1]) { B(K.PLAIN, c + s * 1.05 - .22, c + s * 1.05 + .22, v0 + .42, v0 + .47, d + .15, d + .6, ALL, 2); B(K.PLAIN, c + s * 1.27 - .03, c + s * 1.27 + .03, v0, v0 + .85, d + .15, d + .6, ALL, 2); } }
   W.open = open; if (W.fine) W.fine.open = fo;
+}
+
+/**
+ * A balcony band that follows a line in plan. xs: stations along x; zf(x): distance of its outer edge from the
+ * canyon axis; back: the same for its inner edge; s: side of the canyon. ids: { f, t, b } front, top and bottom.
+ */
+export function ribbon(W, ids, xs, zf, back, y0, y1, s, seed) {
+  for (let i = 0; i + 1 < xs.length; i++) { const a = xs[i], b = xs[i + 1], za = s * zf(a), zb = s * zf(b), wa = s * back(a), wb = s * back(b), sd = seed + i & 255;
+    const q = (id, p) => W.quad(id, s > 0 ? p : [p[1], p[0], p[3], p[2]], sd);
+    if (ids.f !== undefined) q(ids.f, [[b, y0, zb], [a, y0, za], [a, y1, za], [b, y1, zb]]);
+    if (ids.t !== undefined) q(ids.t, [[a, y1, wa], [b, y1, wb], [b, y1, zb], [a, y1, za]]);
+    if (ids.b !== undefined) q(ids.b, [[a, y0, za], [b, y0, zb], [b, y0, wb], [a, y0, wa]]); }
 }
 
 /** Boulder: a sphere cut by random planes, then weathered. Returns non-indexed-smooth geometry of radius about 1. */

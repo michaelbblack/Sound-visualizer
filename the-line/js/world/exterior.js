@@ -29,11 +29,11 @@ import { landHeight, shoreDistance, SEA_Y } from './exterior-geo.js';
 export { landHeight, shoreDistance };
 
 export const views = [
-  { id: 'crags', group: 'At the edges', name: 'Wadi between rock and mirror', note: 'Granite, dark dykes, and the same range again in the glass', X: 92800, y: -.5, z: 455, yaw: -12, pitch: 7, hour: 16.8, fov: 58 },
+  { id: 'crags', group: 'At the edges', name: 'Wadi between rock and mirror', note: 'Granite, dark dykes, and the same range again in the glass', X: 92927, y: -.4, z: 366, yaw: -9, pitch: 2, hour: 16.8, fov: 58 },
   { id: 'range', group: 'At the edges', name: 'Evening in the granite', note: 'The wall doubling a range at kilometre 92', X: 92250, y: 98, z: 460, yaw: -22, pitch: 1, hour: 17.5, fov: 60, mode: 'drone' },
-  { id: 'morning', group: 'At the edges', name: 'Edge of the shadow', note: 'Half past nine: the wall shades the wadi, not the rock', X: 93760, y: -.5, z: -318, yaw: -18, pitch: 7, hour: 9.5, fov: 55 },
+  { id: 'morning', group: 'At the edges', name: 'Edge of the shadow', note: 'Half past nine: the wall shades the wadi, not the rock', X: 93760, y: 0, z: -318, yaw: -18, pitch: 7, hour: 9.5, fov: 55 },
   { id: 'lagoon', group: 'At the edges', name: 'Lagoon at the west end', note: 'A crescent of shallow water below the northern wall', X: -1250, y: 190, z: -2050, yaw: 48, pitch: -7, hour: 16.9, fov: 58, mode: 'drone' },
-  { id: 'dusk', group: 'At the edges', name: 'Shade roof at dusk', note: 'The first lamps behind 500 m of glass', X: 4737, y: 5.9, z: 668, yaw: -44, pitch: 11, hour: 18.0, fov: 62 },
+  { id: 'dusk', group: 'At the edges', name: 'Shade roof at dusk', note: 'The first lamps behind 500 m of glass', X: 4718.5, y: 7.8, z: 699, yaw: -45, pitch: 9, hour: 18.0, fov: 62 },
 ];
 
 export async function create(ctx) {
@@ -48,6 +48,7 @@ export async function create(ctx) {
   // the glass is solid from both sides; the coping doubles as the roof's outer parapet
   ctx.chunks.extraSolid.push((X, y, z, r) => X > X_WEST - r && X < X_EAST + r && y < HEIGHT + .8 && Math.abs(z) > GLASS_IN - r && Math.abs(z) < HALF + r
     || y < HEIGHT + .8 && X > X_EAST - 2.5 - r && X < X_EAST + r && Math.abs(z) < HALF + r);
+  ctx.chunks.extraSolid.push((X, y, z, r) => Math.abs(z) > 150 && ctx.player.mode !== 'drone' && land.solid(X, y, z, r));      // boulders
 
   return {
     name: 'exterior', buildVariant: wall.buildVariant, landHeight, shoreDistance, seaY: SEA_Y, maps,

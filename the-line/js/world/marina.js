@@ -1,23 +1,48 @@
-// HIDDEN MARINA: gateway, chandelier, harbour, canal, ships and the water taxi.
+// HIDDEN MARINA: gateway, hanging tower, harbour, canal, ships and the water taxi.
+//
+// DESIGN. The gateway is a nave: a harbour mouth shaped the way the tide shapes a shell, by thin ribs growing one
+// behind another. Nineteen ribs of pale cast stone stand 24 m apart. The first seven form tall arches over the
+// water; after the tower the arches part at the crown and lean back until they meet the line of the canyon.
+//   Light. The gaps between the ribs are open to the sky. Day falls through them in tall bright slots, so the mouth
+//   is a rhythm of lit edges and shaded wells all the way in, never a tunnel. Low sun from the sea warms the splays.
+//   Forms. One big curve, repeated and slowly changed. Behind the ribs, homes and terraces stand in drums of three
+//   storeys; a slow wave of balconies climbs diagonally from rib to rib and carries the planting.
+//   Materials. Stone with crushed shell outside; honey and rose glazed tiles on the splayed reveals; timber soffits,
+//   dark bronze, warm rooms. Cool sky light on the broad faces, amber within.
+//   The Lantern. The thirty-storey tower is a lighthouse hung upside down from three ribs: a round, softly lobed
+//   bud of honey glass in a diagonal steel net, wound by three pale blades, ending in a glass-floored lamp room.
+//   The harbour. Two crescent moles curl out into open water like hands, with canopies, palms and moored boats. Inside,
+//   the ribs return as quarter arches over the quays. The liner is ink blue and ivory and carries three wing sails.
+//
 // Static geometry of bays 0-8 streams through the chunk system; everything that moves,
 // and the canal outside the building, lives in groups placed from absolute X each frame.
 import * as THREE from 'three';
 import { BAY, WATER_Y } from '../config.js';
 import { rng } from '../core/rng.js';
-import { Walk, Plants, addMeshes } from './marina-kit.js';
-import { buildGate } from './marina-gate.js';
+import { Walk, Plants, addMeshes, vista, vineMat, NOCAST } from './marina-kit.js';
+import { buildGate, ribMat } from './marina-gate.js';
 import { harbourBay, gateQuays, taxiPier, canal, fleet, outerBasin, overBasin, BERTH } from './marina-harbour.js';
 import { createChandelier, buildSkybridge } from './marina-chandelier.js';
 import { cruiseShip, waterTaxi, yachtGeometry, yachtMat } from './marina-ship.js';
+import { M } from '../materials.js';
 import { createWater, openBasin, wake, BASIN } from './marina-water.js';
 import { plantAt } from './greenery.js';
 import { landHeight } from './exterior-geo.js';
+
+/** Places to stand. y is the floor; for drones it is the height of the feet. */
+export const views = [
+  { id: 'gateway', group: 'Hidden Marina', name: 'Gateway from the sea', note: 'A nave of stone ribs, tall enough for a liner', X: -610, y: 12, z: 40, yaw: -3, pitch: 19, hour: 16.6, mode: 'drone', fov: 64 },
+  { id: 'chandelier', group: 'Hidden Marina', name: 'The Lantern', note: 'Thirty storeys hung upside down over the water', X: 176, y: 300, z: 26, yaw: 188, pitch: 6, hour: 17.0, mode: 'drone', fov: 62 },
+  { id: 'nave-quay', group: 'Hidden Marina', name: 'Quay in the nave', note: 'Walk through the feet of the ribs', X: -30, y: 0, z: 66, yaw: -14, pitch: 24, hour: 16.4, fov: 72 },
+  { id: 'crescents', group: 'Hidden Marina', name: 'Crescent moles from the air', note: 'Boats, palms and canopies on two curved piers', X: -690, y: 190, z: 250, yaw: -26, pitch: -14, hour: 17.3, mode: 'drone', fov: 60 },
+  { id: 'nave-out', group: 'Hidden Marina', name: 'Out to sea', note: 'The arches opening towards the evening', X: 250, y: 150, z: 14, yaw: 181, pitch: 8, hour: 17.6, mode: 'drone', fov: 66 },
+];
 
 export const CANAL_WEST = -2520;
 /** Water taxi piers: berth position, side of the lane and where a passenger stands. */
 export const TAXI_STOPS = [
   { id: 'mouth', name: 'Canal mouth, Red Sea', X: -2440, z: 50.6, foot: 55, y: -2.25, sub: 'Look back at the gateway from the coast' },
-  { id: 'gate', name: 'Gateway quay', X: 236, z: 59.6, foot: 64, y: -2.25, sub: 'Under the chandelier, opposite the cruise berth' },
+  { id: 'gate', name: 'Gateway quay', X: 236, z: 59.6, foot: 64, y: -2.25, sub: 'Beside the Lantern, opposite the liner' },
   { id: 'harbour', name: 'Harbour, lift core 5', X: 700, z: 32.9, foot: 37.6, y: 0, sub: 'Lifts and the express station' },
   { id: 'inner', name: 'Inner basin, lift core 8', X: 1120, z: 32.9, foot: 37.6, y: 0, sub: 'Canyon floor and gardens' },
 ];
@@ -28,6 +53,7 @@ export const palmSpots = () => PALM_CACHE;
 const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export async function create(ctx) {
+  for (const m of [M.lamp, M.paving, M.lawn, M.water, M.soil]) NOCAST.add(m);
   const walk = new Walk(), gate = buildGate(walk), bridge = buildSkybridge(walk), harbour = new Map(), cache = new Map();
   // Everything walkable is known from the start, whatever is streamed in
   for (let i = 0; i <= 2; i++) harbour.set(i, gateQuays(i, walk)); for (let i = 3; i <= 8; i++) harbour.set(i, harbourBay(i, walk));
@@ -36,16 +62,21 @@ export async function create(ctx) {
   // open water is not a floor: the land under the basin has been dug away
   ctx.chunks.extraSolid.push((X, y, z, r, h) => X < CANAL_WEST - 5 || X > 1200 ? false : walk.hit(X, y, z, r, h) || y < 2 && y > -2 && overBasin(X, z) && walk.ground(X, z, y + .6) === null);
 
+  const THIN = new Set([M.metalDark, M.metalLight, M.glassRail, M.bronze, M.concrete, M.glassClear]), BULK = new Set([ribMat, M.stone, M.sandConcrete]), SLIM = new Set([M.bronze, M.metalLight, M.concrete, M.timber, M.glassClear]);
+  // of a vessel only the few largest parts throw a shadow
+  const calm = (g, n) => { const l = []; g.traverse(o => { if (o.isMesh && o.castShadow) l.push(o); }); const size = o => (o.geometry.index?.count ?? 0); l.sort((a, b) => size(b) - size(a)).forEach((o, i) => { if (i >= n) o.castShadow = false; }); return g; };
   const trees = (list, lod) => { const p = list.length ? plantAt?.(list, lod) : null; return p ? p.meshes : []; };
   function buildBay(i, lod) {
     if (i > 8) return null; const meshes = [], X0 = i * BAY, q = harbour.get(i), key = i + '|static', far = lod >= 2;
-    const mine = b => (b[0] + b[1]) / 2 >= X0 - 70 && (b[0] + b[1]) / 2 < X0 + 70 && (!lod || (b[1] - b[0]) * (b[3] - b[2]) > (lod === 1 ? 6 : lod === 2 ? 16 : 60));
-    const add = m => { if (m) meshes.push(m); }, st = cache.get(key) || (() => { const s = { near: q.b.meshes(), far: q.far ? q.far.meshes() : [] }; if (i <= 2) { s.far.push(...gate.bat[i].meshes(), ...bridge[i].meshes()); s.gp = pick(gate.plants, X0); } cache.set(key, s); for (const m of [...s.near, ...s.far]) m.geometry.userData.shared = true; return s; })();
-    if (lod < 2 || i <= 2) meshes.push(...st.near); meshes.push(...st.far);
+    const add = m => { if (m) meshes.push(m); }, st = cache.get(key) || (() => { if (i <= 2) q.far.take(gate.bat[i]).take(bridge[i]); const s = { all: q.b.take(q.far.copy()).meshes(), far: q.far.meshes() }; for (const m of s.all) if (m.material === M.metalLight || m.material === M.bronze || m.material === M.concrete) m.cast = false; for (const m of s.all) if (THIN.has(m.material) || m.material === M.lamp) m.geometry.userData.small = true; if (i <= 2) s.gp = pick(gate.plants, X0); cache.set(key, s); for (const m of [...s.all, ...s.far]) m.geometry.userData.shared = true; return s; })();
+    // further off, posts, rails and joists are thinner than a pixel, and only the big masses throw a shadow worth drawing
+    if (!lod) meshes.push(...st.all); else for (const m of st.far) if (lod === 1 && m.material !== M.glassRail && m.material !== M.water || !THIN.has(m.material) && (i <= 2 || m.material !== M.paving && m.material !== M.timber)) meshes.push(BULK.has(m.material) && lod < 2 ? m : { ...m, cast: false });
     const mirror = i <= 2;
-    if (mirror) { add(gate.pix.mesh(X0, mine, { cast: lod === 0 })); add(gate.pale.mesh(X0, b => (b[0] + b[1]) / 2 >= X0 - 100 && (b[0] + b[1]) / 2 < X0 + 70)); meshes.push(...(lod < 3 ? st.gp.meshes(X0, { cast: lod === 0 }, lod > 0) : st.gp.meshes(X0, { cast: false }, true).slice(0, 1))); }
-    else add(q.pix.mesh(0, lod ? b => (b[1] - b[0]) * (b[3] - b[2]) > (lod === 1 ? 7 : lod === 2 ? 40 : 160) : null, { cast: lod === 0 }));
-    if (lod < 3) { meshes.push(...q.plants.meshes(0, { cast: lod === 0 }, lod > 0)); if (q.boats.length) meshes.push(...fleet(q.boats, i, -3, lod > 0).map(m => ({ ...m, cast: lod === 0 }))); meshes.push(...trees(q.trees, lod)); }
+    const area = b => (b[1] - b[0]) * (b[3] - b[2]), front = lod === 0 ? 9 : lod === 1 ? 14 : lod === 2 ? 40 : 90, P = mirror ? gate.pix : q.pix, dx = mirror ? X0 : 0, here = b => !mirror || (b[0] + b[1]) / 2 >= X0 - 70 && (b[0] + b[1]) / 2 < X0 + 70;
+    add(P.mesh(dx, b => here(b) && area(b) > front, { cast: lod < 2 })); if (!lod) add(P.mesh(dx, b => here(b) && area(b) <= front, { cast: false, small: true }));
+    if (mirror) meshes.push(...(lod < 3 ? st.gp.meshes(X0, { cast: lod === 0 }, true) : st.gp.meshes(X0, { cast: false }, true).slice(0, 1)));
+    if (lod < 3) { meshes.push(...q.plants.meshes(0, { cast: lod === 0 }, lod > 0).slice(0, lod < 2 ? 9 : 1)); if (lod < 2 && q.boats.length) meshes.push(...fleet(q.boats, i, -3, lod > 0).map(m => ({ ...m, cast: lod === 0 }))); if (lod < 2) meshes.push(...trees(q.trees, lod)); }
+    for (let k = 0; k < meshes.length; k++) if (meshes[k].material === vineMat && meshes[k].cast) meshes[k] = { ...meshes[k], cast: false };
     return { meshes, walk: [], solid: [] };
   }
   /** The plants of one gate bay. */
@@ -53,19 +84,30 @@ export async function create(ctx) {
 
   // ---------------------------------------------------------------- canal and moving things
   const outside = new THREE.Group(); ctx.scene.add(outside);
-  const cn = canal(CANAL_WEST, BASIN.x0, walk), bs = outerBasin(walk); { const m = TAXI_STOPS[0]; taxiPier(cn.b, walk, m.X, m.X, 1, 53.2, 60); } addMeshes(outside, [...cn.b.meshes(), ...bs.b.meshes(), bs.pix.mesh(0), ...bs.plants.meshes(0, { cast: false }, true)]);
-  const fleets = new THREE.Group(); outside.add(fleets); for (const s of [-1, 1]) addMeshes(fleets, fleet(bs.boats.filter(q => q.z * s > 0), 31 + s, WATER_Y));
+  const cn = canal(CANAL_WEST, BASIN.x0, walk), bs = outerBasin(walk); { const m = TAXI_STOPS[0]; taxiPier(cn.b, walk, m.X, m.X, 1, 53.2, 60); } addMeshes(outside, [...cn.b.take(bs.b).meshes().map(m => ({ ...m, cast: m.cast && !SLIM.has(m.material) })), ...bs.plants.meshes(0, { cast: false }, true)]);
+  const fine = addMeshes(new THREE.Group(), bs.fine.meshes().map(m => ({ ...m, cast: false }))); outside.add(fine);
+  outside.add(vista([[620, 38], [1010, 33], [1560, 35], [2300, 31], [3500, 33], [5600, 30]]));
+  const fleets = new THREE.Group(); outside.add(fleets); { const l = fleet(bs.boats, 31, WATER_Y, true); addMeshes(fleets, l.map(m => ({ ...m, cast: false }))); l.forEach((m, k) => m.src.forEach((b, i) => { const s = bs.boats.find(q => q.x === b.x && q.z === b.z); s.o = fleets.children[k]; s.i = i; s.m = m.matrices.slice(i * 16, i * 16 + 16); s.c = m.colors.slice(i * 3, i * 3 + 3); })); }
+  // boats within a stone's throw are swapped for their full version: rails, fenders, lines, seams in the deck
+  const CLOSE = 70, SLOTS = 26, none = new THREE.Matrix4().makeScale(0, 0, 0), mt = new THREE.Matrix4(), tint = new THREE.Color(), detail = {}; let cX = 1e9, cZ = 1e9;
+  for (const k of ['big', 'motor', 'sail']) { const o = detail[k] = new THREE.InstancedMesh(yachtGeometry(k), yachtMat, SLOTS); o.count = 0; o.setColorAt(0, tint); o.frustumCulled = false; o.castShadow = o.receiveShadow = true; o.raycast = () => {}; o.visible = false; fleets.add(o); }
+  function berths(p) {
+    if (Math.hypot(p.X - cX, p.z - cZ) < 6) return; cX = p.X; cZ = p.z; const touched = new Set(); for (const k in detail) detail[k].count = 0;
+    for (const s of bs.boats) { const o = detail[s.k], near = p.y < 60 && Math.hypot(s.x - cX, s.z - cZ) < CLOSE && o.count < SLOTS; if (near) { o.setMatrixAt(o.count, mt.fromArray(s.m)); o.setColorAt(o.count++, tint.fromArray(s.c)); } if (near !== !!s.near) { s.near = near; s.o.setMatrixAt(s.i, near ? none : mt.fromArray(s.m)); touched.add(s.o); } }
+    for (const o of touched) o.instanceMatrix.needsUpdate = true; for (const k in detail) { const o = detail[k]; o.visible = o.count > 0; o.instanceMatrix.needsUpdate = true; o.instanceColor.needsUpdate = true; }
+  }
   openBasin(ctx);
-  const SEG = 175, segs = []; for (let x = CANAL_WEST; x < -70; x += SEG) segs.push({ x, list: [...cn.spots, ...bs.spots].filter(p => p.X >= x && p.X < x + SEG).map(p => ({ ...p, x: p.X, y: p.y < 0 ? landHeight(p.X, p.z) - .1 : p.y })), lod: -1, g: null });
+  const SEG = 350, segs = []; for (let x = CANAL_WEST; x < -70; x += SEG) segs.push({ x, list: [...cn.spots, ...bs.spots].filter(p => p.X >= x && p.X < x + SEG).map(p => ({ ...p, x: p.X, y: p.y < 0 ? landHeight(p.X, p.z) - .1 : p.y })), lod: -1, g: null });
   function groves() {
-    for (const s of segs) { const d = Math.abs(ctx.player.X - s.x - SEG / 2), lod = d < 170 ? 0 : d < 520 ? 1 : d < 2600 ? 2 : 3; if (s.lod === lod) continue; if (!ctx.shot && s.g && Math.abs((s.at ?? 1e9) - ctx.player.X) < 40) continue;
-      const g = new THREE.Group(); addMeshes(g, trees(lod < 2 ? s.list : s.list.filter(p => !p.near), lod).map(m => ({ ...m, matrices: m.matrices && (m.count ? m.matrices.slice(0, m.count * 16) : m.matrices) }))); if (s.g) outside.remove(s.g); outside.add(g); s.g = g; s.lod = lod; s.at = ctx.player.X; if (!ctx.shot) return; }
+    const hid = ctx.player.X > 300 && ctx.player.y < 100;          // from deep in the hall the bank trees are specks behind the haze
+    for (const s of segs) { if (s.g) s.g.visible = !hid; if (hid) continue; const d = Math.max(0, Math.abs(ctx.player.X - s.x - SEG / 2) - SEG / 2) + Math.max(0, ctx.player.y - 60), lod = d < 25 ? 0 : d < 220 ? 1 : d < 1800 ? 2 : 3; if (s.lod === lod) continue; if (!ctx.shot && s.g && Math.abs((s.at ?? 1e9) - ctx.player.X) < 40) continue;
+      const g = new THREE.Group(); addMeshes(g, trees(lod < 2 ? s.list : s.list.filter(p => !p.near), lod).map(m => ({ ...m, cast: lod < 2 && m.cast !== false, matrices: m.matrices && (m.count ? m.matrices.slice(0, m.count * 16) : m.matrices) }))); if (s.g) outside.remove(s.g); outside.add(g); s.g = g; s.lod = lod; s.at = ctx.player.X; if (!ctx.shot) return; }
   }
   const keep = [], water = createWater(ctx, [[CANAL_WEST, BASIN.x0, 60], [BASIN.x0, -70, BASIN.z + 1], [-70, 1178, 72]], keep);
   const chand = createChandelier(ctx, walk);
 
   // The day starts with the ship on its way out, bow to the sea. yaw 0 points inland, pi out to sea.
-  const ship = { g: cruiseShip(), X: -225, z: 0, v: -2.6, t: 0, yaw: Math.PI, phase: 'sea', wake: wake(420, 60, 19) }; ctx.scene.add(ship.g); water.wakes.add(ship.wake);
+  const ship = { g: calm(cruiseShip(), 5), X: -250, z: 0, v: -2.6, t: 0, yaw: Math.PI, phase: 'sea', wake: wake(380, 56, 17.5) }; ctx.scene.add(ship.g); water.wakes.add(ship.wake);
   // one call every half hour or so: glide in, slide sideways to the berth, rest, back out into the basin, swing round, leave bow first
   const TURN = -560;
   function sail(dt) {
@@ -79,13 +121,13 @@ export async function create(ctx) {
     else { go = -lim; s.yaw = Math.PI; if (s.X < -3400) { s.phase = 'in'; s.yaw = 0; } }
     s.v += Math.max(-.03 * dt, Math.min(.03 * dt, go - s.v)); if (s.phase === 'side' || s.phase === 'rest' || s.phase === 'turn') s.v = 0; s.X += s.v * dt; const dz = tz - s.z; s.z += Math.sign(dz) * Math.min(Math.abs(dz), .35 * dt * Math.min(1, .15 + Math.abs(dz) / 6));
     const T = ctx.U.uTime.value, ahead = s.v * Math.cos(s.yaw) > 0; s.g.position.set(ctx.rx(s.X), WATER_Y, s.z); s.g.rotation.set(Math.sin(T * .31) * .002, s.yaw, Math.sin(T * .23) * .0008);
-    s.wake.position.set(ctx.rx(s.X + 146 * Math.cos(s.yaw)), .03, s.z); s.wake.rotation.y = s.yaw; s.wake.material.uniforms.uS.value = ahead ? Math.abs(s.v) / lim : 0;
+    s.wake.position.set(ctx.rx(s.X + 126 * Math.cos(s.yaw)), .03, s.z); s.wake.rotation.y = s.yaw; s.wake.material.uniforms.uS.value = ahead ? Math.abs(s.v) / lim : 0;
   }
 
   // launches and a yacht or two, each on a long narrow loop beside the fairway
   const craft = [];
   { const r = rng(64), kinds = [['motor', 13, 5.2], ['big', 24, 4.1], ['motor', 11, 6.5], ['sail', 15, 2.6], ['motor', 15, 4.8], ['motor', 10, 5.5]];
-    kinds.forEach(([k, L, v], n) => { const g = new THREE.InstancedMesh(yachtGeometry(k), yachtMat, 1); g.setMatrixAt(0, new THREE.Matrix4()); g.setColorAt(0, new THREE.Color(...r.pick([[.93, .93, .92], [.05, .09, .16], [.9, .9, .88]]))); g.scale.setScalar(L); g.frustumCulled = false; g.castShadow = true; g.raycast = () => {}; const w = wake(L * 6, L * 1.2, L * .12); ctx.scene.add(g); keep.push(g); water.wakes.add(w);
+    kinds.forEach(([k, L, v], n) => { const g = new THREE.InstancedMesh(yachtGeometry(k), yachtMat, 1); g.setMatrixAt(0, new THREE.Matrix4()); g.setColorAt(0, new THREE.Color(...r.pick([[.80, .78, .73], [.05, .09, .16], [.74, .73, .69]]))); g.scale.setScalar(L); g.frustumCulled = false; g.castShadow = false; g.raycast = () => {}; const w = wake(L * 6, L * 1.2, L * .12); ctx.scene.add(g); keep.push(g); water.wakes.add(w);
       const s = n % 2 ? 1 : -1; craft.push({ g, w, L, v, s: r() * 4000, x0: n < 4 ? -2350 : 60, x1: n < 4 ? 40 : 1090, zc: n < 4 ? s * 40 : s * 6, rad: n < 4 ? 5 : 5.5, n }); }); }
   function cruise(dt) {
     const T = ctx.U.uTime.value;
@@ -96,7 +138,7 @@ export async function create(ctx) {
   }
 
   // ---------------------------------------------------------------- water taxi
-  const taxi = { g: waterTaxi(), X: 700, z: 32.9, a: 0, dir: 1, v: 0, at: 2, trip: null, aboard: false, wake: wake(70, 12, 2.4) }; ctx.scene.add(taxi.g); water.wakes.add(taxi.wake);
+  const taxi = { g: calm(waterTaxi(), 2), X: 700, z: 32.9, a: 0, dir: 1, v: 0, at: 2, trip: null, aboard: false, wake: wake(70, 12, 2.4) }; ctx.scene.add(taxi.g); water.wakes.add(taxi.wake);
   const LANE = 27.5, zAt = (d0, d1, za, zb) => LANE + (za - LANE) * (1 - ss(6, 70, d0)) + (zb - LANE) * (1 - ss(6, 70, d1));
   function depart(to, from = null) { const a = from || { X: taxi.X, z: taxi.z }, b = TAXI_STOPS[to]; taxi.trip = { a, b, to, D: Math.abs(b.X - a.X), s: 0, open: !!from }; taxi.dir = Math.sign(b.X - a.X) || 1; }
   function ferry(dt, p) {
@@ -122,7 +164,7 @@ export async function create(ctx) {
 
   // people on the quays: the start point of the harbour above all
   ctx.on('ready', () => { const add = ctx.systems.people?.addArea; if (!add) return; const A = (X0, X1, z0, z1, y, count) => add({ X0, X1, z0, z1, y, count });
-    A(644, 688, 71.6, 76.6, 0, 9); A(712, 768, 71.6, 76.6, 0, 11); A(646, 760, 80.2, 82, 0, 12); A(640, 770, -76.6, -71.6, 0, 14); A(692, 708, 44, 68, 0, 5); for (const X of [-60, 420, 840, 980]) for (const s of [-1, 1]) A(X, X + 110, s > 0 ? 71.6 : -76.6, s > 0 ? 76.6 : -71.6, 0, 8);
+    A(-64, 90, 64, 76, 0, 16); A(-64, 90, -76, -64, 0, 14); A(110, 340, 71.6, 77, 0, 14); A(644, 688, 71.6, 76.6, 0, 9); A(712, 768, 71.6, 76.6, 0, 11); A(646, 760, 80.2, 82, 0, 12); A(640, 770, -76.6, -71.6, 0, 14); A(692, 708, 44, 68, 0, 5); for (const X of [-60, 420, 840, 980]) for (const s of [-1, 1]) A(X, X + 110, s > 0 ? 71.6 : -76.6, s > 0 ? 76.6 : -71.6, 0, 8);
     for (const s of [-1, 1]) { A(BASIN.x1 + 1, -96, s > 0 ? 70 : -310, s > 0 ? 310 : -70, 0, 20); A(-60, 340, s > 0 ? 90.4 : -96, s > 0 ? 96 : -90.4, 500.1, 12); } });
 
   const api = {
@@ -133,7 +175,7 @@ export async function create(ctx) {
       const p = ctx.player, near = p.X < 9500; if (outside.visible !== near) for (const o of [outside, water.group, water.wakes, ship.g, taxi.g, chand.group, ...craft.map(c => c.g)]) o.visible = near;
       chand.update(dt); sail(dt); ferry(dt, p); cruise(dt); if (!near) return;
       const show = ctx.chunks.root.visible || p.y > -20; for (const o of [outside, water.group, water.wakes, ship.g, taxi.g, chand.group]) o.visible = show;
-      fleets.visible = p.X < 430 || p.y > 150; outside.position.set(ctx.rx(0), 0, 0); water.wakes.position.set(0, WATER_Y, 0); groves();
+      fleets.visible = p.X < 430 || p.y > 150; fine.visible = p.X < 120 && p.X > -1100 && p.y < 120; if (fleets.visible) berths(p); outside.position.set(ctx.rx(0), 0, 0); water.wakes.position.set(0, WATER_Y, 0); groves();
       const far = p.X > 1190 ? p.X - 1190 : p.X < CANAL_WEST ? CANAL_WEST - p.X : 0; water.update(far < 220 && p.y < 330 && p.y > -4);
     },
   };

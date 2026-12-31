@@ -1,13 +1,32 @@
-// The park district, bays 34 to 36 (X 4690 to 5110): a rolling lawn terrace 300 m up on the
-// south side, under a hanging mass of steel cuboids, running out to the glass and the desert.
+// The park district, bays 34 to 36 (X 4690 to 5110), 300 m up on the south side.
+//
+// DESIGN: "THE SHORE"
+// Idea.      The one place where the building lets go of its inner wall. Between two boulevards the city is taken out
+//            for 420 m and the ground falls, step by step, from the canyon to a long sheet of water at the glass:
+//            a beach facing the desert, 300 m up. You sit on the steps and look out; the canyon breathes behind you.
+// Forms.     Three fan vaults, one on each concrete core. The core is the trunk; 56 stone ribs climb it, lean out, fork
+//            once and carry a shell of timber laths. Neighbouring fans meet in pointed arches 140 m wide and 78 m high,
+//            open to both sides. Below, fourteen seat-high steps of rammed earth follow wandering contour lines: wide
+//            where people lie on grass, tight where they sit. One level ring walk leaves the upper ground, crosses the
+//            falling land and hangs over the pool under the first arch. A runnel falls down every step.
+// Materials. Pale cast stone ribs, warm timber laths with dark gaps, rammed earth in ochre and rust courses, silvered
+//            boardwalk, still water. Desert planting: date palms, flat acacias, olives, agave, drifts of red and white.
+//            The storeys around it answer with balconies whose edges swell and fall back like a shell.
+// Light.     The low sun comes straight in through 78 m of glass, warms ribs and steps, and is thrown up by the pool as
+//            slow nets on the timber. The laths hold true darks between them; cool sky light fills from the canyon side.
+//            At night lamps wash up the trunks and small lights mark where ribs and rings cross.
+//
+// Files: hero-park-shape (the vault's formula), -vault (fans, end walls), -land (steps, pool, ring, planting, people),
+// -site (bay writer, ordinary storeys), -city (floor, roof, bridges), -mat, -plants, -people, -blades, -water, -geo,
+// -fold (few draws from many plants and people), -window (the great pane at the desert side).
 import { HEROES, planOf } from '../layout.js';
 import { BAY } from '../config.js';
-import { U } from '../core/shared.js';
-import { rng } from '../core/rng.js';
 import { Site, deck, storey, boulevard, panes } from './hero-park-site.js';
-import { terrace, parkGround, setReflections, rocks, bladeHeight, bladeCover } from './hero-park-terrace.js';
+import { terrace, parkGround, bladeHeight, bladeCover } from './hero-park-land.js';
 import { floorBay, roofBay, bridgesOf, floorHeight } from './hero-park-city.js';
-import { pix, air } from './hero-park-mat.js';
+import { air } from './hero-park-mat.js';
+import { ranges } from './hero-park-fold.js';
+import { openWindow } from './hero-park-window.js';
 import { warm } from './hero-park-plants.js';
 import { loadFigures } from './hero-park-people.js';
 import { createBlades } from './hero-park-blades.js';
@@ -15,39 +34,38 @@ import { createBlades } from './hero-park-blades.js';
 export const X0 = 34 * BAY;
 const BAYS3 = HEROES.find(h => h.id === 'park').bays;
 export const views = [
-  // `day` is the day of the year: low winter sun, in front of a camera that looks towards the sea
-  { id: 'park', name: 'Terrace park', X: X0 + 266, y: 305.6, z: 80, yaw: 183, pitch: 3.5, hour: 15.5, day: 355, fov: 42 },
-  { id: 'pool', name: 'Long pool', X: X0 + 257, y: 303.2, z: 61.7, yaw: 188, pitch: 6, hour: 14.3, day: 355, fov: 46 },
+  { id: 'park', name: 'The Shore', X: X0 + 186, y: 295.3, z: 84, yaw: 186, pitch: 15, hour: 13.2, fov: 68 },
+  { id: 'park-arch', name: 'The Shore, from across the canyon', X: X0 + 66, y: 301.8, z: -27.3, yaw: 88, pitch: 14, hour: 14.6, fov: 74 },
+  { id: 'park-ring', name: 'Ring walk', X: X0 + 100, y: 301.75, z: 74.5, yaw: 166, pitch: 9, hour: 16.2, fov: 64 },
+  { id: 'park-runnel', name: 'The runnel', X: X0 + 205.5, y: 301.0, z: 58.5, yaw: 104, pitch: -9, hour: 14.2, fov: 62 },
+  { id: 'park-steps', name: 'Steps to the water', X: X0 + 267, y: 301.7, z: 63.5, yaw: 166, pitch: 3, hour: 12.8, fov: 66 },
 ];
 
 export async function create(ctx) {
   if (ctx.params?.has('day')) ctx.env.day = +ctx.params.get('day');       // lets a test shot pick the season
   air.uniforms.uFake = { value: ctx.params?.has('parkdesert') ? 1 : 0 };
-  warm(); rocks();
+  warm(ctx.q.name === 'high' ? 1 : .62);
   const figures = await loadFigures(ctx).catch(e => { ctx.problem?.('hero-park people', e); return null; });
-  ctx.chunks.extraGround.push((X, z, ymax) => { const a = X - X0; if (a < -70 || a > 350) return null; if (ymax > 280 && ymax < 330 && z > 40) return parkGround(a, z); if (ymax < 40 && Math.abs(z) < 44) return floorHeight(a, z); return null; });
+  ctx.chunks.extraGround.push((X, z, ymax) => { const a = X - X0; if (a < -70 || a > 350) return null; if (ymax > 280 && ymax < 330 && z > 44) return parkGround(a, z, ymax); if (ymax < 40 && Math.abs(z) < 44) return floorHeight(a, z); return null; });
   const blades = createBlades(ctx, X0, bladeHeight, bladeCover);
-  // Shadows of small things matter only in the sharp map round the visitor, trees not in the widest one.
-  const hold = max => ({ before(r, o, c, sc) { this.userData.drawn = this.isInstancedMesh ? this.count : 0; if (sc.right > max && this.isInstancedMesh) this.count = 0; }, after() { if (this.isInstancedMesh) this.count = this.userData.drawn; } });
-  const small = hold(60), wide = hold(400), seen = new WeakSet();
-  function trimShadows() {
-    for (const i of BAYS3) { const c = ctx.chunks.live.get(i); if (!c || seen.has(c.group)) continue; seen.add(c.group);
-      for (const o of c.group.children) if (o.isInstancedMesh && o.castShadow) { const h = o.userData.reach !== undefined ? small : wide; o.onBeforeShadow = h.before; o.onAfterShadow = h.after; } }
-  }
+  // What is drawn of each folded mesh: light models a bay away and in the shadow maps, small things only in the sharp
+  // map, and nothing in it from a storey the visitor is not on. See hero-park-fold.js.
+  const seen = new WeakSet(), here = (o, reach = 90) => Math.abs(o.geometry.userData.mid - ctx.player.y) < reach;
+  function hook() { for (const i of BAYS3) { const c = ctx.chunks.live.get(i); if (!c || seen.has(c.group)) continue; seen.add(c.group); const far = () => Math.abs(ctx.player.X - i * BAY) > 90; for (const o of c.group.children) if (o.userData.mod === 'hero-park') ranges(o, far, here); } }
+  let open = false;
   function buildBay(i, lod) {
     const j = BAYS3.indexOf(i); if (j < 0) return null;
     const core = j * BAY, S = new Site(core, lod, figures), bridges = planOf(i).bridges;
     for (const s of [-1, 1]) for (let k = 1; k <= 5; k++) deck(S.level(k), k, s, core - 70, core + 70, k === 3 && s > 0 ? { topTo: 44 } : {});
     for (const s of [-1, 1]) for (let k = 0; k <= 4; k++) {
-      S.level(k); if (k === 3 && s > 0) terrace(S, j, core, figures); else storey(S, k, s, core, 311 + i * 13);
+      S.level(k); if (k === 3 && s > 0) terrace(S, core); else storey(S, k, s, core, 311 + i * 13);
       if (k) boulevard(S, k, s, core, 97 + i, bridges);
     }
     floorBay(S, core, i); roofBay(S, core, i); bridgesOf(S, core, bridges, i); if (lod < 2) panes(S, core);
     return S.part();
   }
   return { name: 'hero-park', heroes: ['park'], buildBay, update() {
-    blades.update(); trimShadows();
-    setReflections(X0 - U.uOriginX.value); air.uniforms.uClear.value = ctx.systems.exterior ? 1 : 0;
+    blades.update(); hook(); if (!open) open = openWindow(ctx);
+    air.uniforms.uClear.value = ctx.systems.exterior ? 1 : 0;
   } };
 }
-export { pix, rng };

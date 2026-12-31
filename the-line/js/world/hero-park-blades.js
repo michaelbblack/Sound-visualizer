@@ -36,5 +36,5 @@ export function createBlades(ctx, X0, height, cover) {
     final: '{ vec3 pV=normalize(vWP-cameraPosition); gl_FragColor.rgb+=diffuseColor.rgb*vec3(1.5,1.5,.6)*directLight.color*vB.x*smoothstep(.1,.95,dot(pV,uSunDir))*.45; }',
   });
   const o = new THREE.Mesh(g, m); o.frustumCulled = false; o.castShadow = false; o.receiveShadow = true; o.visible = false; ctx.scene.add(o);
-  return { update() { const p = ctx.player, a = p.X - X0; o.visible = a > A0 - R && a < A1 + R && p.y > 285 && p.y < 325 && p.z > 24; if (o.visible) uAt.value.set(p.X - U.uOriginX.value, p.y, p.z); } };
+  return { update() { const p = ctx.player, a = p.X - X0; o.visible = a > A0 - R && a < A1 + R && p.y > 285 && p.y < 325 && p.z > 34; if (o.visible) uAt.value.set(p.X - U.uOriginX.value, p.y, p.z); } };
 }

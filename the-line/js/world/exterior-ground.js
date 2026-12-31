@@ -14,6 +14,7 @@ let RES = 1024, REACH = 420;          // map size, and texels around the camera 
 export const G = {                    // uniforms every outdoor shader needs
   tGeo: { value: geoTable }, tHgt: { value: null }, tVis: { value: null },
   uLay: { value: TEXEL.map(t => new THREE.Vector4(0, 0, t * 512, t)) },
+  uCamp: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampR: { value: 0 },      // nearest shade roof: render x, z, bearing of its path, present; bearing of the roof
   tSand: { value: null }, tSandN: { value: null }, tGrav: { value: null }, tGravN: { value: null }, tWave: { value: null },
 };
 
@@ -41,6 +42,17 @@ vec4 ground(vec2 p){ float b; int l=gLayer(p,b); vec4 a=gTap(p,l); if(b>0.) a=mi
 // (sunlight past the hills; openness: 0 in a gully, .5 on a plane, 1 on a crest; distance to the shore; forest)
 vec4 groundLit(vec2 p){ float b; int l=max(gLayer(p,b),1); return textureLod(tVis,vec3((p-uLay[l].xy)/(2.*uLay[l].z)+.5,float(l)),0.); }
 float groundVis(vec2 p){ return groundLit(p).r; }
+
+// The nearest shade roof and its path, lit from dusk on: warm light at P as a multiple of the ground's own colour.
+// The path swings gently; low lamps stand every 9 m on alternate sides of it (the same sums place the posts in exterior-land.js).
+uniform vec4 uCamp; uniform float uCampR;
+float pathBend(float l){ return 2.2*sin(l/17.); }
+vec3 campLight(vec3 P,out float path){ vec2 d=P.xz-uCamp.xy; path=0.; if(uCamp.w<.5||dot(d,d)>19600.) return vec3(0.);
+  float c=cos(uCamp.z),s=sin(uCamp.z), l=dot(d,vec2(c,s)), t=dot(d,vec2(-s,c)), g=0.;
+  path=smoothstep(1.15,.45,abs(t-pathBend(l)))*smoothstep(125.,85.,abs(l)); if(uNight<=0.) return vec3(0.);
+  float i0=floor(l/9.+.5); for(int k=-1;k<2;k++){ float i=i0+float(k), l0=i*9.; if(abs(i)<2.||abs(i)>11.) continue; vec2 q=vec2(l-l0,t-pathBend(l0)-(mod(i,2.)*2.-1.)*1.7); float r2=dot(q,q); g+=.62*exp(-r2*.36)+.16/(1.+r2*.14); }
+  c=cos(uCampR); s=sin(uCampR); vec2 q=max(abs(vec2(dot(d,vec2(c,s)),dot(d,vec2(-s,c))))-vec2(7.6,3.4),0.); float e=length(q); g+=.62*exp(-e*e*.04)+.20*exp(-e*.09);
+  return vec3(1.,.53,.22)*g*uNight; }
 
 // sunlight left after the building's own shadow: a 500 m wall, 170 km long
 float wallSun(vec3 P){
@@ -81,7 +93,7 @@ const vec3 SAND_M=vec3(.465,.314,.146), GRAV_M=vec3(.308,.299,.271);
 float grain(vec2 A,float fp){ float k=log2(max(fp,.02)*3.2), i=floor(k), f=k-i; float c=exp2(i); return mix(gNoise(A/c),gNoise(A/(c*2.)+7.),f)-.5; }
 uvec2 h2(ivec2 p,uint key){ uint h=uint(p.x)*374761393u+uint(p.y)*668265263u+key; h=(h^(h>>13))*1274126177u; h^=h>>15; return uvec2(h,h*2246822519u); }
 // salt-tolerant scrub in patches near the water
-float saltScrub(vec2 A,float s){ float n=gFbm(A/85.+3.,4); return smoothstep(.57,.70,n+(gNoise(A/7.)-.5)*.10+.10*smoothstep(260.,60.,s))*smoothstep(12.,30.,s)*smoothstep(480.,300.,s); }
+float saltScrub(vec2 A,float s){ float n=gFbm(A/85.+3.,4); return smoothstep(.57,.70,n+(gNoise(A/7.)-.5)*.10+.13*smoothstep(170.,20.,s))*smoothstep(1.,8.,s)*smoothstep(330.,200.,s); }
 // one plane of photographed rubble: albedo ratio in w, slope in xy
 vec3 rub(vec2 u,float lod){ vec2 n=textureLod(tGravN,u,lod).xy*2.-1.; return vec3(n,dot(textureLod(tGrav,u,lod).rgb,vec3(1.14,1.14,1.14))); }
 // jointed blocks: (tilt.xy, tone, crack). Cells are the nearest of four jittered points, each block with its own face
@@ -103,21 +115,31 @@ vec3 shadeGround(vec3 P,vec3 N,float rock,float fp,bool mirrored){
   float X=P.x+uOriginX, az=abs(P.z); vec2 A=vec2(X,P.z);
   vec4 g=geoRow(X,1); float dune=geoRow(X,0).w;
   float n1=lnFbm(A/520.), n2=lnNoise(A/43.), n3=lnNoise(A/9.), gn=grain(A+vec2(.9,.6)*P.y*rock,fp);
-  float wild=smoothstep(330.,520.,az+60.*(n2-.5)), red=smoothstep(7000.,2200.,X)*step(-20000.,X); vec4 lit=groundLit(P.xz);
+  float wild=smoothstep(150.,215.,az+60.*(n2-.5)), red=smoothstep(6200.,2200.,X)*step(-20000.,X); vec4 lit=groundLit(P.xz);
   // colours after satellite imagery; the coast is ours: iron-stained marl with salt at its edges
-  vec3 plain=mix(vec3(.45,.355,.245),vec3(.60,.50,.375),smoothstep(.25,.7,n1+.25*(n2-.5)));
+  vec3 plain=mix(vec3(.270,.200,.132),vec3(.400,.312,.218),smoothstep(.25,.7,n1+.25*(n2-.5)));
   plain=mix(plain,plain*vec3(1.,.87,.70),smoothstep(.4,.9,g.x));
   vec3 orange=mix(vec3(.50,.285,.135),vec3(.60,.39,.215),smoothstep(.25,.72,n1));
   vec3 soil=mix(plain,orange,dune*smoothstep(.15,.5,dune+.5*(n1-.5)));
-  // braided wadi channels: pale silt between darker cobble bars
-  float br=abs(lnFbm(A*vec2(.0016,.0042)+vec2(0.,lnNoise(A/300.)))-.48); float wadi=smoothstep(.045,.0,br)*wild*(1.-dune*.8)*(1.-red);
-  soil=mix(soil,vec3(.60,.52,.41),wadi*.7); soil*=1.-.09*smoothstep(.05,.075,br)*smoothstep(.12,.08,br)*wild*(1.-dune);
-  float sh0=1e4;
-  if(red>0.){ float s=(lit.z-.25)*680.; sh0=s; float v=gFbm(A/230.,5), str=gNoise(vec2(P.y*.55+v*5.,v*3.));
+  // the plain has a history: beds of dark cobble, pale silt left along their banks, cracked pans, and pavements of stone the wind has swept
+  float dry=smoothstep(134.,150.,az)*(1.-smoothstep(0.,.4,rock))*(1.-dune); vec3 ch=vec3(0.); float dr=0., pan=0., pave=0.;
+  if(dry>0.){ if(az<860.&&fp<14.) ch=gChan(A)*dry*smoothstep(860.,700.,az)*smoothstep(14.,6.,fp); if(az>380.) dr=gDrain(A)*dry*smoothstep(380.,700.,az);
+    soil*=mix(.80,1.14,smoothstep(.25,.75,gNoise(A/15.+n2*2.)*.65+n3*.35)); float pn=gNoise(A/64.+31.)*.58+n2*.27+n3*.15; pave=smoothstep(.44,.60,pn)*dry; pan=smoothstep(.60,.70,gNoise(A/105.+21.)+.06*(n3-.5))*(1.-ch.z)*(1.-dr)*dry;
+    soil=mix(soil,vec3(.262,.192,.132)*(.8+.4*n3),pave*.62*(1.-pan));
+    soil=mix(soil,vec3(.445,.365,.268),max(ch.z*.55,smoothstep(.1,.5,dr)*.5)*(1.-pan));
+    float bed=max(max(ch.x*.92,ch.y*.7),smoothstep(.55,.95,dr)*.7); soil=mix(soil,vec3(.205,.158,.116)*(.72+.56*mix(n3,gNoise(A/1.7),smoothstep(1.2,.3,fp))),bed);
+    soil=mix(soil,vec3(.475,.405,.315),pan*.85);
+    if(pan>.02&&fp<.12&&!mirrored){ vec4 ck=joint(A/.55+gNoise(A/2.),77u); soil*=1.-(.55*ck.w-ck.z*.12)*pan*smoothstep(.12,.03,fp); } }
+  float wadi=max(ch.x,ch.y);
+  float sh0=1e4, mud=0.;
+  if(red>0.){ float s=(lit.z-.25)*680.+(n3-.5)*5.; sh0=s; float v=gFbm(A/230.,5), str=gNoise(vec2(P.y*.55+v*5.,v*3.));
     vec3 ochre=mix(vec3(.37,.205,.112),vec3(.60,.415,.255),smoothstep(.3,.7,v)); ochre=mix(ochre,vec3(.47,.235,.120),str*.55);
     ochre*=mix(.42,1.18,smoothstep(.28,.58,lit.y));                                           // hollows keep the dark, damp soil
-    ochre=mix(ochre,vec3(.62,.50,.36),smoothstep(75.,18.,s+(n2-.5)*50.+(n3-.5)*18.)*.75);     // salt crust
-    soil=mix(soil,ochre,red*mix(.55,1.,smoothstep(150.,420.,az))); }
+    ochre=mix(ochre,vec3(.62,.50,.36),smoothstep(80.,30.,s+(n2-.5)*50.+(n3-.5)*18.)*.55);
+    ochre=mix(ochre,ochre*vec3(.50,.47,.46),smoothstep(.05,.8,wadi)*.8);                                           // damp creek beds
+    ochre=mix(ochre,vec3(.64,.57,.47),smoothstep(5.,0.,abs(s-31.-(n2-.5)*16.)-1.5)*.8);       // the salt line the highest tides leave
+    mud=smoothstep(20.,9.,s+(n2-.5)*9.); ochre=mix(ochre,vec3(.125,.098,.066),mud*.85);                             // and the dark wet edge below it
+    soil=mix(soil,ochre,red*max(mud,mix(.55,1.,smoothstep(150.,420.,az)))); }
   // granite, darker and more basaltic towards the plateau
   float strat=lnFbm(vec2(A.x+A.y,P.y*3.)/70.), vein=lnFbm(A/160.+9.)*.6+lnFbm(A/17.+3.)*.4;
   vec3 gran=mix(vec3(.080,.048,.035),vec3(.215,.138,.096),smoothstep(.25,.75,strat*.6+vein*.5)); gran=mix(gran,vec3(.12,.090,.078)*(.7+.7*vein),dune*.75);
@@ -131,8 +153,8 @@ vec3 shadeGround(vec3 P,vec3 N,float rock,float fp,bool mirrored){
   // the construction scar: scraped, paler, with grader lines along the wall
   float scar=(1.-wild)*(1.-rock)*(1.-red*.75);
   float lines=lnNoise(vec2(X/75.,P.z/1.3))*.55+lnNoise(vec2(X/210.,P.z/6.))*.45, lf=smoothstep(2.5,.4,fp);
-  alb=mix(alb,mix(alb,vec3(.55,.465,.36),.55)*(1.+(lines-.5)*.30*lf),scar);
-  float cob=mix(.45,1.,smoothstep(.35,.65,n2))*(1.-dune*.8); cob=max(cob*(1.-wadi*.5),rock);
+  alb=mix(alb,mix(alb,vec3(.34,.270,.192),.55)*(1.+(lines-.5)*.55*lf),scar);
+  float cob=mix(.45,1.,smoothstep(.35,.65,n2))*(1.-dune*.8); cob*=mix(.35,1.,smoothstep(.35,.62,gNoise(A/5.3+9.)*.6+n3*.4)); cob=max(mix(cob,1.,max(wadi,pave*.7))*(1.-pan*.9),rock);
   // close detail from the two photographed grounds; past a few metres the tiles would show, and grain takes over
   vec3 toP=P-cameraPosition; float dc=length(toP), face=mirrored?1.:mix(.35,1.,smoothstep(.02,.28,abs(dot(N,toP))/max(dc,.1)));      // at a glancing angle roughness evens out
   gn*=face; float near=smoothstep(.16,.035,fp); alb*=1.+gn*mix(.34,.62,rock)*(1.-near*.8)*(mirrored?.8:1.);
@@ -144,25 +166,30 @@ vec3 shadeGround(vec3 P,vec3 N,float rock,float fp,bool mirrored){
   // haul road: two lanes of rolled gravel, wheel tracks, windrow on the outside
   float rd=az-124.+1.6*sin(X/310.); float rw=.4+fp*.7, rk=smoothstep(1.4,.3,fp), road=smoothstep(7.+rw,7.-rw,abs(rd)+(n3-.5)*.9*rk)*step(XW,X);
   float track=smoothstep(.75,.2,abs(abs(abs(rd)-3.3)-.95));
-  alb=mix(alb,vec3(.40,.345,.275)*(.9+.2*n3)*(1.+(.16*track-.1*smoothstep(.6,0.,abs(rd)))*rk),road*.6);
-  alb=mix(alb,vec3(.46,.40,.32),smoothstep(1.3+rw,.2,abs(rd-8.3))*.6*rk*step(XW,X));
+  alb=mix(alb,vec3(.235,.190,.145)*(.8+.4*n3)*(1.+(.42*track-.25*smoothstep(.6,0.,abs(rd)))*rk),road*.85);
+  alb=mix(alb,vec3(.40,.325,.235),smoothstep(1.3+rw,.2,abs(rd-8.3))*.8*rk*step(XW,X));
+  // a pair of wheel ruts wandering along the plain, and the trodden path to a shade roof
+  float tz=az-(258.+44.*sin(X/610.)+15.*sin(X/173.)), rut=smoothstep(.24+fp*.6,.10,abs(abs(tz)-.88))*min(1.,.5/max(fp,.01))*dry*(1.-ch.x*.7); alb*=1.-.34*rut; alb=mix(alb,alb*1.13,smoothstep(2.2+fp,.6,abs(tz))*dry*(1.-rut));
+  float path; vec3 lamp=campLight(P,path); alb=mix(alb,vec3(.43,.345,.250)*(.92+.16*n3),path*.75*(1.-rock)); cob*=1.-path;
   // concrete apron at the foot of the glass
   float ap=smoothstep(106.+max(.05,fp),106.-max(.05,fp),az)*mix(.25,1.,smoothstep(5.,.6,fp)); vec2 aj=abs(fract(vec2(P.x/5.,(az-101.)/5.))-.5)*5.; float jl=smoothstep(2.47,2.49,max(aj.x,aj.y))*smoothstep(.06,.01,fp);
   alb=mix(alb,vec3(.50,.47,.42)*(.92+.16*n3)*(1.-.5*jl)*(1.-.12*n2),ap);
   // shrubs: the same hash as the modelled ones, painted where those end and always in the mirror
   float shade=1.;
   if(fp<14.&&dune<.9){ ivec2 id=ivec2(floor(A/14.)); uvec2 h=h2(id,37u); vec4 r=vec4(h.x&255u,(h.x>>8)&255u,(h.x>>16)&255u,(h.y>>12)&255u)/255.;
-    vec2 c=(vec2(id)+.12+.76*r.xy)*14.; float R=.40+1.5*r.w*r.w*r.w, k=step(.62,gNoise(A/90.)*.9+r.z*.35)*step(200.,az)*(1.-rock*.75)*(1.-dune); 
+    vec2 c=(vec2(id)+.12+.76*r.xy)*14.; float R=.40+1.7*r.w*r.w*r.w, k=step(.66,gNoise(A/90.)*.9+r.z*.35+.17*ch.z)*step(170.,az)*(1.-rock*.75)*(1.-dune); 
     float far=mirrored?1.:smoothstep(TUFTS-90.,TUFTS,length(P.xz-cameraPosition.xz)); vec2 q=A-c; float d=length(q);
-    float cv=min(1.,R*R/(fp*fp*.6))*smoothstep(R+fp*.6,max(R-fp*.6,0.),d); alb=mix(alb,vec3(.085,.075,.040),cv*k*far); shade-=.45*cv*k*far;
+    float cv=min(1.,R*R/(fp*fp*.6))*smoothstep(R+fp*.6,max(R-fp*.6,0.),d); alb=mix(alb,vec3(.072,.066,.034),cv*k*far); shade-=.45*cv*k*far;
     // its shadow, stretched away from the sun
     vec2 sd=normalize(uSunDir.xz+1e-5); float len=min(R*.9/max(uSunDir.y,.08),14.*.5), al=-dot(q,sd); float sw=smoothstep(R+fp*.5,R*.4,abs(dot(q,vec2(-sd.y,sd.x))))*smoothstep(-R,0.,al)*smoothstep(len+R,len*.3,al); shade-=.42*sw*k*min(1.,R/(fp*.8))*(1.-cv*far)*step(0.,uSunDir.y)*lit.x*(mirrored?1.:smoothstep(70.,110.,dc)); }
   if(fp<1.6&&dune<.9){ ivec2 id=ivec2(floor(A/4.7)); uvec2 h=h2(id,911u); vec4 r=vec4(h.x&255u,(h.x>>8)&255u,(h.x>>16)&255u,(h.y>>12)&255u)/255.;   // cobbles and dry tussocks
     float R=.14+.5*r.w*r.w*r.w, k=step(.62,n2*.35+r.z*.7)*step(107.,az)*(1.-road); vec2 q=A-(vec2(id)+.14+.72*r.xy)*4.7; float cv=min(1.,R*R*3.14/(fp*fp))*smoothstep(R+fp*.6,max(R-fp*.6,0.),length(q)); shade*=1.-.55*cv*k*(mirrored?1.:smoothstep(14.,40.,dc)); }
   // forest on the canal banks and salt scrub on the shore
-  float gv=lit.w, ss1=red>0.&&sh0<500.?saltScrub(A,sh0)*red:0.;
-  if(gv+ss1>.01){ float cl=gNoise(A/9.)*.5+gNoise(A/21.+4.)*.3+gn*.5; vec3 leaf=mix(vec3(.018,.030,.012),vec3(.085,.105,.042),smoothstep(.15,.75,cl)); leaf=mix(leaf,leaf*vec3(1.5,1.15,.7),step(.62,gNoise(A/34.+9.)));
-    float m=clamp(max(gv,ss1)*1.4-(.4-cl*.55),0.,1.)*(mirrored?1.:mix(.35,1.,smoothstep(70.,240.,dc))); alb=mix(alb,leaf,m); N=normalize(N+vec3(gNoise(A/7.+3.)-.5,0.,gNoise(A/7.+31.)-.5)*1.1*m*smoothstep(9.,2.,fp)); shade*=mix(1.,.55+.6*cl,m); }
+  float gv=lit.w, ss1=red>0.&&sh0<340.?saltScrub(A,sh0)*red:0.;
+  if(red>0.&&sh0<340.&&!mirrored&&uSunDir.y>0.){ vec2 o=uSunDir.xz/max(uSunDir.y,.16)*3.4; float veg=saltScrub(A+o,sh0)*red; shade*=1.-.62*veg*(1.-ss1)*lit.x; }      // the belt's shadow on the open sand
+  if(gv+ss1>.01){ float cl=gNoise(A/9.)*.5+gNoise(A/21.+4.)*.3+gn*.5, full=mirrored?1.:mix(.62,1.,smoothstep(500.,1300.,dc)); vec3 leaf=mix(vec3(.018,.030,.012),vec3(.085,.105,.042),smoothstep(.15,.75,cl)); leaf=mix(leaf,leaf*vec3(1.5,1.15,.7),step(.62,gNoise(A/34.+9.)));
+    leaf=mix(vec3(.050,.046,.030),leaf,smoothstep(.62,1.,full));      // near by it is only the litter under the modelled crowns
+    float m=clamp(max(gv,ss1)*1.4-(.4-cl*.55),0.,1.)*(mirrored?1.:mix(.45,1.,smoothstep(70.,240.,dc))); alb=mix(alb,leaf,m); N=normalize(N+vec3(gNoise(A/7.+3.)-.5,0.,gNoise(A/7.+31.)-.5)*1.1*m*smoothstep(9.,2.,fp)); shade*=mix(1.,.55+.6*cl,m); }
   // small relief
   float k=1.-ap*.9; vec2 dn=mix(ns*.42,ng*.38,cob)*k; float rp=0.;
   if(!mirrored&&fp<.05){ float ph=(P.x*.83+P.z*.56)/.14+lnNoise(P.xz*1.3)*7.; rp=cos(ph)*.16*smoothstep(.05,.012,fp)*(1.-cob)*(1.-ap)*(1.-road); }
@@ -170,12 +197,22 @@ vec3 shadeGround(vec3 P,vec3 N,float rock,float fp,bool mirrored){
   vec3 d3=vec3(dn.x,0.,dn.y); float open=1.;
   if(rock>.02){ vec3 rn=vec3(0.); float tone=0., rr=smoothstep(.22,.7,rock), kf=face*mix(.5,1.,smoothstep(.01,.06,fp))*(mirrored?smoothstep(2.,1.3,fp):1.);   // in the mirror, far rock keeps only its modelled relief
     if(kf>.01) rockFace(P,N,max(fp,.01),rn,tone); rn*=kf; tone*=kf; d3+=rn*rr*1.25;
-    alb*=mix(1.,clamp(1.+tone*1.15,.22,2.1),rr); open=mix(1.,smoothstep(.12,.56,lit.y)*clamp(1.+tone*.9,.3,1.2),rr); alb*=mix(1.,.55+.6*smoothstep(.2,.65,lit.y),rr); }
+    alb*=mix(1.,clamp(1.+tone*1.15,.22,2.1),rr); open=mix(1.,smoothstep(.12,.56,lit.y)*clamp(1.+tone*.9,.3,1.2),rr); alb*=mix(1.,.66+.46*smoothstep(.2,.65,lit.y),rr);
+    // beds a few metres thick, each its own shade: a lip that catches the light and a dark undercut below it
+    float lf=smoothstep(7.,2.,fp)*rr; if(lf>.01){ float st=P.y/9.5+gNoise(A/64.)*3.4+gNoise(A/17.)*.7+gNoise(vec2(P.y/21.,4.))*1.6, bf=fract(st), bw=fp/9.5; lf*=smoothstep(.30,.66,gNoise(vec2(A.x-A.y,P.y*2.2)/52.+3.)); float steep=smoothstep(.96,.78,N.y), cut=smoothstep(.20+bw,.03,bf)*steep, lip=smoothstep(.70-bw,.93,bf)*steep;
+      float side=gNoise(vec2(dot(A,vec2(.8,.6))/6.5+floor(st)*7.3,floor(st)))-.5; cut=max(cut,smoothstep(.05+fp*.03,.0,abs(side))*steep*.8);          // upright joints that stop at each bed
+      alb*=1.+lf*(.30*(gHash(ivec2(int(floor(st)),19))-.5)+.20*lip-.42*cut); open*=1.-.5*cut*lf; d3+=lf*steep*(vec3(0.,.55,0.)*lip-vec3(0.,.5,0.)*cut+vec3(.8,0.,-.6)*side*.9); } }
   vec3 Nn=normalize(N+d3);
   float sh=wallSun(P)*lit.x, L2=wallGlare(P)*lit.x;
   vec3 E=uSunColor*max(dot(Nn,uSunDir),0.)*sh;
   E+=uSunColor*vec3(.52,.57,.56)*max(dot(Nn,uSunDir*vec3(1.,1.,-1.)),0.)*L2*step(0.,uSunDir.y);
-  vec3 c=alb*shade*(E*PI1+(uSkyAmb*(.62+.38*Nn.y)+uSunColor*.012*(1.-Nn.y))*mix(.30,1.,open));
+  // the sky's light: rock standing on sunlit sand is lit from below as well; after sunset the glow in the west rakes the ground and the wall hands the rest of the sky back
+  vec3 sky=uSkyAmb*(.62+.38*Nn.y)*(1.+.30*rock)*(1.+.85*uNight)+uSunColor*mix(vec3(.012),vec3(.052,.037,.025),rock)*smoothstep(-.02,.14,uSunDir.y)*(1.1-Nn.y);
+  float west=smoothstep(-.06,-.015,uSunDir.y)*smoothstep(.15,.0,uSunDir.y);
+  if(west>.01){ vec3 low=normalize(vec3(uSunDir.x,.12,uSunDir.z)); vec3 glow=lineSky(low); glow=mix(glow,vec3(dot(glow,vec3(.3,.6,.1)))*vec3(1.06,.98,.92),.62); sky+=glow*west*(.10+.34*pow(max(dot(Nn,normalize(vec3(low.x,.30,low.z))),0.),1.5)); }
+  sky+=uSkyAmb*.55*uNight*exp(-(az-100.)/330.)*step(XW,X)*max(dot(Nn,vec3(0.,.8,-.6*sign(P.z))),0.);
+  sky=mix(sky,vec3(dot(sky,vec3(.3,.6,.1)))*vec3(.96,1.,1.10),.60*uNight);      // the eye loses colour as the light goes
+  vec3 c=alb*shade*(E*PI1+sky*mix(.36,1.,open)+lamp);
   c+=alb*uNight*vec3(1.,.70,.42)*(.10*exp(-(az-100.)/45.)+.02*exp(-(az-100.)/260.))*step(XW,X);   // light spilling through the glass
   // sand on the move in a gale
   if(uDust>.02||length(uWind)>9.){ float s=lnFbm(vec2(dot(P.xz,normalize(uWind.xz+1e-4)),dot(P.xz,normalize(vec2(-uWind.z,uWind.x)+1e-4))*4.)/22.-vec2(uTime*length(uWind.xz)/22.,0.));
@@ -214,7 +251,10 @@ vec3 shadeSea(vec3 P,vec3 V,float depth,float shoreFoam,float fp,float dist){
   float foam=smoothstep(swash+.07,swash-.03,depth)*smoothstep(.35,.62,lace+.12)*shoreFoam;
   return mix(c,Ed*.8,clamp(foam,0.,.85)); }
 
-float clearance(vec3 P,vec3 R,float t){ vec3 p=P+R*t; return p.y-max(ground(p.xz).x,SEA)+gDrop(p.xz); }
+// Heights for the mirror. The map level follows the length of the ray as well as the camera, so that a crest is never
+// finer than the steps that look for it: ridges come out as clean lines instead of torn ones.
+vec4 mirGround(vec2 p,float t){ float b; int l=gLayer(p,b); float q=max(float(l)+b,min(log2(max(t*.024,1.))*.5,3.5)); l=int(q); b=q-float(l); vec4 a=gTap(p,l); if(b>.01) a=mix(a,gTap(p,l+1),b); return a; }
+float clearance(vec3 P,vec3 R,float t){ vec3 p=P+R*t; return p.y-max(mirGround(p.xz,t).x,SEA)+gDrop(p.xz); }
 // What the mirror sees. P on the glass, R leaving it, outward.
 vec3 mirrorWorld(vec3 P,vec3 R,float d0,float pix){
   // a sheet of slightly tilted panes smears the clouds, and the coating greys them
@@ -229,13 +269,13 @@ vec3 mirrorWorld(vec3 P,vec3 R,float d0,float pix){
     if(R.y>.6||P.y+R.y*t>1500.) t=1e9;
     for(int i=0;i<MARCH_STEPS&&t<1.4e5;i++){ float e=clearance(P,R,t);
       // a crest may have slipped between two samples: look for the lowest point there
-      if(seek<7&&e>0.&&eb<ea&&eb<e&&eb<(t-ta)*.42){ seek++; float m=0., low=1e9; for(int j=1;j<5&&low>0.;j++){ float n=mix(ta,t,float(j)*.2), h=clearance(P,R,n); if(h<low){ low=h; m=n; } }
-        if(low<m*.0025){ e=-1.; tb=ta; t=m; } }
-      if(e<0.){ float a=tb,b=t; for(int j=0;j<7;j++){ float m=(a+b)*.5; if(clearance(P,R,m)<0.) b=m; else a=m; } hit=b; break; }
-      if(P.y+R.y*t>1500.&&R.y>=0.) break; ta=tb; ea=eb; tb=t; eb=e; t+=max(max(e*(.8+clamp(R.y*4.,0.,.8)),t*(mix(.028,.062,smoothstep(0.,14.,float(i)))+.07*smoothstep(.45,1.,float(i)/float(MARCH_STEPS)))*(44./float(MARCH_STEPS))),6.); } }
-  if(hit<0.&&t>1.&&t<1.4e5&&eb<tb*.03) hit=tb;                      // out of steps while skimming a crest: call it rock, not a hole of sky
+      if(seek<5&&e>0.&&eb<ea&&eb<e&&eb<(t-ta)*.7){ seek++; float m=0., low=1e9; for(int j=1;j<5&&low>0.;j++){ float n=mix(ta,t,float(j)*.2), h=clearance(P,R,n); if(h<low){ low=h; m=n; } }
+        if(low<m*.0018){ e=-1.; tb=ta; t=m; } }
+      if(e<0.){ float a=tb,b=t; for(int j=0;j<5;j++){ float m=(a+b)*.5; if(clearance(P,R,m)<0.) b=m; else a=m; } float ca=max(clearance(P,R,a),0.), cb=min(clearance(P,R,b),0.); hit=mix(a,b,ca/max(ca-cb,1e-4)); break; }
+      if(P.y+R.y*t>1500.&&R.y>=0.) break; ta=tb; ea=eb; tb=t; eb=e; t+=max(max(e*(.8+clamp(R.y*1.5,0.,.25)),t*(mix(.028,.062,smoothstep(0.,14.,float(i)))+.07*smoothstep(.45,1.,float(i)/float(MARCH_STEPS)))*(44./float(MARCH_STEPS))),6.); } }
+  if(hit<0.&&t>1.&&t<1.4e5&&eb<min(tb*.010,5.)) hit=tb;                      // out of steps while skimming a crest: call it rock, not a hole of sky
   if(hit<0.) return sky+sun;
-  vec3 p=P+R*hit; vec4 g=ground(p.xz); float d=d0+hit; float fp=d*pix/max(.12,abs(R.y)); vec3 c;
+  vec3 p=P+R*hit; vec4 g=mirGround(p.xz,hit); float d=d0+hit; float fp=d*pix/max(.12,abs(R.y)); vec3 c;
   if(g.x<SEA) c=shadeSea(vec3(p.x,SEA,p.z),R,SEA-g.x,0.,max(fp,.05),d);
   else { vec3 N=vec3(g.y,0.,g.z); N.y=sqrt(max(0.,1.-dot(N,N))); c=shadeGround(vec3(p.x,g.x,p.z),N,g.w,d*pix/max(.3,abs(dot(N,R))),true); }
   return airOut(c,P.y,R,hit); }
@@ -259,7 +299,7 @@ vec4 ground(vec2 p){ vec2 q=abs(p-cameraPosition.xz); float d=max(q.x,q.y); int 
 
 /** Bakes and re-centres the height maps. */
 export function createMaps(ctx) {
-  march = { low: 22, medium: 32 }[ctx.q.name] || 44; tufts = { low: 540, medium: 770 }[ctx.q.name] || 880; RES = { low: 512, medium: 768 }[ctx.q.name] || 1024; REACH = RES / 2 - 84;
+  march = { low: 22, medium: 40 }[ctx.q.name] || 44; tufts = { low: 540, medium: 770 }[ctx.q.name] || 880; RES = { low: 512, medium: 768 }[ctx.q.name] || 1024; REACH = RES / 2 - 84;
   G.uLay.value.forEach((v, l) => { v.z = TEXEL[l] * RES / 2; });
   const { renderer } = ctx, opt = { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, generateMipmaps: false };
   const hgt = new THREE.WebGLArrayRenderTarget(RES, RES, LAYERS, { ...opt, type: THREE.HalfFloatType });

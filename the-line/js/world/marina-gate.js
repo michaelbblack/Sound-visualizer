@@ -1,178 +1,167 @@
-// Hidden Marina gateway: the portal, its corbelled head, and the open gate atrium (X -70 to 350).
+// Hidden Marina gateway: the Nave. Nineteen stone ribs stand 24 m apart from the sea to the canyon
+// (X -90 to 342). Each carries a tall arch; the wells between them are open to the sky. Inland of the
+// tower the arches part at the crown and lean back until they line up with the canyon walls.
 import * as THREE from 'three';
 import { rng } from '../core/rng.js';
 import { M } from '../materials.js';
-import { Batch, Pix, Plants, K, mirrorMat } from './marina-kit.js';
+import { patch } from '../core/shared.js';
+import { Batch, Pix, Plants, K, WELL_GLSL, ROOM_GLSL, HALL_HAZE } from './marina-kit.js';
 
 const lerp = (a, b, t) => a + (b - a) * t, ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-const tier = (tab, y) => { for (const [top, z] of tab) if (y < top) return z; return tab[tab.length - 1][1]; };
-export const HEAD_X1 = 130;                       // inland edge of the gateway head
-// Wall faces in distinct tiers, stepping towards the water as they come down: [top of tier, |z|]
-export const TIERS = [12, 60, 150, 270, 350, 412];
-const JAMB = [[60, 53], [150, 56.5], [270, 60.5], [350, 64], [1e9, 62]];
-const ATRIUM = [[66, 77], [84, 70], [130, 66], [220, 64], [320, 62], [420, 59], [1e9, 55]];
-/** Mean distance of the wall face from the axis at (X, y). */
-export const faceZ = (X, y) => { const q = Math.floor(X / 28) * 28 + 14, a = lerp(tier(JAMB, y), tier(ATRIUM, y), ss(80, 175, q)); return a - 7 * ss(260, 350, q) * ss(70, 100, y); };
-/** Underside of the head: flat across the middle, then five treads down to the jambs. */
-const TREADS = [[40, 412], [45, 406], [50, 399], [55, 391], [60, 382], [1e9, 372]];
-const soffit = (X, z) => { const y = tier(TREADS, Math.abs(z)); return y + (412 - y) * .5 * ss(70, 130, X); };
-
-// Split a rectangle into cuboid faces of many sizes, mostly long and thin.
-export function split(r, x0, x1, y0, y1, big, out, sx = 1, sy = 2) {
-  const w = x1 - x0, h = y1 - y0, small = w <= big[0] && h <= big[1];
-  if (small && (r() < .42 || (w <= big[0] * .4 && h <= big[1] * .35))) return out.push([x0, x1, y0, y1]);
-  const sn = (a, b, s) => Math.round(lerp(a, b, r.range(.3, .7)) / s) * s;
-  if (w / big[0] > h / big[1] * r.range(.6, 1.7)) { const m = sn(x0, x1, sx); if (m <= x0 || m >= x1) return out.push([x0, x1, y0, y1]); split(r, x0, m, y0, y1, big, out, sx, sy); split(r, m, x1, y0, y1, big, out, sx, sy); }
-  else { const m = sn(y0, y1, sy); if (m <= y0 || m >= y1) return out.push([x0, x1, y0, y1]); split(r, x0, x1, y0, m, big, out, sx, sy); split(r, x0, x1, m, y1, big, out, sx, sy); }
+export const PITCH = 24, RIB0 = -90, RIBS = Array.from({ length: 19 }, (_, n) => RIB0 + n * PITCH);
+export const QUAY_TURN = 98;                       // the quay steps back here to make room for the ship
+/** Crown of each arch, metres up; the lowest one carries the tower. */
+const CROWN = [488, 472, 458, 448, 441, 438, 442, 452, 464];
+const crown = X => { const q = (X - RIB0) / PITCH, i = Math.max(0, Math.min(CROWN.length - 2, Math.floor(q))); return lerp(CROWN[i], CROWN[i + 1], Math.min(1, Math.max(0, q - i))); };
+const foot = X => X > QUAY_TURN ? 72.6 : lerp(71, 57, ss(-92, -40, X));
+/** Half width of the opening at (X, y): an upright arch near the sea, two leaning blades towards the canyon. */
+export function half(X, y) {
+  const W = foot(X), Y = crown(X), t = Math.max(0, y) / Y, p = lerp(3.3, 2.7, ss(-90, 0, X)), arch = t >= 1 ? 0 : W * Math.pow(1 - Math.pow(t, p), .56);
+  return lerp(arch, lerp(72.6, 63.5, ss(62, 98, y)), ss(98, 196, X));
 }
-const noise = (r => { const t = Array.from({ length: 4096 }, () => r()); const g = (i, j) => t[((i & 63) + (j & 63) * 64)]; return (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = ss(0, 1, x - i), v = ss(0, 1, y - j); return lerp(lerp(g(i, j), g(i + 1, j), u), lerp(g(i, j + 1), g(i + 1, j + 1), u), v); }; })(rng(5150));
+/** Half width of the light well between two ribs. */
+const well = X => lerp(40, 66, ss(100, 160, X));
 
-const inside = (list, x, y, g = 0) => list && list.find(m => x > m[0] - g && x < m[1] + g && y > m[2] - g && y < m[3] + g);
+/* ---------- ribs ---------- */
+// uv.x is metres from the inner edge; uv.y says which face: 0 broad side, 1 splayed reveal, 2 nose, 3 back and top
+const ribMat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .7 }), 'marina-rib', {
+  vPars: 'varying vec2 vRU; varying vec3 vRN;', vertex: 'vRU=uv; vRN=normal;',
+  fPars: /* glsl */`varying vec2 vRU; varying vec3 vRN; vec3 rbE; float rbR, rbM; ${ROOM_GLSL}${WELL_GLSL}
+    float rbL(float d,float w,float px){ return smoothstep(w+px,w-px,d)*min(1.,2.*w/max(px,1e-4)); }${HALL_HAZE}`,
+  color: /* glsl */`{ rbE=vec3(0.); rbR=.68; rbM=0.; float u=vRU.x, y=vWP.y, X=vWP.x+uOriginX, px=max(length(dFdx(vec2(u,y))),length(dFdy(vec2(u,y)))), art=max(lnArt(vWP),uNight*.9), id=floor(X/24.+.5); vec3 c;
+    float cloud=lnFbm(vec2(vWP.z*.045+id*3.,y*.018)), run=lnNoise(vec2(vWP.z*1.7+id*9.,y*.03));
+    if(vRU.y<.5||vRU.y>2.5){                                  // cast stone with crushed shell: lifts 4 m high, flutes that follow the arch
+      c=mix(vec3(.60,.59,.57),vec3(.47,.455,.435),smoothstep(-60.,-85.,X))*(.66+.52*cloud)*(.90+.14*run); { vec2 bi=floor(vec2(u/2.2,y/4.)); c*=mix(vec3(.90,.89,.88),vec3(1.05,1.04,1.02),lnHash(bi+id*5.)); } float ring=lnNoise(vec2(u*.30+id*7.3,2.5)), rs=smoothstep(.40,.46,ring); c*=vRU.y<.5?mix(vec3(.80,.77,.75),vec3(1.06,1.06,1.05),rs):vec3(1.);   // growth rings that follow the arch, honed and rough by turns
+      float lift=rbL(min(fract(y/4.),1.-fract(y/4.))*4.,.035,px), fl=fract(u/2.2); c*=1.-.45*lift;
+      if(vRU.y<.5){ float w=smoothstep(3.5,6.,u); c*=1.-w*.42*rbL(min(fl,1.-fl)*2.2,.07,px); c*=1.-w*.10*smoothstep(.5,.0,abs(fl-.2))*smoothstep(1.5,.2,px);
+        // a string of lens-shaped windows runs up each rib, every one three storeys tall
+        float k=smoothstep(58.,30.,u)*step(20.,y); vec2 q=vec2(u-9.5,mod(y,16.)-8.), q2=vec2(u-15.2,mod(y+8.,16.)-8.); float h=lnHash(vec2(floor(y/16.),id)), h2=lnHash(vec2(floor((y+8.)/16.),id+9.));
+        if(abs(q2.x)<abs(q.x)){ q=q2; h=h2+.01; } float r=1.35*(1.-q.y*q.y/38.); float d=r-abs(q.x), hole=smoothstep(-px,px,d)*step(abs(q.y),6.16)*k*step(u,17.2), lip=smoothstep(-.45-px,-.45+px,d)*step(abs(q.y),6.7)*k*step(u,17.6)*(1.-hole);
+        vec3 V=normalize(vWP-cameraPosition); mrW=px; vec2 cc=vec2(clamp(q.x+1.35,0.,2.7),mod(q.y+6.,4.)); vec3 rm=mrRoom(cc,vec2(2.7,4.),4.,vec3(V.z,V.y,max(abs(V.x),.05)),h);
+        // the glass stands .8 m behind the face, in a bronze frame: what the slanting eye meets first is the stone of the reveal
+        vec2 g=q+.8*vec2(V.z*(vWP.z<0.?-1.:1.),V.y)/max(abs(V.x),.12); float dg=min(1.35*(1.-g.y*g.y/38.)-abs(g.x),(6.16-abs(g.y))*.35), pane=smoothstep(.13-px,.13+px,dg)*hole, frm=smoothstep(-px,px,dg)*hole*(1.-pane), rev=hole*(1.-pane-frm);
+        c=mix(c*(1.-.25*lip),c*mix(.62,.26,smoothstep(-3.,4.,g.y-q.y+q.y*.4)),rev); c=mix(c,vec3(.16,.105,.065),frm); c=mix(c,vec3(.05,.04,.035),pane); hole=pane; rbR=mix(rbR,.12,hole); rbE+=hole*rm*(.06+.30*step(.5,h)+.8*art*step(.35,h))*vec3(1.,.82,.60)*(1.-.45*uNight)*(1.-rbL(min(cc.y,4.-cc.y),.14,px)); }
+      // salt and algae at the waterline
+      c*=mix(vec3(.30,.34,.28),vec3(1.),smoothstep(-2.4,.8,y+cloud)); c*=mix(.80,1.,smoothstep(0.,26.,y)); { float pl=smoothstep(px,-px,y-1.5)*step(-.2,y); c=mix(c,vec3(.20,.185,.17)*(.8+.5*run),pl*.85); c*=1.-.45*smoothstep(.22,0.,abs(y-1.62)); rbR=mix(rbR,.38,pl); } }
+    else if(vRU.y<1.5){                                       // the splay is lined with warm glazed tiles, like the inside of a shell
+      vec2 cs=vec2(.9,2.), q=vec2(u,y)/cs, i=floor(q); float h=lnHash(i+id*17.); c=mix(vec3(.47,.335,.275),vec3(.70,.60,.52),h*.55+.45*cloud); c=mix(c,vec3(.60,.42,.42),smoothstep(.45,.75,cloud)*.5); c=mix(c,vec3(dot(c,vec3(.34)))*vec3(1.05,1.,.93),.35); c*=(h>.93?.72:1.)*(.72+.5*lnNoise(vec2(u*.22+id*3.,y*.07))); { float bd=rbL(abs(u-.55),.07,px)+rbL(abs(fract(y/12.)-.5)*12.-5.94,.05,px)*0.; c=mix(c,vec3(.24,.155,.09),min(bd,1.)); }
+      c*=1.-.45*rbL(min(min(fract(q.x),1.-fract(q.x))*cs.x,min(fract(q.y),1.-fract(q.y))*cs.y),.03,px); rbR=.24+.14*h; c*=mix(vec3(.30,.34,.28),vec3(1.),smoothstep(-2.4,.8,y+cloud)); rbE+=c*vec3(1.,.72,.46)*art*.07; }
+    else { c=vec3(.80,.72,.60); rbE+=vec3(1.,.66,.34)*(.05+.35*art+2.2*uNight)*rbL(abs(u),.22,px); }
+    diffuseColor.rgb=c; rbE+=c*mrWell(vWP,vRN)*(vRU.y<1.5&&vRU.y>.5?1.25:1.);
+    // light off moving water on the feet of the ribs
+    if(y<9.){ vec2 w=vec2(vWP.z+vWP.x,y*1.5)*.22; float a=0.; for(int i=0;i<2;i++){ vec2 q=w*(1.+.7*float(i))+vec2(uTime*.10,-uTime*.08); q+=.8*lnNoise(q*1.7+uTime*.25); a+=pow(max(1.-abs(2.*lnNoise(q*2.)-1.),0.),11.); } rbE+=c*a*.7*smoothstep(9.,1.,y)*(uSkyAmb*.07+uSunColor*max(uSunDir.y,0.)*.012)*smoothstep(2.5,.3,px); } }`,
+  rough: 'roughnessFactor=rbR; metalnessFactor=rbM;', emissive: 'totalEmissiveRadiance+=rbE;',
+});
+
+/** One rib in bay-local x. half2(y): opening. door: [pier, inner, outer, spring, top] of the passage along the quay. */
+export function ribGeometry(x, { h = y => 60, top = 500, base = -8, outer = 97.35, t = 2.6, nose = .8, splay = 4.2, door = null, rows = 44, west = 0, cap = null, closed = true, roofed = true }) {
+  const P = [], N = [], U = [], I = [], ys = [], st = door ? [base, 0, 4, door[3], ...[.26, .5, .7, .85, .95, .99, 1].map(q => door[3] + (door[4] - door[3]) * q)] : [base];
+  // rows crowd together where the arch turns over
+  const y0 = st[st.length - 1], yc = cap ?? top; ys.push(...st); for (let i = 1; i <= rows; i++) { const q = i / rows; ys.push(y0 + (yc - y0) * (1 - Math.pow(1 - q, 1.9))); } if (yc < top - .5) ys.push(top);
+  const quad = (a, b, c, d, n, uv) => { const k = P.length / 3; for (const [i, p] of [a, b, c, d].entries()) { P.push(...p); N.push(...(n[i] || n[0])); U.push(...uv[i]); } I.push(k, k + 1, k + 2, k, k + 2, k + 3); };
+  for (const s of [-1, 1]) for (let i = 0; i + 1 < ys.length; i++) {
+    const y1 = ys[i], y2 = ys[i + 1], a1 = h(y1), a2 = h(y2), dy = y2 - y1, solid = a1 < .05 && a2 < .05;
+    const dw = y => { if (!door || y >= door[4]) return null; const m = (door[1] + door[2]) / 2, r = (door[2] - door[1]) / 2, k = y <= door[3] ? 1 : Math.sqrt(Math.max(0, 1 - ((y - door[3]) / (door[4] - door[3])) ** 2)); return [m - r * k, m + r * k]; };
+    const sp = (a, y) => a < .05 && closed ? 0 : splay * Math.min(1, a / 3), b1 = a1 + sp(a1), b2 = a2 + sp(a2), d1 = dw(y1), d2 = dw(y2);
+    // unit normal of the inner surface, pointing at the open side
+    const nz = dy, ny = -(a1 - a2) * -1, L = Math.hypot(nz, ny) || 1;
+    for (const f of [-1, 1]) { const X = f < 0 ? x - t - west : x + t, xn = f < 0 ? x - nose - west : x + nose, face = (z1, z2, w1, w2) => { const A = [X, y1, s * z1], B = [X, y1, s * w1], C = [X, y2, s * w2], D = [X, y2, s * z2], uv = [[z1 - a1, 0], [w1 - a1, 0], [w2 - a2, 0], [z2 - a2, 0]]; f * s < 0 ? quad(A, B, C, D, [[f, 0, 0]], uv) : quad(B, A, D, C, [[f, 0, 0]], [uv[1], uv[0], uv[3], uv[2]]); };
+      if (d1) { const e2 = d2 || [(door[1] + door[2]) / 2, (door[1] + door[2]) / 2]; face(b1, b2, Math.max(b1, d1[0]), Math.max(b2, e2[0])); face(d1[1], e2[1], outer, outer); } else face(b1, b2, outer, outer);
+      if (!solid) { const k = Math.hypot(splay, t - nose), nn = [f * splay / k, -ny / L * (t - nose) / k * -1 * -1, -s * nz / L * (t - nose) / k], A = [xn, y1, s * a1], B = [X, y1, s * b1], C = [X, y2, s * b2], D = [xn, y2, s * a2], uv = [[0, 1], [splay, 1], [splay, 1], [0, 1]]; f * s < 0 ? quad(A, B, C, D, [nn], uv) : quad(B, A, D, C, [nn], [uv[1], uv[0], uv[3], uv[2]]); } }
+    if (!solid) { const n = [0, -ny / L, -s * nz / L], A = [x - nose - west, y1, s * a1], B = [x + nose, y1, s * a1], C = [x + nose, y2, s * a2], D = [x - nose - west, y2, s * a2], uv = [[-nose, 2], [nose, 2], [nose, 2], [-nose, 2]]; s < 0 ? quad(A, B, C, D, [n], uv) : quad(B, A, D, C, [n], [uv[1], uv[0], uv[3], uv[2]]); }
+    if (d1) { const e2 = d2 || [(door[1] + door[2]) / 2, (door[1] + door[2]) / 2]; for (const e of [0, 1]) { const z1 = d1[e], z2 = e2[e], nr = y => { const q = Math.min(1, Math.max(0, (y - door[3]) / (door[4] - door[3]))); return [0, -q, s * (e ? -1 : 1) * Math.sqrt(1 - q * q)]; }, na = nr(y1), nb = nr(y2), n = [na, na, nb, nb], uv = [[1, 1], [6, 1], [6, 1], [1, 1]], A = [x - t - west, y1, s * z1], B = [x + t, y1, s * z1], C = [x + t, y2, s * z2], D = [x - t - west, y2, s * z2]; (e ? s : -s) < 0 ? quad(A, B, C, D, n, uv) : quad(B, A, D, C, n, uv); } }
+  }
+  if (roofed) for (const s of [-1, 1]) { const a = h(top), A = [x - t - west, top, s * a], B = [x + t, top, s * a], C = [x + t, top, s * outer], D = [x - t - west, top, s * outer], uv = [[0, 3], [0, 3], [9, 3], [9, 3]]; s > 0 ? quad(D, C, B, A, [[0, 1, 0]], uv) : quad(A, B, C, D, [[0, 1, 0]], uv); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setIndex(I); return g;
+}
+export { ribMat };
+/** The return of the gateway's end wall, from its front edge back to the mirror. */
+function flank(s) { const g = new THREE.BoxGeometry(33, 511, 2.8); g.translate(-82.5, 247.5, s * 98.65); const u = g.attributes.uv; for (let i = 0; i < u.count; i++) u.setXY(i, 30, 0); return g; }
+
+/** Flawless outer mirror of the gate bays, seen from the desert. */
+const mirrorMat = patch(new THREE.MeshStandardMaterial({ color: 0xc9d6df, metalness: 1, roughness: .045 }), 'marina-mirror', {
+  color: 'vec2 mq=vec2(vWP.x,vWP.y); vec2 mf=abs(fract(mq/vec2(5.,10.)+.5)-.5)*vec2(5.,10.); float mw=fwidth(mq.x)+fwidth(mq.y); diffuseColor.rgb*=1.-.35*smoothstep(.04+mw,.04,min(mf.x,mf.y))*min(1.,.08/mw);',
+});
+
+/* ---------- the inhabited wall between two ribs ---------- */
 /**
- * One wall of stepped cuboids. side: -1 | 1; F(X, y): mean face distance from the axis.
- * The wall is laid out in large masses first; each keeps one material and is either calm (one
- * plate) or finely split. keep: rectangles [x0, x1, y0, y1] left to the big slabs in front.
+ * Storeys stacked in drums of three, each drum set forward or back so that a slow wave of terraces climbs
+ * diagonally from rib to rib. face(y): line of the ribs. Records boxes, planting and nothing walkable.
  */
-export function pixelWall(r, pix, plants, { side, X0, X1, y0, y1, F, back = 97, big = [18, 34], mass = [30, 76], amp = 5, dark = .5, seedN = 0, plant = .3, small = 1, minZ = 0, keep = null, calm = .25, front = false }) {
-  const masses = [], cells = []; split(r, X0, X1, y0, y1, mass, masses);
-  for (const [a, b, c, d] of masses) {
-    const X = (a + b) / 2, y = (c + d) / 2, n = noise(X / 60 + 9 + seedN, y / 85 + side * 3), u = r(), off = (r() - .5) * amp * 1.5;
-    const k = u < .13 && y < 480 && X > 40 ? K.GREEN : n < dark ? K.DARK : n < dark + .17 ? K.BRONZE : n < dark + .28 ? K.STEEL : u < .75 || X < 150 ? K.TERRA : K.STONE;
-    const one = r() < calm && b - a < 22, sub = one ? [[a, b, c, d]] : []; if (!one) split(r, a, b, c, d, big, sub);
-    for (const q of sub) cells.push([...q, k, off, one]);
+export function hangingStreet(r, pix, plants, { x0, x1, s, y0, y1, face, limit = 96, phase = 0, deep = 1, lod = 1, wellZ = 0, floor3 = 12, still = 0 }) {
+  const w = x1 - x0; let prev = null;
+  for (let y = y0; y < y1 - 3; y += floor3) {
+    const h = Math.min(floor3, y1 - y), wave = Math.sin(y * .030 - phase * .62) * .5 + .5, set = still ? still : 3.5 + 8.5 * wave * deep; let f = Math.max(face(y + h / 2), face(y + h)) + set; f = Math.max(f, wellZ); f = Math.round(f * 4) / 4; if (f > limit - 5) { prev = null; continue; }
+    const u = r(), tall = u < .10 && h > 11, k = tall ? K.ROOM : u < .46 ? K.LOGGIA : u < .52 ? K.GREEN : K.GLASS;
+    // the street of rooms, broken once so that no two drums share a joint
+    const c = tall ? x1 : x0 + 3.5 * Math.round(r.range(.3, .7) * w / 3.5), back = Math.min(limit + 1, f + 14);
+    pix.add(x0, c, y, y + h, s * f, s * back, k, r()); if (c < x1) { const o = r.chance(.5) ? 1.6 : 0; pix.add(c, x1, y, y + h, s * (f + o), s * back, r.chance(.7) ? K.GLASS : K.LOGGIA, r()); }
+    // terrace edge: a deep stone lip in front, a rail and planting where the drum below reaches further out
+    const lip = prev !== null && prev < f - .8 ? prev : f - 1.5; pix.add(x0, x1, y - .55, y + .05, s * (lip - .5), s * (f + 1), K.SHELL, r());
+    if (lod) { pix.add(x0, x1, y + 1.02, y + 1.1, s * (lip - .35), s * (lip - .27), K.DARK, r()); for (const v of [4, 8]) if (v < h - 1) pix.add(x0, tall ? x0 + .01 : x1, y + v - .14, y + v + .1, s * (f - 1.2), s * (f + 1), K.SHELL, r()); }
+    const room = f - lip; if (plants && (room > 1.6 || r.chance(.25))) { const kind = r.pick(['sage', 'sage', 'silver', 'green', 'deep', 'violet']); const n = Math.round(w / 2.6); for (let q = 0; q < n; q++) { const x = x0 + (q + .5) * w / n + r.range(-.5, .5); if (r.chance(.84)) plants.bush(x, y + .55, s * (lip + .5), r.range(.9, 1.7), r.chance(.8) ? kind : 'silver'); if (r.chance(.55)) plants.vine(x, y + .4, s * (lip - .55), r.range(1.4, 2.4), r.range(2.5, 9), s > 0 ? Math.PI : 0, kind); if (room > 4 && r.chance(.28)) plants.tree(x, y, s * (lip + room * .5), r.range(5, 8.5), r.pick(['sage', 'silver', 'green'])); } }
+    prev = f;
   }
-  const nx = Math.ceil((X1 - X0) / 2), ny = Math.ceil((y1 - y0) / 2), ras = new Float32Array(nx * ny).fill(back), at = (X, y) => { const i = Math.floor((X - X0) / 2), j = Math.floor((y - y0) / 2); return i < 0 || i >= nx || j < 0 || j >= ny ? back : ras[j * nx + i]; };
-  const boxes = [];
-  for (const [a, b, c, d, mk, off, one] of cells) {
-    const X = (a + b) / 2, y = (c + d) / 2, area = (b - a) * (d - c), held = inside(keep, X, y, 1);
-    if (held && inside(keep, a + .5, c + .5) === held && inside(keep, b - .5, d - .5) === held) continue;
-    let f = F(X, y) + off + (r() - .5) * amp * .9; if (held) f += 3; f = Math.min(Math.max(minZ, Math.round(f * 2) / 2), back - 2);
-    const u = r(), sea = X < -30 || X < 0 && r() < .6; let k = mk;
-    if (sea) k = u < .80 ? K.DARK : u < .92 ? K.GLASS : K.STEEL;                     // blue-black where it meets the pale frame
-    else if (area > 60 && u < .03 && b - a > 6 && d - c > 7) { k = K.ROOM; f = Math.min(f + 1.5, back - 2); }
-    else if (u < .09) k = K.GLASS; else if (u < .15) k = K.DARK;
-    if (front && b - a > 3) k = u < .62 ? K.ROOM : u < .8 ? K.VITRINE : k;                 // shops and cafes along the quay
-    boxes.push([a, b, c, d, f, k]);
-    for (let j = Math.floor((c - y0) / 2); j < Math.ceil((d - y0) / 2); j++) for (let i = Math.floor((a - X0) / 2); i < Math.ceil((b - X0) / 2); i++) if (j >= 0 && j < ny && i < nx) ras[j * nx + i] = f;
-    pix.add(a, b, c, d, side * f, side * Math.min(back, f + 16), k, r(), k === K.STONE || k === K.TERRA ? .2 : one ? .04 : .1);
-    // second family: a few bars and small cuboids riding on the face
-    if (!held && !one && k !== K.ROOM && k !== K.GREEN && r() < .36 * small) for (let q = r.int(1, 3); q > 0; q--) {
-      const tall = r.chance(.7), w = tall ? r.range(1, 3) : r.range(3, Math.max(3.2, (b - a) * .8)), h = tall ? r.range(7, Math.max(7.5, (d - c) * .9)) : r.range(1.2, 4), x = r.range(a, Math.max(a, b - w)), yy = r.range(c, Math.max(c, d - h)), t = r.range(.6, 3.2);
-      pix.add(x, x + w, yy, yy + h, side * Math.max(minZ, f - t), side * (f + .5), k, r(), .08); }
-  }
-  if (plants) for (const [a, b, , d, f] of boxes) {
-    const over = Math.min(at((a + b) / 2, d + 1), at(a + 1, d + 1), at(b - 1, d + 1)) - f; if (over < 2.6 || r() > plant) continue;
-    const kind = r.pick(['olive', 'olive', 'green', 'amber', 'olive', 'magenta']), s0 = Math.min(4.6, over * .7);
-    for (let x = a + 1; x < b - .5; x += s0 * 1.3) { plants.bush(x, d + s0 * .25, side * (f + s0 * .55), s0 * r.range(.8, 1.35), kind); if (r.chance(.5)) plants.vine(x, d + .3, side * (f - .25), r.range(1.2, 2.2), r.range(1.5, 5.5), side > 0 ? Math.PI : 0, kind); }
-  }
-  return { at, boxes };
 }
 
-// Tall smooth slabs of rusted metal standing proud of the walls, [x0, x1, y0, y1, metres proud], north then south
-const SLABS = [
-  [[24, 38, 150, 266, 5], [52, 68, 16, 96, 6], [72, 86, 176, 318, 7], [98, 116, 60, 148, 6], [122, 138, 216, 372, 8], [152, 170, 30, 142, 7], [182, 198, 150, 292, 6], [222, 238, 118, 196, 6], [252, 270, 316, 394, 6], [296, 310, 216, 294, 5], [318, 334, 118, 192, 5]],
-  [[18, 34, 60, 150, 5], [46, 60, 172, 300, 7], [78, 94, 24, 132, 6], [100, 114, 188, 300, 7], [128, 146, 90, 206, 8], [160, 174, 236, 384, 7], [186, 204, 40, 150, 6], [232, 250, 216, 296, 6], [276, 290, 116, 196, 6], [304, 322, 318, 396, 5]],
-];
-// Glazed boxes with every floor lit, cantilevered from the walls at mid height
-const VITRINES = [[[204, 218, 314, 344, 9], [276, 292, 142, 170, 9], [104, 116, 158, 186, 8]], [[208, 222, 232, 262, 9], [262, 278, 330, 358, 9], [146, 160, 26, 58, 8]]];
-// Planted ledges, [x, length, y, depth]
-const LEDGES = [
-  [[64, 14, 101, 7], [90, 12, 322, 7], [104, 18, 30, 8], [140, 12, 150, 7], [142, 14, 376, 7], [176, 14, 298, 8], [202, 18, 146, 7], [224, 16, 200, 7], [244, 18, 270, 8], [262, 18, 86, 7], [288, 18, 366, 7], [304, 16, 172, 7], [320, 14, 250, 6]],
-  [[44, 14, 308, 7], [62, 14, 154, 7], [82, 16, 138, 8], [114, 14, 306, 7], [124, 16, 60, 7], [150, 10, 212, 7], [172, 16, 180, 8], [178, 10, 390, 6], [206, 16, 84, 7], [234, 18, 156, 8], [252, 14, 284, 7], [288, 16, 240, 7], [318, 16, 170, 7], [296, 12, 380, 6]],
-];
+/** Columns and doorways of a rib at X: [pier inner, pier outer, door outer]. */
+const doorOf = X => X < -80 ? [74, 74.6, 86.6, 8, 17] : X > QUAY_TURN ? [75.5, 76, 88.6, 7, 15] : [Math.max(62.4, foot(X) + 2.4), 62.6 + Math.max(0, foot(X) - 60) * .4, 83.8, 7, 17];
 
 export function buildGate(walk) {
-  const r = rng(700, 7), pix = new Pix(), pale = new Pix(), plants = new Plants(rng(7, 9)), bat = [new Batch(), new Batch(), new Batch()];
-  const B = X => bat[Math.max(0, Math.min(2, Math.round(X / 140)))], bx = (m, x0, x1, ...a) => { const i = Math.max(0, Math.min(2, Math.round((x0 + x1) / 280))); bat[i].box(m, x0 - i * 140, x1 - i * 140, ...a); };
-  for (const s of [-1, 1]) {
-    const m = s < 0 ? 0 : 1, keep = [...SLABS[m], ...VITRINES[m]], W = o => pixelWall(r, pix, plants, { side: s, F: faceZ, keep, plant: .4, ...o });
-    // jambs, tier by tier, thickening towards the water
-    for (let t = 1; t < TIERS.length; t++) W({ X0: -66, X1: 130, y0: TIERS[t - 1], y1: TIERS[t], big: [8, 34], amp: 4.4, dark: .56, minZ: 53, seedN: t * .7 });
-    pixelWall(r, pix, plants, { side: s, X0: -66, X1: 130, y0: -8, y1: 12, F: () => 85, big: [12, 12], amp: 1.5, dark: .5, plant: 0, minZ: 84, small: .3 });
-    // atrium walls, cut by ledges at the city's levels near the canyon
-    W({ X0: 130, X1: 210, y0: 14, y1: 500, big: [13, 34], amp: 6, dark: .46, seedN: 3 });
-    pixelWall(r, pix, plants, { side: s, X0: 130, X1: 350, y0: 0, y1: 14, F: () => 89.5, big: [14, 14], amp: 1.2, dark: .3, seedN: 5, plant: 0, minZ: 88.5, small: .15 });
-    W({ X0: 210, X1: 350, y0: 14, y1: 96, big: [14, 32], amp: 5.5, dark: .44, seedN: 7 });
-    for (const [a, b, c, d, out] of SLABS[m]) { const f = faceZ((a + b) / 2, (c + d) / 2) - out; pix.add(a, b, c, d, s * f, s * (f + 26), K.RUST, r(), 0); if (r.chance(.6)) pix.add(a + 2, a + 3.2, c - r.range(6, 14), d - r.range(4, 30), s * (f - .9), s * (f + 1), K.RUST, r(), 0); }
-    for (const [a, b, c, d, out] of VITRINES[m]) { const f = faceZ((a + b) / 2, (c + d) / 2) - out; pix.add(a, b, c, d, s * f, s * (f + 22), K.VITRINE, r(), 0); pix.add(a - 1.5, b + 1.5, c - 1.6, c, s * (f - 1.2), s * (f + 22), K.DARK, r(), 0); pix.add(a - .8, b + .8, d, d + .9, s * (f - .8), s * (f + 22), K.STEEL, r(), 0); }
-    for (const [x, len, y, dep] of LEDGES[m]) {
-      const f = faceZ(x + len / 2, y) - dep - 3; pix.add(x, x + len, y - 2.6, y, s * f, s * (f + dep + 14), K.DARK, r(), 0); pix.add(x, x + len, y, y + .9, s * f, s * (f + .5), K.BRONZE, r(), 0);
-      const n = Math.round(len / 3); for (let q = 0; q < n; q++) { const kind = r.pick(['olive', 'olive', 'amber', 'olive', 'green']), tx = x + (q + .5) * len / n + r.range(-.6, .6); plants.tree(tx, y - .4, s * (f + r.range(1.4, dep - .6)), r.range(8, 14), kind); plants.bush(tx, y + .7, s * (f + .9), r.range(1.4, 2.4), kind); if (r.chance(.75)) plants.vine(tx, y + .4, s * (f - .2), r.range(2, 3.4), r.range(3, 10), s > 0 ? Math.PI : 0, kind); }
+  const r = rng(1906, 7), pix = new Pix(), plants = new Plants(rng(7, 9)), bat = [new Batch(), new Batch(), new Batch()], bay = X => Math.max(0, Math.min(2, Math.round(X / 140)));
+  const bx = (m, x0, x1, ...a) => { const i = bay((x0 + x1) / 2); bat[i].box(m, x0 - i * 140, x1 - i * 140, ...a); };
+  for (const X of RIBS) {
+    const i = bay(X), first = X === RIB0, d = doorOf(X), Yc = X <= QUAY_TURN + 5 ? crown(X) : null;
+    bat[i].geo(ribMat, ribGeometry(X - i * 140, { h: y => half(X, y), cap: Yc, door: d, t: first ? 5 : 2.6, splay: first ? 9 : 4.6, nose: first ? 1 : .8, outer: first ? 100.05 : 97.35, top: first ? 503 : 500, rows: first ? 52 : 40 }));
+    for (const s of [-1, 1]) { const t = first ? 5 : 2.6, a = half(X, 4); walk.wall(X - t, X + t, -6, 12, s * a, s * d[1]); walk.wall(X - t, X + t, -6, 12, s * d[2], s * 97.4); }
+  }
+  // the outermost lip: a thinner frame standing 7 m in front of the first rib, so the mouth has a real shadow line
+  bat[0].geo(ribMat, ribGeometry(-98, { h: y => { const t = Math.max(0, y) / 497; return t >= 1 ? 0 : 89 * Math.pow(1 - Math.pow(t, 3.5), .56); }, cap: 497, t: 1.8, splay: 2.6, nose: .5, outer: 100.05, top: 503, rows: 48 }));
+  for (const s of [-1, 1]) walk.wall(-100, -96, -6, 12, s * 88.6, s * 100);
+  // the wells: homes, terraces and halls behind the line of the ribs
+  RIBS.slice(0, -1).forEach((X, n) => {
+    const x0 = X + (n ? 2.6 : 5), x1 = X + PITCH - 2.6, mid = (x0 + x1) / 2, early = X < QUAY_TURN - 3, W = well(mid);
+    for (const s of [-1, 1]) {
+      const base = early ? 20 : 18, f = y => half(mid, y), gallery = X > 200;
+      hangingStreet(r, pix, plants, { x0, x1, s, y0: base, y1: gallery ? 96 : 500, face: f, phase: n + (s > 0 ? 2.4 : 0), wellZ: early || X < 150 ? W * ss(250, 340, base + 330) : 0 });
+      if (gallery) for (let k = 1; k <= 4; k++) hangingStreet(r, pix, plants, { x0, x1, s, y0: 100 * k, y1: 100 * k + 96, face: () => 62.5, phase: n + k * 1.7, deep: .8 });
+      // shops and boat rooms along the quay
+      const zq = early ? 84.4 : 88.8; for (let x = x0; x < x1 - 1; x += 9.4) pix.add(x, Math.min(x1, x + 9), 0, 6.4, s * zq, s * 97, r.chance(.55) ? K.VITRINE : K.ROOM, r()); pix.add(x0, x1, 6.4, base, s * (zq - 1.6), s * 97, K.TIMBER, r()); pix.add(x0, x1, 6.1, 6.6, s * (zq - 3), s * 97, K.SHELL, r());
+      bx(M.lamp, x0 + 1, x1 - 1, 6.02, 6.1, s * (zq - 2.7), s * (zq - 2.58)); walk.wall(x0 - 1, x1 + 1, 0, 6, s * zq, s * 97);
+      // solid backing so that no light leaks through the wall
+      pix.add(X, X + PITCH, -8, 499, s * 96.6, s * 97.3, K.DARK, .3);
     }
+  });
+  // decks at the city's levels where the nave meets the canyon
+  for (const s of [-1, 1]) {
     for (let k = 1; k <= 4; k++) {
-      const y = k * 100;
-      pixelWall(r, pix, null, { side: s, X0: 210, X1: 350, y0: y, y1: y + 14, F: () => 62, big: [16, 14], amp: 1.4, dark: .35, seedN: 11 + k, small: .1, minZ: 60.5 });
-      W({ X0: 210, X1: 350, y0: y + 14, y1: y + 96 + (k === 4 ? 4 : 0), big: [14, 30], amp: 5.5, dark: .44, seedN: 13 + k, minZ: 34 });
-      // walkable ledge: slab, timber soffit, planted edge, rail
-      bx(M.sandConcrete, 208, 350, y - 3.4, y, s * 45, s * 66); bx(M.paving, 208, 350, y, y + .04, s * 45.4, s * 62); bx(M.timber, 208, 350, y - 3.46, y - 3.4, s * 45, s * 66);
-      B(279).rail(M, 208 - 280, 334 - 280, s * 45.3, s * 45.3, y); bx(M.sandConcrete, 349.4, 350, y - 16, y, s * 26, s * 45);
-      walk.floor(208, 350, s * 45.6, s * 61, y); walk.wall(208, 350, y - 1, y + 14, s * 60.3, s * 97); walk.wall(207, 208.3, y, y + 2, s * 44, s * 66); bx(M.bronze, 207.9, 208.1, y, y + 1.2, s * 45.3, s * 62);
-      if (k < 4) { walk.floor(336, 351, s * 26, s * 47, y); bx(M.sandConcrete, 336, 350, y - 2.4, y, s * 26.2, s * 46); bx(M.paving, 336, 350, y, y + .04, s * 26.2, s * 46); const b = B(340); b.rail(M, 336.2 - 280, 336.2 - 280, s > 0 ? 26.2 : -45.3, s > 0 ? 45.3 : -26.2, y); b.rail(M, 336.2 - 280, 350 - 280, s * 26.3, s * 26.3, y); }
-      for (let x = 214; x < 330; x += r.range(7, 13)) { bx(M.sandConcrete, x, x + 5, y, y + .5, s * 46, s * 48.2); for (let q = 0; q < 4; q++) plants.bush(x + .7 + q * 1.2, y + .75, s * 47.1, r.range(.8, 1.2), r.pick(['green', 'green', 'white', 'amber'])); if (r.chance(.6)) plants.tree(x + 2.5, y + .4, s * 47.4, r.range(5, 8.5)); if (r.chance(.7)) for (let q = 0; q < 3; q++) plants.vine(x + 1 + q * 1.6, y + .4, s * 45.1, 1.6, r.range(3, 9), s > 0 ? Math.PI : 0); }
+      const y = k * 100; bx(M.sandConcrete, 208, 350, y - 3, y, s * 45, s * 66); bx(M.paving, 208, 350, y, y + .04, s * 45.4, s * 62); bx(M.timber, 208, 350, y - 3.06, y - 3, s * 45, s * 66);
+      // the edge is scalloped with planters
+      bat[2].rail(M, 208 - 280, 334 - 280, s * 45.3, s * 45.3, y); walk.floor(208, 350, s * 45.6, s * 61, y); walk.wall(208, 350, y - 1, y + 14, s * 61.2, s * 97); walk.wall(207, 208.3, y, y + 2, s * 44, s * 66); bx(M.bronze, 207.9, 208.1, y, y + 1.2, s * 45.3, s * 62);
+      if (k < 4) { walk.floor(336, 351, s * 26, s * 47, y); bx(M.sandConcrete, 336, 350, y - 2.4, y, s * 26.2, s * 46); bx(M.paving, 336, 350, y, y + .04, s * 26.2, s * 46); const b = bat[2]; b.rail(M, 336.2 - 280, 336.2 - 280, s > 0 ? 26.2 : -45.3, s > 0 ? 45.3 : -26.2, y); b.rail(M, 336.2 - 280, 350 - 280, s * 26.3, s * 26.3, y); }
+      for (let x = 212; x < 330; x += 12) { bx(M.stone, x, x + 7, y, y + .55, s * 46, s * 48.2); for (let q = 0; q < 6; q++) plants.bush(x + .6 + q * 1.15, y + .8, s * 47.1, r.range(.8, 1.2), r.pick(['sage', 'silver', 'violet', 'white'])); plants.tree(x + 3.5, y + .4, s * 47.4, r.range(5, 8), r.pick(['sage', 'silver'])); for (let q = 0; q < 4; q++) plants.vine(x + 1 + q * 1.6, y + .4, s * 45.1, 1.8, r.range(4, 13), s > 0 ? Math.PI : 0, r.pick(['sage', 'violet', 'silver'])); }
     }
-    // backing mass and the outer mirror
-    for (let y = -8; y < 500; y += 127) for (const [a, b] of [[-66, 70], [70, 210], [210, 350]]) pix.add(a, b, y, y + 127, s * 89, s * 97.4, K.DARK, .31, .05);
     for (const [a, b] of [[-66, 70], [70, 210], [210, 350]]) bx(mirrorMat, a, b, 0, 500, s * 97.4, s * 100);
-    // arcade: piers standing in the water, quay floor and beams behind them
-    for (let x = -64; x < 128; x += 16) { pix.add(x, x + 4, -8, 13, s * 58, s * 62, r.pick([K.DARK, K.STEEL, K.DARK]), r(), 0); pix.add(x + 1, x + 6, 9, 13, s * 58, s * 84, K.BRONZE, r(), 0); }
-    walk.wall(-94, -60, 0, 9, s * 74, s * 100); walk.wall(-70, 130, 0, 12, s * 83.6, s * 97); walk.wall(130, 350, 0, 14, s * 88, s * 97);
+    bat[0].geo(ribMat, flank(s));
   }
-  // the head: a hanging field of cuboids under a flat ceiling with stepped corners
-  const plan = []; split(r, -66, HEAD_X1, -98, 98, [11, 13], plan, 1, 1);
-  for (const [a, b, c, d] of plan) {
-    const X = (a + b) / 2, z = (c + d) / 2, az = Math.abs(z), clear = az < 5.5 + (d - c) / 2 && X > -6;    // keep the skybridge free
-    const n = noise(X / 17 + 40, z / 17 + 40); let y = soffit(X, z) - (n - .3) * 11 - r() * 5; const root = X > 8 && X < 52 && az < 36, vista = X >= 52 && az < 30;
-    if (clear) y = Math.max(y, 411); if (root) y = Math.max(y, 409); if (vista) y = Math.max(y, 410 + Math.round(6 * n)); y = Math.round(y * 2) / 2;    // the towers stay in view from the skybridge
-    const u = r(), k = X < -30 ? (u < .8 ? K.DARK : u < .92 ? K.GLASS : K.STEEL) : u < .46 ? K.DARK : u < .66 ? K.BRONZE : u < .74 ? K.RUST : u < .86 ? K.STEEL : u < .94 ? K.GLASS : K.ROOM;
-    pix.add(a, b, y, y + 62, c, d, k, r(), .12);
-    if (!clear && !root && !vista) for (let q = r.int(0, 2); q > 0; q--) { const w = r.range(1.6, 5), l = r.range(1.6, 5), x = r.range(a, b - Math.min(w, b - a)), zz = r.range(c, d - Math.min(l, d - c)); pix.add(x, x + w, y - r.range(2, 9), y + 1, zz, zz + l, r.chance(.8) ? K.DARK : k, r(), .1); }
-  }
-  // greenery along the inland lip of the ceiling
-  for (const s of [-1, 1]) for (let z = 33; z < 64; z += 3.1) { const y = soffit(126, z) - 3, kind = r.pick(['olive', 'olive', 'amber', 'green']); plants.bush(131, y + r.range(0, 5), s * z, r.range(2.6, 4.4), kind); plants.bush(128.5, y - r.range(0, 2.5), s * (z + 1.4), r.range(2, 3.4), kind); plants.vine(132, y + 1, s * z, r.range(2.4, 3.6), r.range(5, 13), Math.PI / 2, kind); }
-  // solid top of the head, with the inland face stepped
-  pix.add(-66, 128, 452, 499, -97, 97, K.DARK, .2, 0);
-  { const c = []; split(r, -97, 97, 404, 500, [15, 26], c); for (const [a, b, y0, y1] of c) { const mid = Math.abs((a + b) / 2), low = mid < 34 ? 413 : soffit(126, mid) - 4; if (y1 <= low + 2) continue; const u = r(), t = r.range(0, 7), k = u < .42 ? K.DARK : u < .60 ? K.BRONZE : u < .72 ? K.STEEL : u < .84 ? K.GLASS : u < .92 ? K.RUST : K.ROOM; pix.add(120, 129 + t, Math.max(y0, low), y1, a, b, k, r(), .14); } }
-  roof(r, bx, plants, pix, walk);
-  frame(pale, rng(41, 3));
-  return { pix, pale, plants, bat };
+  roof(r, bx, plants, walk);
+  return { pix, plants, bat };
 }
 
-/** Roof of the head and of both atrium walls: a promenade along the edge, long beds, two pavilions, a sunken garden. */
-function roof(r, bx, plants, pix, walk) {
-  const Y = 500; bx(M.lawn, -66, 130, 499, Y, -80, 80);
-  // sunken garden between crossing paths, with a long pool
-  for (const [a, b] of [[-66, 4], [4, 70], [70, 130]]) { bx(M.paving, a, b, Y, Y + .1, -3, 3); for (const s of [-1, 1]) bx(M.paving, a, b, Y, Y + .1, s * 38, s * 43); }
-  for (const x of [-62, 0, 62, 122]) for (const s of [-1, 1]) bx(M.paving, x, x + 6, Y, Y + .1, s * 3, s * 82);
-  for (const [a, b] of [[8, 60]]) for (const s of [-1, 1]) { bx(M.stone, a, b, Y, Y + .35, s * 7, s * 34); bx(M.water, a + 1, b - 1, Y + .35, Y + .38, s * 8, s * 33); }
-  for (const [x0, x1, z0, z1, n] of [[-54, -2, 5, 36, 34], [-54, -2, 45, 78, 34], [8, 60, 45, 78, 34], [70, 120, 5, 36, 30], [70, 120, 45, 78, 30]]) for (const s of [-1, 1]) for (let i = 0; i < n * 1.7; i++) { const x = r.range(x0, x1), z = s * r.range(z0, z1), kind = r.pick(['deep', 'deep', 'olive', 'deep', 'amber']); i % 3 ? plants.bush(x, Y + .8, z, r.range(2, 4.2), kind, .6) : plants.tree(x, Y, z, r.range(6, 12), kind); }
-  for (const s of [-1, 1]) {
-    for (const [a, b] of [[-66, 70], [70, 210], [210, 350]]) {
-      bx(M.paving, a, b, Y, Y + .12, s * 80, s * 97.3); bx(M.metalDark, a, b, Y, Y + 1.25, s * 96.9, s * 97.5); bx(M.metalLight, a, b, Y + 1.25, Y + 1.33, s * 96.7, s * 97.6); bx(M.lamp, a, b, Y + .16, Y + .2, s * 96.82, s * 96.9);
-      if (a >= 70) { const x = Math.max(a, 132); bx(M.paving, x, b, Y, Y + .1, s * 66, s * 80); }
+/** Roof: promenades both sides, a foot-bridge on the back of every rib, railings round the wells. */
+function roof(r, bx, plants, walk) {
+  const Y = 500;
+  RIBS.slice(0, -1).forEach((X, n) => {
+    const x0 = X + (n ? 2.6 : 5), x1 = X + PITCH - 2.6, W = Math.ceil(well((x0 + x1) / 2)), a = half(X, 499) > .1 ? 0 : 1;
+    for (const s of [-1, 1]) {
+      bx(M.stone, X - 2.6, x1 + 2.6, 498.6, Y, s * W, s * 97.3); bx(M.paving, X - 2.6, x1 + 2.6, Y, Y + .1, s * 84, s * 97.3); bx(M.paving, X - 2.6, x1 + 2.6, Y, Y + .1, s * W, s * (W + 6)); bx(n % 3 === 1 ? M.water : M.lawn, x0, x1, Y, Y + .12, s * (W + 6), s * 84); if (n % 3 === 1) for (const z of [W + 5.6, 83.6]) bx(M.stone, x0, x1, Y, Y + .5, s * z, s * (z + .8));
+      bx(M.metalLight, X, X + PITCH, Y + 1.25, Y + 1.33, s * 96.7, s * 97.6); bx(M.glassRail, X, X + PITCH, Y, Y + 1.25, s * 97.1, s * 97.15); bx(M.lamp, X, X + PITCH, Y + .12, Y + .17, s * 96.8, s * 96.9);
+      bx(M.glassRail, x0, x1, Y, Y + 1.2, s * W, s * (W + .05)); bx(M.metalLight, x0, x1, Y + 1.2, Y + 1.26, s * W - .04, s * W + .06); walk.wall(x0, x1, Y, Y + 1.2, s * (W - .3), s * (W + .3));
+      if (n % 3 !== 1) { const c = n % 3 ? 5 : 8; for (let q = 0; q < c; q++) { const x = r.range(x0 + 1.5, x1 - 1.5), z = s * r.range(W + 8, 82); q % 3 ? plants.bush(x, Y + .7, z, r.range(1.6, 3.4), r.pick(['sage', 'silver', 'deep', 'violet']), .6) : plants.tree(x, Y, z, r.range(6, 11), r.pick(['deep', 'sage', 'silver'])); } }
+      if (a) { bx(M.paving, X - 2.4, X + 2.4, Y, Y + .1, 0, s * W); for (const e of [-2.5, 2.5]) { bx(M.glassRail, X + e - .02, X + e + .02, Y, Y + 1.2, 0, s * W); bx(M.metalLight, X + e - .04, X + e + .04, Y + 1.2, Y + 1.26, 0, s * W); walk.wall(X + e - .1, X + e + .1, Y, Y + 1.2, 0, s * W); } walk.floor(X - 2.4, X + 2.4, 0, s * W, Y + .1); }
+      walk.floor(X - 2.6, x1 + 2.6, s * W, s * 96.6, Y + .1);
     }
-    for (let x = -58; x < 340; x += 34) { const L = 26; bx(M.stone, x, x + L, Y, Y + .6, s * 85.4, s * 89.6); bx(M.soil, x + .3, x + L - .3, Y + .6, Y + .64, s * 85.7, s * 89.3); for (let q = 0; q < 11; q++) { const px = x + 1.4 + q * 2.3; plants.bush(px, Y + 1.2, s * r.range(86.6, 88.4), r.range(1.1, 1.9), r.pick(['deep', 'olive', 'white', 'deep', 'magenta'])); if (q % 3 === 1) plants.tree(px, Y + .6, s * 87.5, r.range(5, 9), r.pick(['olive', 'deep', 'green'])); } }
-    for (const x of [-34, 176]) { bx(M.glassDark, x, x + 30, Y + .1, Y + 4.6, s * 68, s * 79); bx(M.whitePanel, x - 2, x + 32, Y + 4.6, Y + 5.2, s * 65.5, s * 82); bx(M.timber, x - 1.8, x + 31.8, Y + 4.54, Y + 4.6, s * 66, s * 81.6); bx(M.lamp, x, x + 30, Y + 4.5, Y + 4.54, s * 80.4, s * 80.5); walk.wall(x, x + 30, Y, Y + 5, s * 68, s * 79); }
-    walk.floor(-62, 131, s * 0, s * 96.6, Y + .1); walk.floor(131, 352, s * 67, s * 96.6, Y + .1); walk.wall(-66, 352, Y, Y + 1.3, s * 96.7, s * 98); walk.wall(130, 350, Y, Y + 1.2, s * 66, s * 66.8);
-    for (const [a, b] of [[132, 210], [210, 350]]) bx(M.glassRail, a, b, Y + .1, Y + 1.2, s * 66.6, s * 66.64);
-  }
-  bx(M.glassRail, 129.6, 129.64, Y, Y + 1.2, -66, 66); walk.wall(129.4, 130.4, Y, Y + 1.2, -66, 66); walk.wall(-67, -62.5, Y, Y + 1.2, -97, 97);
-}
-
-// Outer face of the portal: some thirty large pale steel plates in deep steps, with dark slots between them.
-function frame(p, r) {
-  const put = (out, y0, y1, z0, z1, k = K.PALE) => { const sd = r(); for (const s of [-1, 1]) p.add(-64 - out, -64, y0, y1, s * z0, s * z1, k, sd, 0); }, mid = (out, y0, y1, z, k = K.PALE) => p.add(-64 - out, -64, y0, y1, -z, z, k, r(), 0);
-  // shadow behind the slots, and one straight return at the corner, full height
-  put(3, -8, 500, 74, 97.4, K.DARK); mid(3, 440, 500, 97, K.DARK); put(13, -8, 503, 97.4, 100.05);
-  // legs: slender columns standing on the quay, dark between them
-  put(10, -8, 149, 92.6, 97.2); put(5, -8, 149, 87, 90.6); put(15, -8, 131, 79.6, 84.6); put(8, 6, 127, 74.8, 77.4); put(4, 26, 112, 69.6, 72.4);
-  // middle: broad plates overlapping in depth
-  put(14, 151, 338, 82.6, 97.2); put(20, 130, 264, 72.8, 81.6); put(9, 246, 372, 68.6, 78.4); put(23, 204, 302, 88, 94); put(28, 300, 396, 79.4, 83.4);
-  // shoulders, stepping in to the ceiling
-  put(22, 341, 439, 84.4, 97.2); put(13, 374, 446, 64.4, 78.4); put(17, 400, 444, 58, 66);
-  // lintel: three great plates a side, with boxes standing out of them and tabs over the dark field
-  put(12, 442, 505, 63, 97.2); put(20, 434, 506, 31, 62); put(8, 448, 503, 14.6, 30.2); put(24, 452, 509, 5.4, 14); mid(16, 474, 511, 5); mid(27, 436, 470, 3, K.DARK);
-  put(18, 464, 498, 69, 91); put(29, 424, 466, 37, 51); put(14, 420, 447, 19, 25);
-  put(26, 439.6, 442, 60, 97.4); put(12.4, 480, 492, 93, 95.4, K.DARK); put(20.4, 482, 494, 53, 58, K.DARK); put(8.4, 470, 486, 20, 23, K.DARK);
-  // vertical reveals, three fine dark lines to a group
-  for (const [out, y0, y1, z, w] of [[14.4, 158, 330, 84.4, .55], [20.4, 140, 236, 75.6, .6], [22.4, 350, 432, 91, .55], [12.4, 450, 500, 64.4, .6]]) for (let q = 0; q < 3; q++) put(out, y0 + q * 9, y1, z + q * w * 2.3, z + q * w * 2.3 + w, K.DARK);
+  });
+  for (const s of [-1, 1]) { bx(M.stone, 342, 350, 498.6, 500, s * 66, s * 97.3); bx(M.paving, 342, 350, 500, 500.1, s * 66, s * 97.3); walk.floor(341, 352, s * 66, s * 96.6, Y + .1); walk.wall(-95, 352, Y, Y + 1.3, s * 96.7, s * 98); }
+  bx(M.glassRail, -92.9, -92.8, 503, 504.2, -99, 99); walk.wall(-100, -92.4, Y, Y + 4, -99, 99);
 }
