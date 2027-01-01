@@ -1,24 +1,25 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=11';
-import { Autopilot } from './lib/autopilot.js?v=11';
-import { Stage } from './lib/stage.js?v=11';
-import { CrashGuard } from './lib/crashguard.js?v=11';
-import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=11';
-import { MemeCycle } from './visualizations/gifdance.js?v=11';
-import { SpectrumCity } from './visualizations/skyline.js?v=11';
-import { LaserHall } from './visualizations/lasers.js?v=11';
-import { SolarCorona } from './visualizations/sun.js?v=11';
-import { JewelKaleidoscope } from './visualizations/kaleido.js?v=11';
-import { HarborFireworks } from './visualizations/fireworks.js?v=11';
-import { EventHorizon } from './visualizations/blackhole.js?v=11';
-import { SpectreMosaic } from './visualizations/mosaic.js?v=11';
-import { LiquidChrome } from './visualizations/chrome.js?v=11';
-import { AuroraFjord } from './visualizations/aurora.js?v=11';
-import { ParticleSwarm } from './visualizations/swarm.js?v=11';
-import { InkStorm } from './visualizations/ink.js?v=11';
-import { FractalCathedral } from './visualizations/cathedral.js?v=11';
+import { AudioEngine } from './audio.js?v=12';
+import { Autopilot } from './lib/autopilot.js?v=12';
+import { Stage } from './lib/stage.js?v=12';
+import { CrashGuard } from './lib/crashguard.js?v=12';
+import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=12';
+import { MemeCycle } from './visualizations/gifdance.js?v=12';
+import { SpectrumCity } from './visualizations/skyline.js?v=12';
+import { LaserHall } from './visualizations/lasers.js?v=12';
+import { SolarCorona } from './visualizations/sun.js?v=12';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=12';
+import { HarborFireworks } from './visualizations/fireworks.js?v=12';
+import { EventHorizon } from './visualizations/blackhole.js?v=12';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=12';
+import { LiquidChrome } from './visualizations/chrome.js?v=12';
+import { AuroraFjord } from './visualizations/aurora.js?v=12';
+import { ParticleSwarm } from './visualizations/swarm.js?v=12';
+import { InkStorm } from './visualizations/ink.js?v=12';
+import { Slipstream } from './visualizations/slipstream.js?v=12';
+import { FractalCathedral } from './visualizations/cathedral.js?v=12';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random
@@ -36,6 +37,7 @@ const visualizations = [
   MemeCycle, SpectrumCity, LaserHall, SolarCorona, JewelKaleidoscope,
   HarborFireworks, EventHorizon, SpectreMosaic,
   LiquidChrome, AuroraFjord, ParticleSwarm, InkStorm, FractalCathedral,
+  Slipstream,
 ].map((V) => new V());
 
 // ---------- microphone ----------

@@ -45,6 +45,7 @@ any browser around it.
 | 11 | Strange Attractors | Hundreds of thousands of points of light strung into silk, reshaping between chaotic attractors and mathematical forms |
 | 12 | Ink Storm | A real fluid simulation: luminous inks jet, collide and curl, each emitter driven by its own band |
 | 13 | Fractal Cathedral | Endless flight down a raymarched fractal nave whose seams light up in waves on the beat |
+| 14 | Slipstream | A jet flat out down a flooded basalt canyon at sunset. The music throws up what is in its way one beat ahead, and it always just misses: kicks raise stands of columns, snares thrust crystal lances across, notes string glowing lines, hi-hats send splinters past, bass heaves the banks |
 
 ## Controls
 

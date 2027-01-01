@@ -41,7 +41,7 @@
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=11';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=12';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;
@@ -992,7 +992,7 @@ export class HarborFireworks {
     const queue = this.queue = [];
     queue.held = 0;
     const files = [...new Set(Object.values(PLATES).map((p) => p.file))].map((file) => {
-      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=11`)
+      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=12`)
         .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
       return [file, got];
     });
