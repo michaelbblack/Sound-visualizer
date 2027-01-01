@@ -33,8 +33,8 @@
  * for grain too small to resolve at the standard size. Step counts and uFine
  * are eased, so a change of quality never pops.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=11';
-import { buildSpectrePatch, SPECTRE_POINTS } from '../lib/spectre-tiling.js?v=11';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=12';
+import { buildSpectrePatch, SPECTRE_POINTS } from '../lib/spectre-tiling.js?v=12';
 
 const FAR = 104;          // tiles are lost in the haze before this distance
 const CX = 120, CY = 210; // centre of the largest gap-free disc in the patch

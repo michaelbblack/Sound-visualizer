@@ -25,7 +25,7 @@
  * a standard pixel, so the silk does not thin out at 4K, and a finer fibre is
  * strung between each pair of neighbours. The extras fade in and out.
  */
-import { GLKit } from '../lib/glhost.js?v=11';
+import { GLKit } from '../lib/glhost.js?v=12';
 
 const N = 512;      // particles per fibre
 const ROWS = 512;   // fibres
