@@ -232,12 +232,14 @@ export class Hearing {
 
     // the low end leaving and coming back
     this.low = ease(this.low, Math.min(1, 1.5 * b), 2.5, 0.9);
-    const quiet = b < 0.22 && this.kickEnv < 0.2;
-    if (quiet) this._away += dt;
-    else if (this.kick || b > 0.45) {
+    // A lone snare stirs the low end for a moment and can pass for a kick. That
+    // is not its return (there is no weight under it), so a break with the
+    // snare still playing counts as a break.
+    const drummed = t - on.snare.last < 0.35;
+    if ((this.kick && b > 0.28) || b > (drummed ? 0.6 : 0.45)) {
       if (this._away > 2.5 && this._had > 4) { this.drop = 1; this._had = 0; }
       this._away = 0;
-    }
+    } else if (drummed || b < 0.22) this._away += dt;
     if (this.low > 0.3) this._had += dt;
   }
 }

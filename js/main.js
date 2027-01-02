@@ -1,29 +1,30 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=14';
-import { Autopilot } from './lib/autopilot.js?v=14';
-import { Stage } from './lib/stage.js?v=14';
-import { SourceMenu, inputs, tidy } from './lib/sourcemenu.js?v=14';
-import { CrashGuard } from './lib/crashguard.js?v=14';
-import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=14';
-import { MemeCycle } from './visualizations/gifdance.js?v=14';
-import { SpectrumCity } from './visualizations/skyline.js?v=14';
-import { LaserHall } from './visualizations/lasers.js?v=14';
-import { SolarCorona } from './visualizations/sun.js?v=14';
-import { JewelKaleidoscope } from './visualizations/kaleido.js?v=14';
-import { HarborFireworks } from './visualizations/fireworks.js?v=14';
-import { EventHorizon } from './visualizations/blackhole.js?v=14';
-import { SpectreMosaic } from './visualizations/mosaic.js?v=14';
-import { LiquidChrome } from './visualizations/chrome.js?v=14';
-import { AuroraFjord } from './visualizations/aurora.js?v=14';
-import { ParticleSwarm } from './visualizations/swarm.js?v=14';
-import { InkStorm } from './visualizations/ink.js?v=14';
-import { Slipstream } from './visualizations/slipstream.js?v=14';
-import { MonolithRun } from './visualizations/monolith.js?v=14';
-import { DropForge } from './visualizations/forge.js?v=14';
-import { HeavyWeather } from './visualizations/storm.js?v=14';
-import { FractalCathedral } from './visualizations/cathedral.js?v=14';
+import { AudioEngine } from './audio.js?v=15';
+import { Autopilot } from './lib/autopilot.js?v=15';
+import { Stage } from './lib/stage.js?v=15';
+import { SourceMenu, inputs, tidy } from './lib/sourcemenu.js?v=15';
+import { CrashGuard } from './lib/crashguard.js?v=15';
+import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=15';
+import { MemeCycle } from './visualizations/gifdance.js?v=15';
+import { SpectrumCity } from './visualizations/skyline.js?v=15';
+import { LaserHall } from './visualizations/lasers.js?v=15';
+import { SolarCorona } from './visualizations/sun.js?v=15';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=15';
+import { HarborFireworks } from './visualizations/fireworks.js?v=15';
+import { EventHorizon } from './visualizations/blackhole.js?v=15';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=15';
+import { LiquidChrome } from './visualizations/chrome.js?v=15';
+import { AuroraFjord } from './visualizations/aurora.js?v=15';
+import { ParticleSwarm } from './visualizations/swarm.js?v=15';
+import { InkStorm } from './visualizations/ink.js?v=15';
+import { Slipstream } from './visualizations/slipstream.js?v=15';
+import { MonolithRun } from './visualizations/monolith.js?v=15';
+import { DropForge } from './visualizations/forge.js?v=15';
+import { HeavyWeather } from './visualizations/storm.js?v=15';
+import { Movement } from './visualizations/watch.js?v=15';
+import { FractalCathedral } from './visualizations/cathedral.js?v=15';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random
@@ -46,6 +47,7 @@ const visualizations = [
   MonolithRun,
   DropForge,
   HeavyWeather,
+  Movement,
 ].map((V) => new V());
 
 // ---------- microphone ----------
