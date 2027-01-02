@@ -1,7 +1,7 @@
-import { Hearing } from './lib/hearing.js?v=13';
+import { Hearing } from './lib/hearing.js?v=14';
 
 /**
- * AudioEngine: captures the microphone, runs an
+ * AudioEngine: captures the microphone (or another sound source), runs an
  * AnalyserNode, and derives per-frame features the visualizations consume:
  *
  *   freq          Uint8Array   frequency bins (0-255)
@@ -75,38 +75,66 @@ export class AudioEngine {
     this._envV = []; // …and values, spanning the last ~8s
     this._lastFrameTime = 0;
 
-    this.track = null; // the live microphone track
+    this.track = null; // the live audio track
+    this.stream = null;
+    this.hold = null;  // delay between the source and both analysers
+    this._delay = 0;
   }
 
-  async initMic() {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-      },
-    });
+  /**
+   * Start listening. kind 'input' is a microphone or anything that looks like
+   * one (a mixer, a virtual cable such as BlackHole): `id` picks it, '' is the
+   * system's choice. kind 'system' is the computer's own sound, through the
+   * browser's screen sharing; that one must be called straight from a click.
+   */
+  async init({ kind = 'input', id = '' } = {}) {
+    const clean = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    let stream;
+    if (kind === 'system') {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        // a picture has to be asked for; it is never looked at, so a tiny one
+        video: { displaySurface: 'monitor', width: { max: 320 }, height: { max: 180 }, frameRate: { max: 1 } },
+        audio: { ...clean, suppressLocalAudioPlayback: false },
+        systemAudio: 'include',
+        windowAudio: 'system',
+        monitorTypeSurfaces: 'include',
+      });
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: id ? { ...clean, deviceId: { exact: id }, channelCount: { ideal: 2 } } : clean,
+      });
+    }
+    this.stream = stream;
+    this.track = stream.getAudioTracks()[0] || null;
+    if (!this.track) {
+      this.close();
+      throw new DOMException('nothing but a picture was shared', 'NoSoundError');
+    }
     this._createContext();
-    const source = this.ctx.createMediaStreamSource(stream);
-    source.connect(this.input);
-    source.connect(this.ears);
+    const source = this.ctx.createMediaStreamSource(new MediaStream([this.track]));
+    source.connect(this.hold);
     this._source = source; // keep a reference: some browsers collect it
-    this.track = stream.getAudioTracks()[0];
   }
 
-  /** True while microphone samples are actually arriving. */
+  /** Hold the visuals back by this much, for speakers that lag behind. */
+  set delay(ms) {
+    this._delay = Math.min(1000, Math.max(0, ms));
+    if (this.hold) this.hold.delayTime.value = this._delay / 1000;
+  }
+
+  /** True while samples are actually arriving. */
   get live() {
     return !!this.track && this.track.readyState === 'live' && this.ctx.state === 'running';
   }
 
-  /** True if the microphone went away (unplugged, permission revoked). */
+  /** True if the source went away (unplugged, permission revoked, sharing stopped). */
   get lost() {
     return !!this.track && this.track.readyState === 'ended';
   }
 
-  /** Release the microphone and the audio context. */
+  /** Release the source and the audio context. */
   close() {
-    if (this.track) this.track.stop();
+    this.stream?.getTracks().forEach((t) => t.stop());
     if (this.ctx) this.ctx.close().catch(() => {});
   }
 
@@ -121,6 +149,10 @@ export class AudioEngine {
     this.ears = this.ctx.createAnalyser();
     this.ears.fftSize = 2048;
     this.ears.smoothingTimeConstant = 0;
+    this.hold = this.ctx.createDelay(1);
+    this.hold.delayTime.value = this._delay / 1000;
+    this.hold.connect(this.input);
+    this.hold.connect(this.ears);
     this._db = new Float32Array(this.ears.frequencyBinCount);
     this.freq = new Uint8Array(this.analyser.frequencyBinCount);
     this.wave = new Uint8Array(this.analyser.fftSize);

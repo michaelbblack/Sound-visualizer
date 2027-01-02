@@ -29,8 +29,8 @@
  * distance in alpha -> light shafts and glowing smoke at quarter size, shadowed
  * by the hammer's boxes -> heat shimmer and tone mapping.
  */
-import { GLKit } from '../lib/glhost.js?v=13';
-import { PHONE } from '../lib/stage.js?v=13';
+import { GLKit } from '../lib/glhost.js?v=14';
+import { PHONE } from '../lib/stage.js?v=14';
 
 const BUDGET = 1.7e6;
 const N = 48;                 // sections of the work

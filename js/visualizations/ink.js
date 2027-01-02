@@ -27,7 +27,7 @@
  * are made over a few frames and the running fluid is resampled into them, so
  * the storm carries on; the extra shading and particles fade in and out.
  */
-import { GLKit } from '../lib/glhost.js?v=13';
+import { GLKit } from '../lib/glhost.js?v=14';
 
 const TAU = Math.PI * 2;
 const STEP = 1 / 60;

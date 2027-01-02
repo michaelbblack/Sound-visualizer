@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#000000">
-  <link rel="stylesheet" href="css/style.css?v=13">
+  <link rel="stylesheet" href="css/style.css?v=14">
 </head>
 <body>
   <canvas id="viz-canvas"></canvas>
@@ -27,10 +27,24 @@
       Sensitivity
       <input type="range" id="sensitivity" min="0.3" max="3" step="0.05" value="1">
     </label>
-    <div id="level-meter" title="Microphone input level">
+    <button id="source-btn" title="Sound source (S)" aria-label="Sound source">&#127908;<span> Source</span></button>
+    <div id="level-meter" title="Input level">
       <div id="level-fill"></div>
     </div>
     <button id="fullscreen-btn" title="Fullscreen (F)" aria-label="Fullscreen">&#x26F6;<span> Fullscreen</span></button>
+  </div>
+
+  <!-- What to listen to (toggle with S); filled in by js/lib/sourcemenu.js -->
+  <div id="source-menu" class="hidden" role="dialog" aria-label="Sound source">
+    <h2>Listen to</h2>
+    <div class="sources" role="radiogroup" aria-label="Sound source"></div>
+    <div class="source-level"><i></i></div>
+    <p class="source-status" role="status"></p>
+    <label>Delay the visuals
+      <input type="range" min="0" max="500" step="10" value="0">
+      <output>0 ms</output>
+    </label>
+    <small>Only for speakers that lag behind the picture, such as Bluetooth</small>
   </div>
 
   <!-- Optional live BPM readout (toggle with B) -->
@@ -42,6 +56,6 @@
   <!-- Render-info readout (toggle with I): output resolution, render scale, fps -->
   <div id="info-display" class="hidden"></div>
 
-  <script type="module" src="js/main.js?v=13"></script>
+  <script type="module" src="js/main.js?v=14"></script>
 </body>
 </html>

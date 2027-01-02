@@ -56,7 +56,8 @@ any browser around it.
 |-------|--------|
 | `→`, `Space`, `Enter`, `Page Down`, click, tap, swipe left | Next visualization |
 | `←`, `Backspace`, `Page Up`, swipe right | Back to the previous one |
-| `↑` / `↓` | Microphone sensitivity up / down (remembered) |
+| `↑` / `↓` | Sensitivity up / down (remembered) |
+| `S` | Sound source: the microphone, any other input (a mixer, or a virtual cable such as BlackHole), or the computer's own sound |
 | `F` | Toggle fullscreen |
 | `B` | Toggle the live BPM readout |
 | `I` | Toggle the render-info readout: output resolution, render scale, frame rate |
@@ -141,6 +142,10 @@ the sharpest result:
   scene has been seen, a change every 64 beats (or 50s without a beat), the
   next scene's shaders and files prepared in advance, microphone
   reconnection, and a screen wake lock.
+- `js/lib/sourcemenu.js` is the sound source menu. The chosen input is
+  remembered per browser and falls back to the microphone while it is
+  unplugged; sharing the computer's own sound (Chromium on a desktop; macOS
+  needs 14.2 or later) has to be allowed on every visit, so it is not.
 - `js/lib/autopilot.js` stands in for the microphone until one is live.
 - `js/lib/glhost.js` is the single WebGL2 context the GPU scenes share, with
   asynchronous shader compilation and an audio texture.

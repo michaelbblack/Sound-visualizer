@@ -119,6 +119,101 @@ html, body {
   transition: height 0.05s linear;
 }
 
+/* ---------- Sound source menu (S) ---------- */
+
+#source-menu {
+  position: fixed;
+  left: 50%;
+  bottom: 5.4rem;
+  transform: translateX(-50%);
+  width: min(23rem, 92vw);
+  max-height: calc(100vh - 7rem);
+  overflow-y: auto;
+  padding: 1rem;
+  background: rgba(10, 10, 20, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  backdrop-filter: blur(12px);
+  font-size: 0.95rem;
+  z-index: 12;
+}
+
+#source-menu h2 {
+  margin: 0 0 0.6rem 0.2rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #aab;
+}
+
+#source-menu small {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.78rem;
+  color: #9aa0b4;
+}
+
+.sources button {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin-bottom: 0.35rem;
+  padding: 0.6rem 2.2rem 0.6rem 0.8rem;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #eef;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sources button:hover { background: rgba(255, 255, 255, 0.12); }
+.sources button:focus-visible, #source-menu input:focus-visible { outline: 2px solid #3affd0; outline-offset: 1px; }
+.sources button[aria-checked="true"] { border-color: rgba(58, 255, 208, 0.55); background: rgba(58, 255, 208, 0.10); }
+
+.sources button[aria-checked="true"]::after {
+  content: "\2713";
+  position: absolute;
+  right: 0.9rem;
+  top: 0.6rem;
+  color: #3affd0;
+}
+
+.source-level {
+  height: 4px;
+  margin: 0.7rem 0.2rem 0.4rem;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.source-level i {
+  display: block;
+  height: 100%;
+  background: #3affd0;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.source-status {
+  margin: 0 0.2rem 0.9rem;
+  font-size: 0.82rem;
+  color: #c4cade;
+}
+
+#source-menu label {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 0.2rem;
+  font-size: 0.85rem;
+}
+
+#source-menu input { flex: 1; min-width: 0; accent-color: #3affd0; }
+#source-menu output { min-width: 3.6em; text-align: right; font-variant-numeric: tabular-nums; }
+#source-menu label + small { margin-left: 0.2rem; }
+
 /* ---------- BPM readout ---------- */
 
 #bpm-display {
@@ -175,5 +270,5 @@ html, body {
 @media (max-width: 560px) {
   .slider-label { font-size: 0; gap: 0; } /* the slider keeps its label for screen readers */
   #sensitivity { width: 5.5rem; }
-  #fullscreen-btn span { display: none; }
+  #fullscreen-btn span, #source-btn span { display: none; }
 }

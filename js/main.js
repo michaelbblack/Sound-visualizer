@@ -1,32 +1,34 @@
 // The ?v= queries bust stale module caches (iOS Safari keeps module URLs
 // aggressively). Bump the number on every import, here and in the files
 // under js/, whenever any of them changes.
-import { AudioEngine } from './audio.js?v=13';
-import { Autopilot } from './lib/autopilot.js?v=13';
-import { Stage } from './lib/stage.js?v=13';
-import { CrashGuard } from './lib/crashguard.js?v=13';
-import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=13';
-import { MemeCycle } from './visualizations/gifdance.js?v=13';
-import { SpectrumCity } from './visualizations/skyline.js?v=13';
-import { LaserHall } from './visualizations/lasers.js?v=13';
-import { SolarCorona } from './visualizations/sun.js?v=13';
-import { JewelKaleidoscope } from './visualizations/kaleido.js?v=13';
-import { HarborFireworks } from './visualizations/fireworks.js?v=13';
-import { EventHorizon } from './visualizations/blackhole.js?v=13';
-import { SpectreMosaic } from './visualizations/mosaic.js?v=13';
-import { LiquidChrome } from './visualizations/chrome.js?v=13';
-import { AuroraFjord } from './visualizations/aurora.js?v=13';
-import { ParticleSwarm } from './visualizations/swarm.js?v=13';
-import { InkStorm } from './visualizations/ink.js?v=13';
-import { Slipstream } from './visualizations/slipstream.js?v=13';
-import { MonolithRun } from './visualizations/monolith.js?v=13';
-import { DropForge } from './visualizations/forge.js?v=13';
-import { HeavyWeather } from './visualizations/storm.js?v=13';
-import { FractalCathedral } from './visualizations/cathedral.js?v=13';
+import { AudioEngine } from './audio.js?v=14';
+import { Autopilot } from './lib/autopilot.js?v=14';
+import { Stage } from './lib/stage.js?v=14';
+import { SourceMenu, inputs, tidy } from './lib/sourcemenu.js?v=14';
+import { CrashGuard } from './lib/crashguard.js?v=14';
+import { GLKit, setQuality, qualityUsed } from './lib/glhost.js?v=14';
+import { MemeCycle } from './visualizations/gifdance.js?v=14';
+import { SpectrumCity } from './visualizations/skyline.js?v=14';
+import { LaserHall } from './visualizations/lasers.js?v=14';
+import { SolarCorona } from './visualizations/sun.js?v=14';
+import { JewelKaleidoscope } from './visualizations/kaleido.js?v=14';
+import { HarborFireworks } from './visualizations/fireworks.js?v=14';
+import { EventHorizon } from './visualizations/blackhole.js?v=14';
+import { SpectreMosaic } from './visualizations/mosaic.js?v=14';
+import { LiquidChrome } from './visualizations/chrome.js?v=14';
+import { AuroraFjord } from './visualizations/aurora.js?v=14';
+import { ParticleSwarm } from './visualizations/swarm.js?v=14';
+import { InkStorm } from './visualizations/ink.js?v=14';
+import { Slipstream } from './visualizations/slipstream.js?v=14';
+import { MonolithRun } from './visualizations/monolith.js?v=14';
+import { DropForge } from './visualizations/forge.js?v=14';
+import { HeavyWeather } from './visualizations/storm.js?v=14';
+import { FractalCathedral } from './visualizations/cathedral.js?v=14';
 
 /**
  * The app has no start screen and no modes. It opens straight into a random
- * scene, asks for the microphone, and moves to another scene every 16 bars
+ * scene, asks for the microphone (or the
+ * sound source chosen last time), and moves to another scene every 16 bars
  * for as long as it is open. Skipping back and forth is the only decision
  * left to the viewer, and it never stops the cycle.
  */
@@ -57,23 +59,123 @@ let problem = '';        // why there is no microphone, in words
 let gain = 1;            // sensitivity, remembered between visits
 try { gain = Math.min(3, Math.max(0.3, Number(localStorage.getItem('sensitivity')) || 1)); } catch { /* private mode */ }
 
-async function connect() {
-  if (connecting || (mic && !mic.lost)) return;
+// What to listen to. `wish` is the input chosen in the menu and is remembered;
+// `using` is what is connected, which differs while the chosen one is unplugged
+// or while the computer's own sound is shared (that has to be allowed afresh on
+// every visit, so it is never remembered).
+const MIC = { kind: 'input', id: '', label: '' };
+const store = { wish: MIC, delays: {} };
+try {
+  const s = JSON.parse(localStorage.getItem('source')) || {};
+  if (s.wish?.id) store.wish = { kind: 'input', id: String(s.wish.id), label: String(s.wish.label || '') };
+  if (s.delays && typeof s.delays === 'object') store.delays = s.delays;
+} catch { /* private mode, or nothing saved */ }
+const remember = () => { try { localStorage.setItem('source', JSON.stringify(store)); } catch { /* private mode */ } };
+let using = MIC;
+let attempt = 0;
+// delays belong to a source, by name: ids can change between visits
+const delayKey = () => (using.kind === 'system' ? 'system' : using.label || 'default');
+const delayNow = () => Number(store.delays[delayKey()]) || 0;
+
+let notice = '';
+let noticeUntil = 0;
+function say(text, seconds = 6) {
+  notice = text;
+  noticeUntil = performance.now() / 1000 + seconds;
+}
+
+/** The chosen input under whatever id it has today, or null if it is away. */
+async function locate(wish) {
+  const all = await inputs();
+  const d = all.find((x) => x.deviceId === wish.id) || (wish.label && all.find((x) => x.label === wish.label));
+  return d ? { kind: 'input', id: d.deviceId, label: d.label } : null;
+}
+
+/**
+ * Listen to `pick`, chosen in the menu, or without one to the remembered
+ * input, or failing that to the ordinary microphone. What is playing now keeps
+ * driving the visuals until the new source is open.
+ */
+async function connect(pick) {
+  if (!pick && (connecting || (mic && !mic.lost))) return;
+  const turn = ++attempt;
   connecting = true;
   problem = 'Allow the microphone to sync the visuals to your music';
-  if (mic) mic.close();
-  mic = null;
-  const engine = new AudioEngine();
-  engine.sensitivity = gain;
-  try {
-    if (!navigator.mediaDevices) throw new DOMException('', 'SecurityError');
-    await engine.initMic();
+  if (!pick && mic) {
+    mic.close();
+    mic = null;
+  }
+  const stale = (engine) => turn !== attempt && (engine.close(), true);
+  const open = async (source) => {
+    const engine = new AudioEngine();
+    engine.sensitivity = gain;
+    try {
+      if (!navigator.mediaDevices) throw new DOMException('', 'SecurityError');
+      await engine.init(source);
+      return engine;
+    } catch (err) {
+      engine.close();
+      throw err;
+    }
+  };
+  const settle = (engine, source) => {
+    if (mic) mic.close();
     mic = engine;
+    using = source;
+    retryAt = 0;
+    mic.delay = delayNow();
     mic.resume();
+  };
+  let source = pick || store.wish;
+  try {
+    let engine;
+    try {
+      engine = await open(source);
+    } catch (err) {
+      // gone, or known by another id since the last visit
+      if (source.kind !== 'input' || !source.id || !['OverconstrainedError', 'NotFoundError', 'NotReadableError', 'AbortError'].includes(err.name)) throw err;
+      const now = await locate(source);
+      if (turn !== attempt) return;
+      if (now && now.id !== source.id) {
+        source = now;
+        engine = await open(now);
+      } else if (pick) throw err;
+      else {
+        source = MIC;
+        engine = await open(MIC);
+        // names can only be read once a microphone was allowed: look again
+        const back = await locate(store.wish);
+        if (back && back.id !== store.wish.id) {
+          try {
+            const better = await open(back);
+            engine.close();
+            engine = better;
+            source = back;
+          } catch { /* the microphone it is */ }
+        }
+        if (!source.id && !stale(engine)) say(`${tidy(store.wish.label) || 'The chosen input'} is not available. Listening to the microphone`);
+      }
+    }
+    if (stale(engine)) return;
+    settle(engine, source);
+    if (source.kind === 'input' && (pick || source.id)) {
+      store.wish = source;
+      remember();
+    }
+    // the sharing dialog ends full screen: the next click or key restores it
+    if (source.kind === 'system' && !isFullscreen()) presented = false;
   } catch (err) {
-    engine.close();
-    console.warn('microphone:', err.name, err.message);
-    if (err.name === 'NotAllowedError') {
+    if (turn !== attempt) return;
+    console.warn('sound source:', err.name, err.message);
+    if (pick && mic && !mic.lost) {
+      if (err.name === 'NoSoundError') say('No sound was shared. Try again and switch on audio in the sharing window', 9);
+      else if (pick.kind !== 'system') say(`${tidy(pick.label) || 'The microphone'} could not be opened`);
+      else if (err.name !== 'NotAllowedError') say('This computer’s sound could not be shared');
+    } else if (pick?.kind === 'system') {
+      problem = err.name === 'NoSoundError' ? 'No sound was shared. Try again and switch on audio in the sharing window' : 'Nothing was shared. Choose a sound source with S';
+      hintShown = 0;
+      retryAt = Infinity;
+    } else if (err.name === 'NotAllowedError') {
       // asking again by itself would nag; a click, a key or a change in the
       // site's permission (watched below) tries again
       problem = 'Microphone blocked. Allow it in the browser’s site settings';
@@ -85,14 +187,46 @@ async function connect() {
       problem = 'No microphone found. Connect one and it will be picked up';
       retryAt = performance.now() / 1000 + 5;
     }
+  } finally {
+    if (turn === attempt) {
+      connecting = false;
+      menu.refresh();
+    }
   }
-  connecting = false;
 }
+
+/** Something was plugged in or out: go back to the chosen input if it is here. */
+async function devicesChanged() {
+  menu.refresh();
+  if (!mic || mic.lost) connect();
+  else if (!connecting && using.kind === 'input' && store.wish.id && using.id !== store.wish.id) {
+    const back = await locate(store.wish);
+    if (back && !connecting && using.kind === 'input' && !using.id) connect(back);
+  }
+}
+
+const menu = new SourceMenu($('source-menu'), {
+  pick: connect,
+  delay(ms) {
+    store.delays[delayKey()] = ms;
+    if (mic) mic.delay = ms;
+    remember();
+  },
+  state: () => ({
+    kind: using.kind,
+    id: using.id,
+    name: tidy(mic?.track?.label || ''),
+    live: !!mic?.live,
+    level: mic?.live ? mic.rms : 0,
+    delay: delayNow(),
+  }),
+});
+
 connect();
 navigator.permissions?.query({ name: 'microphone' })
   .then((p) => { p.onchange = () => { if (p.state === 'granted') connect(); }; })
   .catch(() => {}); // not every browser can query the microphone
-navigator.mediaDevices?.addEventListener?.('devicechange', connect);
+navigator.mediaDevices?.addEventListener?.('devicechange', devicesChanged);
 
 /** Any touch, click or key: enough for a browser to let audio run. */
 function unlock() {
@@ -108,7 +242,8 @@ let hintShown = 0;       // seconds it has been up; it bows out after a while
 function updateHint(live, dt) {
   // a moment's grace, so a page that is already allowed never flashes it
   hintDelay = live ? 0 : hintDelay + dt;
-  const text = live || hintDelay < 1.2 ? ''
+  const text = performance.now() / 1000 < noticeUntil ? notice
+    : live || hintDelay < 1.2 ? ''
     : mic && !mic.lost ? 'Click, tap or press any key to start listening' : problem;
   if (hint.textContent !== text) {
     hint.textContent = text;
@@ -299,10 +434,12 @@ $('fullscreen-btn').addEventListener('click', toggleFullscreen);
 // buttons keep no focus, so Space and Enter always mean "next"
 $('controls').addEventListener('click', (e) => e.target.closest('button')?.blur());
 $('sensitivity').addEventListener('change', (e) => e.target.blur());
+$('source-btn').addEventListener('click', () => menu.toggle());
 
 document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   unlock();
+  if (menu.open && menu.key(e)) return;
   if (!['Escape', 'f', 'F'].includes(e.key)) present();
   switch (e.key) {
     case 'ArrowRight': case 'PageDown': case ' ': case 'Enter':
@@ -316,6 +453,7 @@ document.addEventListener('keydown', (e) => {
     case 'f': case 'F': toggleFullscreen(); break;
     case 'b': case 'B': toggleBpm(); break;
     case 'i': case 'I': toggleInfo(); break;
+    case 's': case 'S': menu.toggle(); break;
     default: return;
   }
   e.preventDefault();
@@ -336,6 +474,7 @@ canvas.addEventListener('pointerup', (e) => {
   down = null;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) dx > 0 ? previous() : next();
   else if (Math.hypot(dx, dy) < 12) {
+    if (menu.open) { menu.toggle(false); return; }
     if (!present() && !unlocks) next();
   }
 });
@@ -377,12 +516,15 @@ function frame(ts) {
 
   if (mic?.lost && !connecting && retryAt < now) {
     retryAt = now + 5;
+    if (using.kind === 'system') say(`Sharing stopped. Listening to ${tidy(store.wish.label) || 'the microphone'}`);
     connect();
   } else if (!mic && !connecting && retryAt < now) connect();
   const live = !!mic?.live;
   const audio = live ? mic : autopilot;
   audio.update(now);
   updateHint(live, dt);
+  menu.tick(dt);
+  if (menu.open) showCursor();
 
   // ---- move on every 16 bars; get the next scene's shaders and files
   // ready beforehand so it appears instantly ----
