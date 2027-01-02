@@ -41,7 +41,7 @@
  * kit.detail reaches the shaders as uQ, eased so a change of tier fades in.
  * The number of stars in a shell is fixed when it opens.
  */
-import { GLKit, qualityUsed } from '../lib/glhost.js?v=12';
+import { GLKit, qualityUsed } from '../lib/glhost.js?v=13';
 
 const MAX_SHELLS = 34;
 const LIGHTS = 12;
@@ -944,6 +944,7 @@ export class HarborFireworks {
     this.uPuff = new Float32Array(PUFFS * 4);
     this.uPuffS = new Float32Array(PUFFS);
     this.amb = [0, 0, 0, 0, 0, 0];
+    this.camX = 0;
     this.ph = { fountain: 0, tw: 0, pan: 0, d: [0.1, 0.4, 0.2, 0.7], w: [0, 0, 0, 0, 0, 0] };
     this.kicks = 0;
     this.sinceKick = 99;
@@ -992,7 +993,7 @@ export class HarborFireworks {
     const queue = this.queue = [];
     queue.held = 0;
     const files = [...new Set(Object.values(PLATES).map((p) => p.file))].map((file) => {
-      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=12`)
+      const got = fetch(`assets/scenes/${PHONE && SMALL.has(file) ? file.replace('.', '-s.') : file}?v=13`)
         .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
       return [file, got];
     });
@@ -1129,7 +1130,18 @@ export class HarborFireworks {
     this._mip(this.scene);
     U.uScene = this.scene;
     k.pass(this.pPost, U, null);
-    k.blit(ctx, w, h);
+    this._frame(ctx, k, w, h);
+  }
+
+  /** Show a little less than was drawn: a slow push in and back, rising and
+   *  settling. It costs nothing and keeps the edges of the plates out of view. */
+  _frame(ctx, k, w, h) {
+    const a = this.ph.pan, zoom = 1.045 + 0.035 * (0.5 - 0.5 * Math.cos(2 * a + 0.6));
+    const sw = k.W / zoom, sh = k.H / zoom;
+    const x = (k.W - sw) * 0.5, y = (k.H - sh) * (0.5 - 0.42 * Math.sin(a + 1.1));
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(k.canvas, x, y, sw, sh, 0, 0, w, h);
   }
 
   /** Bake the finer noise tile a strip per frame, then swap it in. */
@@ -1287,7 +1299,7 @@ export class HarborFireworks {
 
   /** The largest a shell can be and the place nearest to x, y where all of it is seen. */
   _fit(x, y, R) {
-    const half = this.asp * 0.5;
+    const half = this.asp * 0.47;
     // on a tall screen shells are smaller, and no two in a row the same size, to leave room side by side
     R = Math.min(R, half * (this.asp < 1 ? 0.52 + 0.16 * fract(this.serial * 0.618) : 0.86), 0.28);
     const m = Math.max(0, half - R * 0.98 - 0.022);
@@ -1299,7 +1311,7 @@ export class HarborFireworks {
     if (this.live.length >= MAX_SHELLS) return;
     const s = this._colours();
     [x, y, R] = this._fit(x * this.asp * 0.5, y, R);
-    const wx = x * Z;
+    const wx = x * Z + this.camX;               // in front of where the view is now
     const wy = CAM_Y + y * Z;
     const b = this._barge((x / this.asp) * 0.8 * (this.bay.length - 1)), B = this.uBarge;
     const hot = type === 2 || type === 3 || type === 4 ? GOLD : s[0];
@@ -1345,8 +1357,8 @@ export class HarborFireworks {
     }
     const q = best.age / best.life, Z = mix(best.pos[2], best.end[2], q);
     best.end = [mix(best.pos[0], best.end[0], q), Math.max(CAM_Y + 0.27 * Z, mix(best.pos[1], best.end[1], 1 - (1 - q) ** 2)), Z];
-    const [x, y, R] = this._fit(best.end[0] / Z, (best.end[1] - CAM_Y) / Z, (0.18 + 0.12 * strength) * small * mix(0.82, 1.12, Math.random()));
-    best.end[0] = mix(best.end[0], x * Z, 0.8);
+    const [x, y, R] = this._fit((best.end[0] - this.camX) / Z, (best.end[1] - CAM_Y) / Z, (0.18 + 0.12 * strength) * small * mix(0.82, 1.12, Math.random()));
+    best.end[0] = mix(best.end[0], x * Z + this.camX, 0.8);
     best.end[1] = CAM_Y + y * Z;
     best.next.R = R * Z;
     best.life = best.age;                    // the trail stops here and burns out
@@ -1479,7 +1491,7 @@ export class HarborFireworks {
     } else this.sinceKick += dt;
     if (H.drop && this.sinceDrop > 8) {
       this.sinceDrop = 0;
-      const at = (type, px, py, pr, Z) => { const [x, y, R] = this._fit(px * this.asp * 0.5, py, pr); this._open({ end: [x * Z, CAM_Y + y * Z, Z], next: { type, R: R * Z, s: this._colours(), gain: 1 } }); };
+      const at = (type, px, py, pr, Z) => { const [x, y, R] = this._fit(px * this.asp * 0.5, py, pr); this._open({ end: [x * Z + this.camX, CAM_Y + y * Z, Z], next: { type, R: R * Z, s: this._colours(), gain: 1 } }); };
       at(2, 0, 0.47, 0.30, 105);
       at(1, -0.62, 0.38, 0.22, 130);
       at(1, 0.62, 0.38, 0.22, 130);
@@ -1526,10 +1538,13 @@ export class HarborFireworks {
     // --- slow phases, all wrapped where the noise tile wraps
     P.fountain = fract(P.fountain + dt * 0.72);
     P.tw = (P.tw + dt) % (TAU * 1000);
-    P.pan = (P.pan + dt * 0.05) % TAU;
+    P.pan = (P.pan + dt * 0.15) % TAU;
     [0.0042, 0.0085, 0.0021, 0.0011].forEach((v, i) => { P.d[i] = fract(P.d[i] + v * dt); });
     [0.010, 0.016, -0.021, 0.027, 0.045, -0.052].forEach((v, i) => { P.w[i] = fract(P.w[i] + v * dt); });
-    const camX = (this.asp < 1 ? 2 : 4) * Math.sin(P.pan);
+    // the view glides from side to side, as if from a boat at anchor, so the near
+    // boats slide against the town and the town against the mountains. To the right
+    // it stops short of where the plate of the mole ends (see _frame)
+    const camX = this.camX = this.asp < 1 ? 6.5 * Math.sin(P.pan) : 9 * Math.sin(P.pan) - 3.5;
 
     // --- light the bursts throw on everything else
     this.bank = ease(this.bank, 0.42 + 0.35 * this.act, 0.2, 0.1);
