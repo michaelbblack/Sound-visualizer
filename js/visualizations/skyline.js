@@ -47,7 +47,7 @@
  * more taps in the reflection, finer layers of ripples and cloud; the finest
  * models reach further inland.
  */
-import { GLKit } from '../lib/glhost.js?v=13';
+import { GLKit } from '../lib/glhost.js?v=14';
 
 const K = 0.75;                       // the models are drawn at this scale: a storey is 0.15
 const BLOCK = 12;                     // an avenue runs inland every so far
@@ -938,7 +938,7 @@ export class SpectrumCity {
   _fetch() {
     const load = async (name, use) => {
       try {
-        const r = await fetch(`${URL}${name}?v=13`);
+        const r = await fetch(`${URL}${name}?v=14`);
         if (!r.ok) throw new Error(r.status);
         this.files.set(name, await use(r));
       } catch (e) {

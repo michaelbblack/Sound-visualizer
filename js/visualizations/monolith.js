@@ -27,8 +27,8 @@
  * ripples, foam and contact shade -> a mirrored half-size view -> the view
  * itself with MSAA, tone mapped as it is drawn -> glare and grading.
  */
-import { GLKit } from '../lib/glhost.js?v=13';
-import { PHONE } from '../lib/stage.js?v=13';
+import { GLKit } from '../lib/glhost.js?v=14';
+import { PHONE } from '../lib/stage.js?v=14';
 
 const BUDGET = 1.9e6;
 const LOOP = 256;            // the lake's textures repeat after this far, in metres

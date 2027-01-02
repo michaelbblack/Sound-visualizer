@@ -27,8 +27,8 @@
  * spray -> tone mapping. The boat stays at the middle of the coordinates, +z
  * is ahead, and the water streams past it.
  */
-import { GLKit } from '../lib/glhost.js?v=13';
-import { PHONE } from '../lib/stage.js?v=13';
+import { GLKit } from '../lib/glhost.js?v=14';
+import { PHONE } from '../lib/stage.js?v=14';
 
 const BUDGET = 1.5e6;
 const LOOP = 768, FOAM = 192;  // metres after which textures and the foam map repeat
