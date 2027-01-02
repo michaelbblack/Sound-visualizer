@@ -13,8 +13,8 @@
  *           the watch set by the height of the note, and tints the metal by it
  *   drop    the whole movement flies apart, and the next kick slams it shut
  */
-import { GLKit } from '../lib/glhost.js?v=16';
-import { PHONE } from '../lib/stage.js?v=16';
+import { GLKit } from '../lib/glhost.js?v=17';
+import { PHONE } from '../lib/stage.js?v=17';
 
 const TAU = Math.PI * 2, BUDGET = 1.5e6;
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), mix = (a, b, t) => a + (b - a) * t;

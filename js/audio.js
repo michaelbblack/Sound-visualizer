@@ -1,4 +1,4 @@
-import { Hearing } from './lib/hearing.js?v=16';
+import { Hearing } from './lib/hearing.js?v=17';
 
 /**
  * AudioEngine: captures the microphone (or another sound source), runs an
