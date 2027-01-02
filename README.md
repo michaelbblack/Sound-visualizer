@@ -52,6 +52,7 @@ any browser around it.
 | 18 | Movement | Inside an open mechanical watch, 52 meshing wheels on four decks: kicks jump the gear train and throw wheels up their shafts, bass lifts them by turns and shakes the picture, snares strike the gong, hi-hats tick the star wheels, notes light a shaft of rubies, and a drop pulls the whole watch apart |
 | 19 | Perpetual Motion | A mirror-steel ball races down an endless machine of brass, walnut and marble: kicks fire the piston that launches it over a gap, bass lurches the flywheels and flexes the track, snares snap a gate shut behind it, hi-hats tick the ratchets, notes swing in glowing tuned bars, and a drop plunges it through a gear train |
 | 20 | Speaker Cathedral | A nave walled with vintage loudspeakers: bass pumps the cones, kicks punch them all and blast off the dust, snares rake stage lamps across the wall, hi-hats flick the tweeters, notes light the valves, and a drop slides the whole wall open |
+| 21 | The Deep | A humpback whale glides through a dark trench among glowing jellyfish: bass heaves the whale and the water, kicks send pressure waves that bend the light and scatter the fish, snares turn the shoal to silver, hi-hats spark in the plankton, notes light the jellyfish, and a drop lifts the whale past the lens |
 
 ## Controls
 
