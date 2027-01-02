@@ -50,6 +50,8 @@ any browser around it.
 | 16 | Drop Forge | A steam hammer beats a white-hot block into a bar and then a great ring: kicks are the blows and the steel keeps every one, snares clap the side rams in, bass opens the furnace, hi-hats skitter over the scale, notes run molten metal down the channel |
 | 17 | Heavy Weather | A rusty trawler, lamps lit, in mountainous seas at night: kicks slam the bow down and raise the next wave, bass is the swell, snares are lightning, hi-hats the rain, notes swing the lighthouse beam |
 | 18 | Movement | Inside an open mechanical watch, 52 meshing wheels on four decks: kicks jump the gear train and throw wheels up their shafts, bass lifts them by turns and shakes the picture, snares strike the gong, hi-hats tick the star wheels, notes light a shaft of rubies, and a drop pulls the whole watch apart |
+| 19 | Perpetual Motion | A mirror-steel ball races down an endless machine of brass, walnut and marble: kicks fire the piston that launches it over a gap, bass lurches the flywheels and flexes the track, snares snap a gate shut behind it, hi-hats tick the ratchets, notes swing in glowing tuned bars, and a drop plunges it through a gear train |
+| 20 | Speaker Cathedral | A nave walled with vintage loudspeakers: bass pumps the cones, kicks punch them all and blast off the dust, snares rake stage lamps across the wall, hi-hats flick the tweeters, notes light the valves, and a drop slides the whole wall open |
 
 ## Controls
 
