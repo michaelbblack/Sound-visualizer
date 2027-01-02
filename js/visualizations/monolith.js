@@ -28,6 +28,7 @@
  * itself with MSAA, tone mapped as it is drawn -> glare and grading.
  */
 import { GLKit } from '../lib/glhost.js?v=13';
+import { PHONE } from '../lib/stage.js?v=13';
 
 const BUDGET = 1.9e6;
 const LOOP = 256;            // the lake's textures repeat after this far, in metres
@@ -1231,7 +1232,7 @@ export class MonolithRun {
       this.noise = bake(this.pNoise); this.saltT = bake(this.pSalt);
     }
     if (!this.geo) this._geometry();
-    const tier = Math.min(2, detail), want = tier ? 4 : 2;
+    const tier = Math.min(2, detail), want = tier && !PHONE ? 4 : 2;
     if (this.rt && this.rt.W === W && this.rt.H === H && this.rt.tier === tier) return;
     this._freeSized();
     const scene = k.target(W, H, { format: 'rgba8' });

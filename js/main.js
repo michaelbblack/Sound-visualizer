@@ -21,6 +21,7 @@ import { InkStorm } from './visualizations/ink.js?v=13';
 import { Slipstream } from './visualizations/slipstream.js?v=13';
 import { MonolithRun } from './visualizations/monolith.js?v=13';
 import { DropForge } from './visualizations/forge.js?v=13';
+import { HeavyWeather } from './visualizations/storm.js?v=13';
 import { FractalCathedral } from './visualizations/cathedral.js?v=13';
 
 /**
@@ -42,6 +43,7 @@ const visualizations = [
   Slipstream,
   MonolithRun,
   DropForge,
+  HeavyWeather,
 ].map((V) => new V());
 
 // ---------- microphone ----------
