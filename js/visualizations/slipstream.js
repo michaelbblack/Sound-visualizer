@@ -26,7 +26,7 @@
  * distance, and tone mapping. The world is straight; the river's bends are put
  * in by the vertex shaders, so near the jet nothing moves sideways.
  */
-import { GLKit } from '../lib/glhost.js?v=12';
+import { GLKit } from '../lib/glhost.js?v=13';
 
 const BUDGET = 1.9e6;
 const R = 4.4, DX = R * Math.sqrt(3), DZ = R * 1.5; // the lattice of the banks
